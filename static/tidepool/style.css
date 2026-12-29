@@ -76,7 +76,8 @@ body {
   outline-offset: 2px;
 }
 
-button {
+button,
+#elsewhere {
   padding: 0;
   border: 0;
   background: none;
@@ -87,7 +88,12 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+#elsewhere {
+  text-decoration: none;
+}
+
+button:hover,
+#elsewhere:hover {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
@@ -307,6 +313,16 @@ h1 {
   min-height: 1.75rem;
 }
 
+#elsewhere {
+  display: inline-block;
+  min-height: 1.75rem;
+}
+
+#log a {
+  color: var(--note);
+  font-weight: 700;
+}
+
 /* In reach however long the story below it is. */
 .tour {
   position: sticky;
@@ -366,7 +382,7 @@ h1 {
 
 #conditions dl {
   display: grid;
-  grid-template-columns: 4rem 1fr;
+  grid-template-columns: 4.9rem 1fr;
   margin: 0.7rem 0 0;
 }
 
@@ -721,11 +737,17 @@ footer {
   #actions {
     grid-row: 1;
     grid-column: 2;
-    margin: 0;
+    gap: 0 0.7rem;
+    margin: 0 0 0 0.6rem;
   }
 
   #actions button {
     min-height: 2.5rem;
+  }
+
+  #elsewhere {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
   .tour button {
@@ -808,7 +830,6 @@ footer {
   }
 
   #actions {
-    gap: 0 0.8rem;
     font-size: 0.9rem;
   }
 }

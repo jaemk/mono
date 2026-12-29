@@ -1,7 +1,8 @@
-//! The basin the pool stands in, among granite boulders: heights in
+//! The basin the pool stands in, among boulders or in bedrock: heights in
 //! millimeters, 0 at the rim that holds the water when the tide is out.
 
 use crate::math::{Rng, TAU, V2, lerp, noise, rough, smooth};
+use crate::place::Ground;
 
 /// Cells of 10 mm.
 pub const COLUMNS: usize = 120;
@@ -20,7 +21,7 @@ pub struct Rock {
 }
 
 impl Rock {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(ground: Ground, seed: u64) -> Self {
         let mut rng = Rng(seed);
         let boulders: Vec<(V2, f32, f32)> = (0..5)
             .map(|i| {
@@ -36,7 +37,10 @@ impl Rock {
         for row in 0..ROWS {
             for column in 0..COLUMNS {
                 let p = V2::new((column as f32 + 0.5) * CELL, (row as f32 + 0.5) * CELL);
-                heights.push(height(seed, &boulders, p));
+                heights.push(match ground {
+                    Ground::Boulders => height(seed, &boulders, p),
+                    Ground::Ledge => ledge(seed, &boulders, p),
+                });
             }
         }
         let mut rock = Self {
@@ -115,14 +119,53 @@ fn height(seed: u64, boulders: &[(V2, f32, f32)], p: V2) -> f32 {
     z.min(125.0)
 }
 
+/// Bedrock: steps down to the deepest part, and joints across it that the surf has
+/// opened into channels.
+fn ledge(seed: u64, knobs: &[(V2, f32, f32)], p: V2) -> f32 {
+    let bend = |n: u64, wide: f32| rough(seed ^ n, p.x / wide, p.y / wide) - 0.5;
+    let bent = V2::new(p.x + 330.0 * bend(11, 260.0), p.y + 330.0 * bend(12, 260.0));
+    let out = V2::new(
+        (bent.x - WIDTH / 2.0) / (WIDTH / 2.0),
+        (bent.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+    )
+    .len();
+    let mut z = lerp(-195.0, 110.0, smooth(0.40, 1.15, out)) + 60.0 * bend(13, 170.0);
+    // Steps, softened by the sea.
+    let step = 48.0;
+    let (floor, part) = ((z / step).floor(), z / step - (z / step).floor());
+    z = lerp(z, (floor + smooth(0.32, 0.78, part)) * step, 0.7);
+    // Knobs that stand up in the pool, fewer than there are boulders.
+    for &(at, radius, tall) in &knobs[..3] {
+        let wobble = 0.7 + 0.6 * noise(seed ^ 14, p.x / 60.0, p.y / 60.0);
+        z += 0.8 * tall * smooth(1.0, 0.35, p.dist(at) / (radius * 1.15 * wobble));
+    }
+    // Two sets of joints, nearly straight.
+    let lean = 0.35 + 0.5 * noise(seed ^ 17, 0.5, 0.5);
+    for (i, turn) in [lean, lean + 1.45].into_iter().enumerate() {
+        let across = V2::polar(turn, 1.0);
+        let far = p.x * across.x + p.y * across.y + 34.0 * bend(18 + i as u64, 210.0);
+        let apart = [310.0, 420.0][i];
+        let off = (far / apart - (far / apart).floor() - 0.5).abs() * apart;
+        z -= [62.0, 44.0][i] * smooth(24.0, 4.0, off);
+    }
+    z += 9.0 * (noise(seed ^ 16, p.x / 30.0, p.y / 30.0) - 0.5);
+    if z < SAND {
+        z = SAND + 5.0 * (noise(seed ^ 15, p.x / 40.0, p.y / 25.0) - 0.5);
+    }
+    z.min(125.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_seed_makes_a_pool() {
-        for seed in 0..40 {
-            let rock = Rock::new(seed);
+        for (seed, ground) in (0..40)
+            .map(|seed| (seed, Ground::Boulders))
+            .chain((0..40).map(|seed| (seed, Ground::Ledge)))
+        {
+            let rock = Rock::new(ground, seed);
             let share = |test: fn(f32) -> bool| {
                 rock.heights.iter().filter(|z| test(**z)).count() as f32 / rock.heights.len() as f32
             };

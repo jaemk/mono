@@ -1,4 +1,5 @@
-//! A tide pool in Quonochontaug Pond, at `/tidepool/`, and what is measured around it hour by hour.
+//! Tide pools in Quonochontaug Pond, at `/tidepool/`, and in Monterey, at `/tidepool/monterey/`, and
+//! what is measured around them hour by hour.
 //! See `spec/side-projects.md`.
 
 pub mod readings;
@@ -21,9 +22,10 @@ pub struct Config {
     /// Whether there is a database. Without it only the page's files are served.
     pub enabled: bool,
     pub database_url: String,
-    /// Where the National Weather Service's and NOAA's tide gauges' APIs are; changed by tests.
+    /// Where the National Weather Service, NOAA's tide gauges, and its buoys are; changed by tests.
     pub weather_url: String,
     pub gauge_url: String,
+    pub buoy_url: String,
 }
 
 impl Config {
@@ -35,6 +37,10 @@ impl Config {
             gauge_url: env_or(
                 "TIDEPOOL_GAUGE_URL",
                 "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter",
+            ),
+            buoy_url: env_or(
+                "TIDEPOOL_BUOY_URL",
+                "https://www.ndbc.noaa.gov/data/realtime2",
             ),
         }
     }

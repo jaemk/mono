@@ -15,7 +15,13 @@ const FLIGHT: f32 = 1500.0;
 /// The share of a minute's way that is done at a fraction of the minute.
 fn progress(kind: Kind, dice: u64, f: f32) -> f32 {
     match kind {
-        Kind::Crab | Kind::Hermit | Kind::ShoreCrab | Kind::Sandpiper => {
+        Kind::Crab
+        | Kind::Hermit
+        | Kind::ShoreCrab
+        | Kind::Sandpiper
+        | Kind::Striped
+        | Kind::Octopus
+        | Kind::Oystercatcher => {
             let bouts = 1 + dice % 3;
             let part = 1.0 / bouts as f32;
             (0..bouts).fold(0.0, |sum, i| {
@@ -23,9 +29,9 @@ fn progress(kind: Kind, dice: u64, f: f32) -> f32 {
                 sum + part * smooth(start, start + 0.4 * part, f)
             })
         }
-        Kind::Shrimp | Kind::Fish => {
+        Kind::Shrimp | Kind::Fish | Kind::Sculpin => {
             let start = 0.05 + 0.85 * unit(dice);
-            let long = if kind == Kind::Fish { 0.03 } else { 0.012 };
+            let long = if kind == Kind::Shrimp { 0.012 } else { 0.03 };
             smooth(start, start + long, f)
         }
         _ => f,
@@ -64,7 +70,7 @@ pub fn frame(pool: &Pool, f: f32, live: bool, out: &mut Vec<f32>) {
         let turned = if live { smooth(0.0, 0.25, f) } else { f };
         // How fast it is right now, as a share of the way in a hundredth.
         let age = world.minute - a.came.min(world.minute);
-        let up = if live && kind == Kind::Sandpiper {
+        let up = if live && kind.is_bird() {
             flight(age, next.is_none(), f)
         } else {
             0.0
@@ -110,6 +116,8 @@ mod tests {
             Kind::Sandpiper,
             Kind::Shrimp,
             Kind::Fish,
+            Kind::Sculpin,
+            Kind::Octopus,
             Kind::Periwinkle,
         ] {
             for dice in 0..200 {

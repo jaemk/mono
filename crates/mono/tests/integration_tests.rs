@@ -789,6 +789,13 @@ async fn test_sites_of_files_serve() {
         let response = server.get(&format!("/{name}/nothing.js")).await;
         response.assert_status(StatusCode::NOT_FOUND);
     }
+    // SIDE-9: the other pool has a page of its own, with the files of the first.
+    let page = server.get("/tidepool/monterey/").await;
+    page.assert_status_ok();
+    assert!(page.text().contains("<title>Monterey tide pool</title>"));
+    let response = server.get("/tidepool/monterey").await;
+    response.assert_status(StatusCode::PERMANENT_REDIRECT);
+    response.assert_header(header::LOCATION, "/tidepool/monterey/");
     // Nobody can sign in here, so the page does not offer it.
     let me = server.get("/strata/api/me").await;
     me.assert_json(&serde_json::Value::Null);

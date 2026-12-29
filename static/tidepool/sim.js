@@ -28,7 +28,22 @@ export const KINDS = [
   "shorecrab",
   "sandpiper",
   "horseshoe",
+  "grass",
+  "green",
+  "cluster",
+  "turban",
+  "ochre",
+  "striped",
+  "sculpin",
+  "opal",
+  "rose",
+  "chiton",
+  "octopus",
+  "oystercatcher",
 ];
+
+/** In the order of `PLACES` in src/place.rs. */
+export const PLACES = ["quonnie", "monterey"];
 
 /** In the order of `Doing` in src/animal.rs. */
 export const DOING = [
@@ -67,28 +82,33 @@ const FIELDS = [
 /** What a reading has none of. */
 const NONE = -(2 ** 31);
 
-export async function load(bytes) {
+export async function load(bytes, place = "quonnie") {
+  const at = PLACES.indexOf(place);
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const wasm = instance.exports;
   if (wasm.fields() !== FIELDS.length) throw new Error("tidepool.wasm is of another version");
   const json = (length) =>
     JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.text(), length)));
-  wasm.open(0);
-  /** What this build knows of, in the order of its numbers. */
+  wasm.open(0, at);
+  /** What this build knows of the place, in the order of its numbers. */
   const built = json(wasm.rules());
-  const sets = (rules) => [...KINDS.map((kind) => [rules.kinds?.[kind], built.kinds[kind]]), [rules.general, built.general]];
+  /** Each set of numbers with the one of this build, and the number that `wasm.set` has for it. */
+  const sets = (rules) => [
+    ...Object.keys(built.kinds).map((kind) => [rules.kinds?.[kind], built.kinds[kind], KINDS.indexOf(kind)]),
+    [rules.general, built.general, KINDS.length],
+  ];
   const follows = ({ needs = 1 }) => needs <= wasm.version();
   const sameNames = (a, b) => Object.keys(a ?? {}).sort().join() === Object.keys(b).sort().join();
 
   return {
     /** Opens the pool of a time, in its first minute. All times are unix seconds. */
     open(time) {
-      wasm.open(time);
+      wasm.open(time, at);
       return { number: wasm.number(), start: wasm.start(), end: wasm.end() };
     },
     /** Takes in what was measured, a row of `api/inputs`. True when `go` has to follow. */
-    read: ({ from, water = NONE, wind = NONE, cloud = NONE, surge = NONE }) =>
-      Boolean(wasm.read(from, water, wind, cloud, surge)),
+    read: ({ from, water = NONE, wind = NONE, cloud = NONE, surge = NONE, waves = NONE }) =>
+      Boolean(wasm.read(from, water, wind, cloud, surge, waves)),
     /** What this build can do, which rules can ask for. */
     version: wasm.version(),
     rules: built,
@@ -101,7 +121,7 @@ export async function load(bytes) {
       sets(rules).every(([theirs, ours]) => sameNames(theirs, ours)),
     /** Takes in rules from a time on, a row of `api/inputs`. True when `go` has to follow. */
     rule(rules) {
-      sets(rules).forEach(([theirs, ours], kind) =>
+      sets(rules).forEach(([theirs, ours, kind]) =>
         Object.keys(ours).forEach((name, number) => wasm.set(kind, number, theirs[name])),
       );
       return Boolean(wasm.rule(rules.from, rules.needs));

@@ -39,15 +39,28 @@ impl Event {
     /// 0 for daily life, 1 for news, 2 for what the day will be remembered for.
     pub fn weight(&self) -> u8 {
         let small = |who: Option<Who>| {
-            who.is_none_or(|w| matches!(w.kind, Kind::Barnacle | Kind::Mussel | Kind::Shrimp))
+            who.is_none_or(|w| {
+                matches!(
+                    w.kind,
+                    Kind::Barnacle | Kind::Mussel | Kind::Shrimp | Kind::Cluster
+                )
+            })
         };
         match self.what {
             What::Ate if small(self.other) => 0,
             What::Came | What::Left if small(self.who) => 0,
-            What::Came if self.who.is_some_and(|w| w.kind == Kind::Periwinkle) => 0,
+            What::Came
+                if self
+                    .who
+                    .is_some_and(|w| matches!(w.kind, Kind::Periwinkle | Kind::Turban)) =>
+            {
+                0
+            }
+            // They do little else.
+            What::Split | What::Nibbled if small(self.other) => 1,
             What::Came | What::Left if self.who.is_some_and(|w| w.kind == Kind::Slug) => 2,
             What::Came if self.who.is_some_and(|w| w.kind.is_visitor()) => 2,
-            What::Left if self.who.is_some_and(|w| w.kind == Kind::Sandpiper) => 0,
+            What::Left if self.who.is_some_and(|w| w.kind.is_bird()) => 0,
             What::Came | What::Left | What::Ate | What::Chased => 1,
             What::GullLooked | What::Swept(_) | What::Starved | What::HeldOn => 1,
             What::Began | What::Moved | What::Molted | What::Clawed => 2,
@@ -63,33 +76,57 @@ impl Event {
         let who = self.who.map(Who::full).unwrap_or_default();
         let other = self.other.map(Who::full).unwrap_or_default();
         let kind = self.who.map(|w| w.kind);
+        let small = |who: Option<Who>, kind| who.is_some_and(|w| w.kind == kind);
         let text = match self.what {
             What::Began => "The new moon tide washed the pool clean, and life started over.".into(),
             What::Came if kind.is_some_and(Kind::settles) => format!("{who} settled here."),
-            What::Came if kind == Some(Kind::Sandpiper) => {
+            What::Came if kind.is_some_and(Kind::is_bird) => {
                 format!("{who} landed beside the pool.")
             }
             What::Came if kind == Some(Kind::Horseshoe) => {
                 let male = self.other.and_then(Who::name).unwrap_or("a male");
                 format!("{who} came in with the tide, and {male} was holding on to her.")
             }
+            What::Came if kind == Some(Kind::Octopus) => {
+                format!("{who} came in with the tide, in the dark.")
+            }
+            What::Laid if kind == Some(Kind::Rose) => format!("{who} laid a pink ribbon of eggs."),
             What::Laid => format!("{who} laid eggs in the sand."),
-            What::Left if kind == Some(Kind::Sandpiper) => format!("{who} flew off."),
+            What::Left if kind.is_some_and(Kind::is_bird) => format!("{who} flew off."),
             What::Came => format!("{who} came in with the tide."),
             What::Left => format!("{who} left with the tide."),
             What::Ate => match kind {
                 Some(Kind::Whelk) => format!("{who} drilled into {other} and ate it."),
-                Some(Kind::Star | Kind::Crab | Kind::ShoreCrab)
-                    if self.other.is_some_and(|w| w.kind == Kind::Limpet) =>
+                Some(
+                    Kind::Star
+                    | Kind::Crab
+                    | Kind::ShoreCrab
+                    | Kind::Ochre
+                    | Kind::Striped
+                    | Kind::Oystercatcher,
+                ) if self
+                    .other
+                    .is_some_and(|w| matches!(w.kind, Kind::Limpet | Kind::Chiton)) =>
                 {
                     format!("{who} pulled {other} off the rock and ate it.")
                 }
-                Some(Kind::Star) => format!("{who} pried open {other} and ate it."),
+                Some(Kind::Ochre) if small(self.other, Kind::Barnacle) => {
+                    format!("{who} pulled {other} off the rock and ate it.")
+                }
+                Some(Kind::Star | Kind::Ochre | Kind::Oystercatcher) => {
+                    format!("{who} pried open {other} and ate it.")
+                }
                 Some(Kind::Sandpiper) => format!("{who} swallowed {other} whole."),
-                Some(Kind::Crab | Kind::ShoreCrab) => {
+                Some(Kind::Crab | Kind::ShoreCrab | Kind::Striped) => {
                     format!("{who} cracked open {other} and ate it.")
                 }
-                Some(Kind::Anemone) => format!("{who} caught and ate {other}."),
+                Some(Kind::Octopus) if self.other.is_some_and(|w| w.kind == Kind::Turban) => {
+                    format!("{who} drilled into {other} and ate it.")
+                }
+                Some(Kind::Octopus) => format!("{who} pounced on {other} and ate it."),
+                Some(Kind::Anemone | Kind::Green | Kind::Cluster) => {
+                    format!("{who} caught and ate {other}.")
+                }
                 _ => format!("{who} ate {other}."),
             },
             What::Moved => match self.other.and_then(Who::name) {
@@ -105,6 +142,7 @@ impl Event {
             What::Clawed => format!("{who} fought {other}, who lost a claw and ran."),
             What::GullTook => format!("A gull flew off with {other}."),
             What::GullLooked => "A gull came by but didn't catch anything.".into(),
+            What::Split if kind == Some(Kind::Cluster) => format!("{who} split in two."),
             What::Split => {
                 format!("{who} left a piece of its foot behind, and it grew into {other}.")
             }

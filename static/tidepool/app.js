@@ -1,5 +1,6 @@
-import { conditions, inShort, nextAsk, rain, windFrom } from "./conditions.js";
+import { conditions, inShort, nextAsk, rain, wavesFrom, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
+import { PLACES } from "./places.js";
 import { HEIGHT, WIDTH, load } from "./sim.js";
 import { createWater } from "./water.js";
 
@@ -11,7 +12,11 @@ const smooth = (lo, hi, x) => {
   return t * t * (3 - 2 * t);
 };
 
-const zone = { timeZone: "America/New_York" };
+/** Which pool this is the page of. */
+const key = document.body.dataset.place;
+const place = PLACES[key];
+
+const zone = { timeZone: place.zone };
 const format = (options) => {
   const made = new Intl.DateTimeFormat("en-US", { ...zone, ...options });
   return (time) => made.format(time * 1000);
@@ -308,7 +313,7 @@ function paint(at, passed, part, live) {
   const seconds = calm.matches ? 0 : ((at - loaded) / 1000) % 3600;
   const rains = show.opening ? 0 : rain(readings, show.time) * smooth(0, 1, settled);
   // The top of the screen is south, so east is left.
-  const from = (windFrom(readings, show.time) * Math.PI) / 180;
+  const from = (wavesFrom(readings, show.time, place) * Math.PI) / 180;
   const way = [Math.sin(from), -Math.cos(from)];
   if (!show.opening) settled = Math.min(1, settled + passed / 1.8);
   const real = smooth(0, 1, settled);
@@ -327,6 +332,7 @@ function paint(at, passed, part, live) {
   const span = [innerWidth / s, innerHeight / s];
 
   const scene = {
+    place: key,
     time: seconds,
     surge: 0.07 + flood * (0.45 + 0.55 * swell),
     level: sea,
@@ -381,6 +387,7 @@ function paint(at, passed, part, live) {
     skylight: lights.skylight,
     lamp: [lamp.x, lamp.y, 185, lights.lamp * 1.5],
     gull,
+    clear: place.open ? 1 : 0,
     zoomed: view.zoom < 1 || left < -1 || left + span[0] > WIDTH + 1 ? 1 : 0,
   });
 }
@@ -423,14 +430,14 @@ function showSky(time) {
   const sky = $("sky");
   sky.querySelector(".way").setAttribute("d", `M${way.join("L")}`);
 
-  const place = (node, azimuth, altitude) => {
+  const put = (node, azimuth, altitude) => {
     node.style.display = altitude > -9 && azimuth > 40 && azimuth < 320 ? "" : "none";
     node.setAttribute("transform", `translate(${inSky(azimuth, altitude)})`);
   };
   const sun = sim.sun(time);
-  place(sky.querySelector(".sun"), sim.sunAzimuth(time), sun);
+  put(sky.querySelector(".sun"), sim.sunAzimuth(time), sun);
   const moon = sky.querySelector(".moon");
-  place(moon, sim.moonAzimuth(time), sim.moon(time));
+  put(moon, sim.moonAzimuth(time), sim.moon(time));
   // The lit side of the moon: the right one while it grows.
   const lit = sim.moonLit(time);
   const side = sim.moonLit(time + 3600) > lit ? 1 : 0;
@@ -490,19 +497,20 @@ function status(time) {
 }
 
 function showConditions() {
-  const short = inShort(readings, show.time);
+  const short = inShort(readings, show.time, place);
   $("weather").textContent = short;
   $("weather").hidden = !readings.length;
   if (!short && readings.length) $("weather").textContent = "Nothing measured yet";
   if ($("conditions").hidden) return;
   $("conditions-when").textContent = show.live ? "Now" : `${longDate(show.time)}, ${clockTime(show.time)}`;
-  const items = conditions(readings, show.time).flatMap(({ name, words, at, place }) => {
+  const items = conditions(readings, show.time, place).flatMap(({ name, words, at, source: who }) => {
     const [term, value, source] = ["dt", "dd", "dd"].map((tag) => document.createElement(tag));
     term.textContent = name;
     value.textContent = words;
-    if (name === "Wind" && words.includes(" from ")) term.append(arrow(windFrom(readings, show.time)));
+    const from = { Wind: windFrom, Waves: wavesFrom }[name];
+    if (from && words.includes(" from ")) term.append(arrow(from(readings, show.time, place)));
     source.className = "source";
-    source.textContent = `${place}, ${at < show.time - 43_200 ? `${shortDate(at)}, ` : ""}${clockTime(at)}`;
+    source.textContent = `${who}, ${at < show.time - 43_200 ? `${shortDate(at)}, ` : ""}${clockTime(at)}`;
     return [term, value, source];
   });
   $("conditions").querySelector("dl").replaceChildren(...items);
@@ -512,7 +520,7 @@ function showConditions() {
     : "";
 }
 
-/** Points the way the wind blows over the pool. North is down, so one from the north points up. */
+/** Points the way the wind blows over the pool, or the waves run. North is down, so one from the north points up. */
 function arrow(from) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 18 18");
@@ -528,7 +536,7 @@ function hint(time) {
   const mouse = matchMedia("(hover: hover)").matches;
   const meet = `${mouse ? "Click" : "Tap"} an animal to see what it's doing.`;
   if (sim.sun(time) > -4) return meet;
-  return `${meet} It's dark at the pond, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
+  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
 }
 
 function refreshLog() {
@@ -622,29 +630,41 @@ function listEvents() {
 
 /** What Next goes through, the liveliest first. */
 const TOUR = [
+  "oystercatcher",
+  "octopus",
   "horseshoe",
   "sandpiper",
   "crab",
   "shorecrab",
+  "striped",
   "hermit",
   "fish",
   "lumpfish",
+  "sculpin",
   "star",
+  "ochre",
   "slug",
+  "opal",
+  "rose",
+  "green",
   "urchin",
   "whelk",
   "limpet",
+  "chiton",
   "periwinkle",
+  "turban",
   "anemone",
+  "cluster",
   "shrimp",
   "mussel",
   "barnacle",
   "weed",
+  "grass",
   "husk",
   "shell",
 ];
 /** Of these there are many, and one is as good as another. */
-const ALIKE = ["mussel", "barnacle", "weed", "shell", "husk", "shrimp"];
+const ALIKE = ["mussel", "barnacle", "cluster", "weed", "grass", "shell", "husk", "shrimp"];
 
 /** Whether an animal is off the screen or under a box. */
 const isCovered = (animal) =>
@@ -761,7 +781,7 @@ function animalAt(px, py) {
     const far = Math.hypot(animal.x - x, animal.y - y);
     if (far > reach) continue;
     // Something small on top of something large is what was meant.
-    const score = far / reach + reach / 100 + (animal.kind === "weed" ? 5 : 0);
+    const score = far / reach + reach / 100 + (["weed", "grass"].includes(animal.kind) ? 5 : 0);
     if (!best || score < best.score) best = { animal, score };
   }
   return best?.animal;
@@ -883,7 +903,7 @@ function drawTide() {
 
   // Dates, and the moon that makes the tides large and small.
   const labels = [];
-  const place = (minute, node) => {
+  const put = (minute, node) => {
     node.style.left = `${(minute / minutes) * 100}%`;
     labels.push(node);
   };
@@ -891,7 +911,7 @@ function drawTide() {
   for (let day = 2; day < minutes / 1440 - 1; day += every) {
     const span = document.createElement("span");
     span.textContent = shortDate(pool.start + day * 86_400);
-    place(day * 1440, span);
+    put(day * 1440, span);
   }
   const lit = (hour) => sim.moonLit(pool.start + hour * 3600);
   for (let hour = 24; hour < minutes / 60 - 24; hour++) {
@@ -901,7 +921,7 @@ function drawTide() {
     if (!phase) continue;
     const span = document.createElement("span");
     span.className = `moon ${phase}`;
-    place(hour * 60, span);
+    put(hour * 60, span);
   }
   // A moon goes before a date it would cover.
   const moons = labels.filter((label) => label.className);
@@ -920,7 +940,7 @@ async function fetchInputs() {
   // Some from before the pool, for what an hour in it is missing.
   const [from, to] = [Math.floor(of.start) - 86_400, Math.ceil(now()) + 7200];
   try {
-    const response = await fetch(`api/inputs?from=${from}&to=${to}`, {
+    const response = await fetch(`api/inputs?place=${key}&from=${from}&to=${to}`, {
       signal: AbortSignal.timeout(8000),
     });
     // The page also works on its own, without a server that measures.
@@ -1007,7 +1027,7 @@ function begin(time) {
   opened.clear();
   cardStory = "";
   choose(0);
-  water.setRock(sim.rock(), (pool.number % 50) * 3.7);
+  water.setRock(sim.rock(), (pool.number % 50) * 3.7, place.open);
   drawTide();
   showReplay();
   lookAt(HEIGHT / 2);
@@ -1187,7 +1207,7 @@ function fail(text) {
 try {
   const response = await fetch("tidepool.wasm");
   if (!response.ok) throw new Error(`tidepool.wasm: ${response.status}`);
-  sim = await load(await response.arrayBuffer());
+  sim = await load(await response.arrayBuffer(), key);
   water = createWater(canvas);
   if (water) {
     resize();

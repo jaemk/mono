@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::fmt::Write;
 
 use crate::animal::{Doing, Kind, Who};
+use crate::place::{PLACES, Place};
 use crate::pool::Pool;
 use crate::pose;
 use crate::readings::Reading;
@@ -27,14 +28,20 @@ fn with<T>(f: impl FnOnce(&mut Site) -> T) -> T {
     SITE.with_borrow_mut(|site| f(site.as_mut().expect("open comes first")))
 }
 
-/// Opens the pool of a time in unix seconds, in its first minute.
+fn place() -> &'static Place {
+    with(|s| s.pool.place)
+}
+
+/// Opens the pool of a time in unix seconds, in its first minute. Places count from 0
+/// in the order of `PLACES`.
 #[unsafe(no_mangle)]
-pub extern "C" fn open(unix: f64) {
+pub extern "C" fn open(unix: f64, place: usize) {
+    let place = PLACES[place];
     let site = Site {
-        pool: Pool::at(unix as i64),
+        pool: Pool::at(place, unix as i64),
         poses: Vec::new(),
         text: String::new(),
-        draft: Rules::default(),
+        draft: Rules::first(place),
     };
     SITE.set(Some(site));
 }
@@ -58,7 +65,14 @@ pub extern "C" fn end() -> f64 {
 /// Takes in a reading, `i32::MIN` for what is missing. True when the pool went
 /// back for it.
 #[unsafe(no_mangle)]
-pub extern "C" fn read(from: f64, water: i32, wind: i32, cloud: i32, surge: i32) -> bool {
+pub extern "C" fn read(
+    from: f64,
+    water: i32,
+    wind: i32,
+    cloud: i32,
+    surge: i32,
+    waves: i32,
+) -> bool {
     let known = |n: i32| (n != i32::MIN).then_some(n);
     with(|s| {
         s.pool.read(Reading {
@@ -67,6 +81,7 @@ pub extern "C" fn read(from: f64, water: i32, wind: i32, cloud: i32, surge: i32)
             wind: known(wind),
             cloud: known(cloud),
             surge: known(surge),
+            waves: known(waves),
         })
     })
 }
@@ -76,12 +91,12 @@ pub extern "C" fn version() -> u32 {
     VERSION
 }
 
-/// Writes the rules this was built with, as JSON, in the order that `set` goes
-/// by. Returns its length in bytes.
+/// Writes the rules this was built with, as JSON: the kinds of the place by name, and
+/// their numbers in the order that `set` goes by. Returns its length in bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn rules() -> usize {
     with(|s| {
-        s.text = Rules::default().json();
+        s.text = Rules::first(s.pool.place).json(s.pool.place);
         s.text.len()
     })
 }
@@ -162,22 +177,22 @@ pub extern "C" fn cloud(unix: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sun(unix: f64) -> f64 {
-    sky::sun_altitude(unix)
+    sky::sun_altitude(place(), unix)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn moon(unix: f64) -> f64 {
-    sky::moon_altitude(unix)
+    sky::moon_altitude(place(), unix)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sun_azimuth(unix: f64) -> f64 {
-    sky::sun_azimuth(unix)
+    sky::sun_azimuth(place(), unix)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn moon_azimuth(unix: f64) -> f64 {
-    sky::moon_azimuth(unix)
+    sky::moon_azimuth(place(), unix)
 }
 
 #[unsafe(no_mangle)]
@@ -246,6 +261,9 @@ pub extern "C" fn about(id: u32) -> usize {
             return 0;
         };
         let target = world.find(a.target).map(|i| world.animals[i].who);
+        let unix = ((s.pool.start + i64::from(world.minute)) * 60) as f64;
+        let dry = s.pool.level(unix) as f32 <= s.pool.rock.at(a.at);
+        let sunny = sky::sun_altitude(s.pool.place, unix) > 15.0 && s.pool.cloud(unix) < 0.8;
         let _ = write!(
             s.text,
             r#"{{"name":"{}","kind":"{}","size":{:.0},"came":{},"doing":"{}","shell":"{}"}}"#,
@@ -253,35 +271,61 @@ pub extern "C" fn about(id: u32) -> usize {
             a.kind().word(),
             a.size,
             a.came,
-            doing(&a, target, world.minute),
+            doing(&a, target, world.minute, dry, sunny),
             shell(&a),
         );
         s.text.len()
     })
 }
 
-fn doing(a: &crate::animal::Animal, target: Option<Who>, minute: u32) -> String {
+/// `dry` when it is out of the water, and `sunny` when the sun is well up.
+fn doing(
+    a: &crate::animal::Animal,
+    target: Option<Who>,
+    minute: u32,
+    dry: bool,
+    sunny: bool,
+) -> String {
     if a.held != 0 {
         return "Being eaten".into();
     }
     let it = target.map_or("something".into(), Who::full);
     match (a.kind(), a.doing) {
-        (Kind::Weed, _) => "Holding on".into(),
+        (Kind::Weed | Kind::Grass, _) => "Holding on".into(),
         (Kind::Shell, _) => "Empty, until a hermit crab moves in".into(),
         (Kind::Husk, _) => "Left behind by a crab that outgrew it".into(),
         (Kind::Barnacle | Kind::Mussel, Doing::Shut) => "Closed until the water comes back".into(),
         (Kind::Barnacle, _) => "Combing the water for food".into(),
         (Kind::Mussel, _) => "Filtering the water for food".into(),
-        (Kind::Anemone, Doing::Shut) if a.food > 0.3 => "Closed up, digesting a meal".into(),
-        (Kind::Anemone, Doing::Shut) => "Closed up".into(),
-        (Kind::Anemone, _) => "Open, waiting for something to touch it".into(),
-        (Kind::Crab | Kind::ShoreCrab, Doing::Hide) if a.shy > minute + 60 => {
+        (Kind::Cluster | Kind::Green, Doing::Open) if sunny => {
+            "Open, and living off the sun".into()
+        }
+        (Kind::Anemone | Kind::Cluster | Kind::Green, Doing::Shut) if a.food > 0.3 && !dry => {
+            "Closed up, digesting a meal".into()
+        }
+        (Kind::Cluster | Kind::Green, Doing::Shut) if dry => {
+            "Closed up until the water comes back".into()
+        }
+        (Kind::Anemone | Kind::Cluster | Kind::Green, Doing::Shut) => "Closed up".into(),
+        (Kind::Anemone | Kind::Cluster | Kind::Green, _) => {
+            "Open, waiting for something to touch it".into()
+        }
+        (Kind::Crab | Kind::ShoreCrab | Kind::Striped, Doing::Hide) if a.shy > minute + 60 => {
             "Hiding until its new shell is hard".into()
         }
         (Kind::Shrimp, _) => "Picking at crumbs".into(),
-        (Kind::Limpet, Doing::Shut) => "Clamped down on the rock".into(),
-        (Kind::Limpet, Doing::Rest) => "Resting on its own spot".into(),
-        (Kind::Limpet, Doing::Seek) => "On its way back to its own spot".into(),
+        (Kind::Ochre, Doing::Shut) => "Holding tight until the water comes back".into(),
+        (Kind::Striped, Doing::Wander) => "Scraping algae off the rock".into(),
+        (Kind::Sculpin, Doing::Rest) => "Sitting still, looking like the rock".into(),
+        (Kind::Sculpin, Doing::Leave) => "On its way out to sea".into(),
+        (Kind::Sculpin, Doing::Hide) => "At home, waiting for the tide".into(),
+        (Kind::Rose, Doing::Graze) => "Eating a pink crust that grows on the rock".into(),
+        (Kind::Octopus, Doing::Hide) => "Hiding in a crevice, the color of the rock".into(),
+        (Kind::Octopus, Doing::Wander) => "Feeling under the rocks for crabs".into(),
+        (Kind::Oystercatcher, Doing::Wander) => "Looking for mussels and limpets".into(),
+        (Kind::Limpet | Kind::Chiton, Doing::Shut) => "Clamped down on the rock".into(),
+        (Kind::Limpet | Kind::Chiton, Doing::Rest) => "Resting on its own spot".into(),
+        (Kind::Limpet | Kind::Chiton, Doing::Seek) => "On its way back to its own spot".into(),
         (Kind::Lumpfish, Doing::Rest) => "Holding on with its suction cup".into(),
         (Kind::Lumpfish, Doing::Seek) => "Swimming to another rockweed".into(),
         (Kind::Sandpiper, Doing::Wander) => "Looking for something small to eat".into(),
@@ -289,7 +333,9 @@ fn doing(a: &crate::animal::Animal, target: Option<Who>, minute: u32) -> String 
         (Kind::Horseshoe, Doing::Rest) if a.claw < 3 => "Laying eggs in the sand".into(),
         (Kind::Horseshoe, Doing::Seek) => "Looking for a place to lay eggs".into(),
         (_, Doing::Rest) => "Resting".into(),
-        (Kind::Periwinkle | Kind::Urchin | Kind::Limpet, _) if a.doing == Doing::Graze => {
+        (Kind::Periwinkle | Kind::Urchin | Kind::Limpet | Kind::Turban | Kind::Chiton, _)
+            if a.doing == Doing::Graze =>
+        {
             "Grazing on algae".into()
         }
         (_, Doing::Wander | Doing::Graze | Doing::Open) => "Wandering".into(),

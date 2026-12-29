@@ -1,4 +1,4 @@
-//! What was measured near the pond, an hour at a time.
+//! What was measured near a pool, an hour at a time.
 //!
 //! A reading counts from its own time on and never for the time before it, so
 //! what has happened in the pool stays as it is when the next one comes.
@@ -20,6 +20,8 @@ pub struct Reading {
     pub cloud: Option<i32>,
     /// How far the sea is above the predicted tide, in millimeters.
     pub surge: Option<i32>,
+    /// How high the waves are out at sea, in centimeters.
+    pub waves: Option<i32>,
 }
 
 /// In the order of their times.
@@ -74,6 +76,12 @@ impl Readings {
     pub fn wind(&self, unix: f64, before: f64) -> Option<f64> {
         self.last(unix, |r| r.wind)[0]?;
         Some(self.at(unix, before * 10.0, |r| r.wind) / 10.0)
+    }
+
+    /// Decimeters, as `wind`.
+    pub fn waves(&self, unix: f64, before: f64) -> Option<f64> {
+        self.last(unix, |r| r.waves)[0]?;
+        Some(self.at(unix, before * 10.0, |r| r.waves) / 10.0)
     }
 
     /// From 0 for a clear sky to 1.

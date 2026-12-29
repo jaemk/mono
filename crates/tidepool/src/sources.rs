@@ -1,13 +1,46 @@
-//! What is measured now: the weather at Westerly airport, 6 miles west of the pond, and the sea at
-//! the tide gauge in Montauk, 24 miles southwest. No gauge in the pond has published data.
+//! What is measured now around each place that has a pool: the weather at an airport, the sea at a
+//! tide gauge, and on the open coast the waves at a buoy.
 
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Timestamp};
 use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::Resources;
 
-const AIRPORT: &str = "KWST";
-const GAUGE: &str = "8510560";
+#[derive(Debug)]
+pub struct Site {
+    /// As in `PLACES` of tidepool-sim.
+    pub key: &'static str,
+    airport: &'static str,
+    gauge: &'static str,
+    pub(crate) buoy: Option<&'static str>,
+    /// The version of the page's simulation that can follow the readings written now. Raise it when
+    /// the pool starts to live by something new in them: a page that is older would leave that out,
+    /// and work out another pool than everyone else.
+    pub needs: i32,
+}
+
+/// Westerly airport is 6 miles west of the pond, and Montauk 24 miles southwest. No gauge in the
+/// pond has published data.
+pub static QUONNIE: Site = Site {
+    key: "quonnie",
+    airport: "KWST",
+    gauge: "8510560",
+    buoy: None,
+    needs: 1,
+};
+
+/// The gauge is in Monterey's harbor, 3 miles from the pool, and the airport is 6 miles away. The
+/// buoy is over Monterey Canyon, 9 miles north, where the swell comes in from the open sea.
+pub static MONTEREY: Site = Site {
+    key: "monterey",
+    airport: "KMRY",
+    gauge: "9413450",
+    buoy: Some("46236"),
+    needs: 2,
+};
+
+pub static SITES: [&Site; 2] = [&QUONNIE, &MONTEREY];
+
 /// What was measured before that says little about the present.
 const OLDEST: SignedDuration = SignedDuration::from_hours(3);
 /// How many of the gauge's levels, 6 minutes apart, are taken together. A single one is off by a
@@ -197,6 +230,58 @@ fn sea_of(levels: &Series, predictions: &Series, now: Timestamp) -> Option<Sea> 
     })
 }
 
+// ---------------------------------------------------------------------------
+// The buoy
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waves {
+    pub at: Timestamp,
+    /// The significant height, in centimeters.
+    pub height: i32,
+    /// Degrees.
+    pub from: Option<i32>,
+}
+
+/// The latest waves in a table whose first line names the columns, the second has their units, and
+/// `MM` stands for what is missing.
+fn waves_of(table: &str, now: Timestamp) -> Option<Waves> {
+    let mut lines = table.lines();
+    let names: Vec<&str> = lines
+        .next()?
+        .trim_start_matches('#')
+        .split_whitespace()
+        .collect();
+    let read = |line: &str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let word = |name: &str| words.get(names.iter().position(|n| *n == name)?).copied();
+        let part = |name: &str| word(name)?.parse::<i8>().ok();
+        let day = DateTime::new(
+            word("YY")?.parse().ok()?,
+            part("MM")?,
+            part("DD")?,
+            part("hh")?,
+            part("mm")?,
+            0,
+            0,
+        );
+        let at = day.ok()?.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
+        let height = (word("WVHT")?.parse::<f64>().ok()? * 100.0).round();
+        let fresh = at <= now && now.duration_since(at) < OLDEST;
+        (fresh && (0.0..=2500.0).contains(&height)).then(|| Waves {
+            at,
+            height: height as i32,
+            from: word("MWD")
+                .and_then(|from| from.parse().ok())
+                .filter(|from| (0..=360).contains(from)),
+        })
+    };
+    lines
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(read)
+        .max_by_key(|waves| waves.at)
+}
+
 impl Resources {
     async fn fetch<T: DeserializeOwned>(&self, url: &str) -> Option<T> {
         let answer = async {
@@ -209,33 +294,49 @@ impl Resources {
             .ok()
     }
 
-    async fn series(&self, product: &str) -> Option<Series> {
+    async fn series(&self, site: &Site, product: &str) -> Option<Series> {
         let url = format!(
-            "{}?station={GAUGE}&product={product}&range=3&datum=MLLW&units=metric\
+            "{}?station={}&product={product}&range=3&datum=MLLW&units=metric\
              &time_zone=gmt&format=json",
-            self.config.gauge_url
+            self.config.gauge_url, site.gauge
         );
         self.fetch(&url).await
     }
 
-    pub async fn weather(&self, now: Timestamp) -> Option<Weather> {
+    pub async fn weather(&self, site: &Site, now: Timestamp) -> Option<Weather> {
         let url = format!(
-            "{}/stations/{AIRPORT}/observations?limit=12",
-            self.config.weather_url
+            "{}/stations/{}/observations?limit=12",
+            self.config.weather_url, site.airport
         );
         weather_of(self.fetch(&url).await?, now)
     }
 
-    pub async fn water(&self, now: Timestamp) -> Option<Water> {
-        let all = self.series("water_temperature").await?;
+    pub async fn water(&self, site: &Site, now: Timestamp) -> Option<Water> {
+        let all = self.series(site, "water_temperature").await?;
         let (at, degrees) = *all.latest(10.0, (-50, 400), now).first()?;
         Some(Water { at, degrees })
     }
 
-    pub async fn sea(&self, now: Timestamp) -> Option<Sea> {
-        let (levels, predictions) =
-            tokio::join!(self.series("water_level"), self.series("predictions"));
+    pub async fn sea(&self, site: &Site, now: Timestamp) -> Option<Sea> {
+        let (levels, predictions) = tokio::join!(
+            self.series(site, "water_level"),
+            self.series(site, "predictions")
+        );
         sea_of(&levels?, &predictions?, now)
+    }
+
+    /// Nothing where the sea does not get in.
+    pub async fn waves(&self, site: &Site, now: Timestamp) -> Option<Waves> {
+        let url = format!("{}/{}.txt", self.config.buoy_url, site.buoy?);
+        let answer = async {
+            let response = self.http.get(url).send().await?.error_for_status()?;
+            response.text().await
+        };
+        let table = answer
+            .await
+            .inspect_err(|e| tracing::warn!("tidepool: {e}"))
+            .ok()?;
+        waves_of(&table, now)
     }
 }
 
@@ -296,6 +397,28 @@ mod tests {
         odd["properties"]["temperature"]["value"] = json!(-3.12);
         let read = weather(vec![odd]).unwrap();
         assert_eq!((read.air, read.wind, read.cloud), (Some(-31), None, None));
+    }
+
+    #[test]
+    fn the_latest_waves_are_taken() {
+        let table = "\
+#YY  MM DD hh mm WDIR WSPD GST  WVHT   DPD   APD MWD   PRES  ATMP  WTMP  DEWP  VIS PTDY  TIDE
+#yr  mo dy hr mn degT m/s  m/s     m   sec   sec degT   hPa  degC  degC  degC  nmi  hPa    ft
+2026 12 27 01 56  MM   MM   MM   9.9    14   9.4 296     MM    MM  15.9    MM   MM   MM    MM
+2026 12 27 01 26  MM   MM   MM    MM    MM    MM  MM     MM    MM  15.9    MM   MM   MM    MM
+2026 12 27 00 56  MM   MM   MM   2.1    14   9.4 296     MM    MM  15.9    MM   MM   MM    MM
+2026 12 27 00 26  MM   MM   MM   2.3    14   9.1 291     MM    MM  15.9    MM   MM   MM    MM
+";
+        let waves = waves_of(table, now()).unwrap();
+        assert_eq!(waves.at, "2026-12-27T00:56:00Z".parse().unwrap());
+        assert_eq!((waves.height, waves.from), (210, Some(296)));
+        let no_way = table.replace("296", " MM");
+        assert_eq!(waves_of(&no_way, now()).unwrap().from, None);
+        let later = now() + SignedDuration::from_hours(5);
+        assert_eq!(waves_of(table, later), None);
+        for odd in ["", "<html>", "2026 12 27", "#YY MM\n2026 12\n"] {
+            assert_eq!(waves_of(odd, now()), None);
+        }
     }
 
     fn series(name: &str, points: &[(&str, &str)]) -> Series {

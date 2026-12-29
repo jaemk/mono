@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HEIGHT, KINDS, WIDTH, load } from "../../../static/tidepool/sim.js";
+import { PLACES as known } from "../../../static/tidepool/places.js";
+import { HEIGHT, KINDS, PLACES, WIDTH, load } from "../../../static/tidepool/sim.js";
 
 const at = (path) => new URL(path, import.meta.url);
 const bytes = readFileSync(at("../../../static/tidepool/tidepool.wasm"));
@@ -30,8 +31,24 @@ test("the browser's pool is the command line's", async () => {
   }
 });
 
-test("they agree on what was measured too", async (t) => {
-  const sim = await load(bytes);
+test("the browser's Monterey is the command line's", async () => {
+  const sim = await load(bytes, "monterey");
+  for (const [local, utc] of [
+    ["2026-12-25T11:52", "2026-12-25T19:52Z"],
+    ["2027-07-24T21:15", "2027-07-25T04:15Z"],
+  ]) {
+    const { start } = sim.open(unix(utc));
+    sim.go((unix(utc) - start) / 60);
+    assert.equal(sim.fingerprint(), native(local, "--place", "monterey"), local);
+  }
+});
+
+for (const [place, local] of [
+  ["quonnie", "2026-12-25T14:52"],
+  ["monterey", "2026-12-25T11:52"],
+])
+test(`they agree on what was measured in ${place} too`, async (t) => {
+  const sim = await load(bytes, place);
   const time = unix("2026-12-25T19:52Z");
   const { start } = sim.open(time);
   const rows = [];
@@ -41,25 +58,28 @@ test("they agree on what was measured too", async (t) => {
     if (hour % 50 === 7) continue;
     if (hour % 11) Object.assign(row, { wind: (hour * 37) % 600, cloud: (hour * 13) % 101 });
     if (hour % 17) row.surge = Math.round(400 * Math.sin(hour / 20));
+    if (place === "monterey" && hour % 13) row.waves = (hour * 29) % 600;
     rows.push(row);
     sim.read(row);
   }
   const folder = mkdtempSync(join(tmpdir(), "tidepool-"));
   t.after(() => rmSync(folder, { recursive: true }));
   const file = join(folder, "readings");
-  const line = (r) => [r.from, r.water, r.wind, r.cloud, r.surge].map((n) => n ?? "-").join(" ");
+  const line = (r) => [r.from, r.water, r.wind, r.cloud, r.surge, r.waves].map((n) => n ?? "-").join(" ");
   writeFileSync(file, rows.map(line).join("\n"));
   sim.go((time - start) / 60);
-  assert.equal(sim.fingerprint(), native("2026-12-25T14:52", "--readings", file));
-  assert.notEqual(sim.fingerprint(), native("2026-12-25T14:52"));
+  assert.equal(sim.fingerprint(), native(local, "--place", place, "--readings", file));
+  assert.notEqual(sim.fingerprint(), native(local, "--place", place));
 });
 
 test("the page can draw every kind there is", async () => {
-  const drawing = readFileSync(at("../../../static/tidepool/draw.js"), "utf8");
+  const read = (name) => readFileSync(at(`../../../static/tidepool/${name}`), "utf8");
+  const [drawing, coast, app] = ["draw.js", "coast.js", "app.js"].map(read);
+  const tour = app.slice(app.indexOf("const TOUR"), app.indexOf("const ALIKE"));
   const order = drawing.slice(drawing.indexOf("const ORDER"));
   for (const kind of KINDS) {
-    assert.match(drawing, new RegExp(`^  ${kind}\\(c, a`, "m"), kind);
-    assert.ok(order.includes(`"${kind}"`), kind);
+    assert.match(drawing + coast, new RegExp(`^  ${kind}\\(c, a`, "m"), kind);
+    assert.ok(order.includes(`"${kind}"`) && tour.includes(`"${kind}"`), kind);
   }
   const sim = await load(bytes);
   const { start } = sim.open(unix("2027-07-25T01:15Z"));
@@ -72,6 +92,28 @@ test("the page can draw every kind there is", async () => {
     }
   }
   assert.ok(start && ["limpet", "lumpfish", "shorecrab"].every((kind) => seen.has(kind)));
+});
+
+test("every place has a page, and they are the same but for the words", async () => {
+  assert.deepEqual(Object.keys(known), PLACES);
+  const pages = PLACES.map((place) => {
+    const path = place === "quonnie" ? "index.html" : `${place}/index.html`;
+    const page = readFileSync(at(`../../../static/tidepool/${path}`), "utf8");
+    assert.ok(page.includes(`<body data-place="${place}">`), place);
+    assert.equal(page.includes('<base href="../" />'), place !== "quonnie");
+    return page
+      .replace(/<title>.*?<\/title>|<h1>.*?<\/h1>|<p>[^]*?<\/p>|<a [^]*?<\/a>|<!--.*?-->|<base .*?>/g, "")
+      .replace(/ (content|data-place)="[^"]*"/g, "")
+      .replace(/\s+/g, " ");
+  });
+  for (const page of pages) assert.equal(page, pages[0]);
+  for (const place of PLACES) {
+    new Intl.DateTimeFormat("en-US", { timeZone: known[place].zone });
+    const sim = await load(bytes, place);
+    // Only the kinds that live there.
+    assert.equal("grass" in sim.rules.kinds, place === "monterey");
+    assert.equal("crab" in sim.rules.kinds, place === "quonnie");
+  }
 });
 
 test("the wasm does not say where it was built", () => {

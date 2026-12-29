@@ -1,4 +1,4 @@
-// What was measured around the pond: when to ask for it, and how to say it.
+// What was measured around a pool: when to ask for it, and how to say it.
 
 const HOUR = 3600;
 
@@ -46,17 +46,25 @@ export function rain(rows, time) {
   return from + (to - from) * sky.part;
 }
 
-/** Where the wind comes from, in degrees: southwest, as most often there, when nobody says. */
-export function windFrom(rows, time) {
-  const wind = turning(rows, time, "windFrom");
-  if (!wind) return 225;
+/** Where something comes from at a time, in degrees, or `usual` when nobody says. */
+function comesFrom(rows, time, name, usual) {
+  const way = turning(rows, time, name);
+  if (!way) return usual;
   // The short way around.
-  const turn = ((wind.to - wind.from + 540) % 360) - 180;
-  return (wind.from + turn * wind.part + 360) % 360;
+  const turn = ((way.to - way.from + 540) % 360) - 180;
+  return (way.from + turn * way.part + 360) % 360;
 }
+
+export const windFrom = (rows, time, place) => comesFrom(rows, time, "windFrom", place.wind);
+
+/** Where the waves over the pool come from: the sea, or the wind where the sea does not get in. */
+export const wavesFrom = (rows, time, place) =>
+  place.open ? comesFrom(rows, time, "wavesFrom", place.waves) : windFrom(rows, time, place);
 
 const fahrenheit = (tenths) => Math.round(tenths * 0.18 + 32);
 const miles = (tenths) => Math.round(tenths / 16.09344);
+
+const feet = (cm) => Math.round(cm / 30.48);
 
 const POINTS = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
 
@@ -65,8 +73,16 @@ export const degrees = (tenths) => `${fahrenheit(tenths)}\u00a0\u00b0F`;
 export function wind(tenths, from) {
   const speed = miles(tenths);
   if (speed === 0) return "Calm";
-  const way = from === undefined ? "" : ` from the ${POINTS[Math.round(from / 45) % 8]}`;
-  return `${speed} mph${way}`;
+  return `${speed} mph${fromThe(from)}`;
+}
+
+const fromThe = (from) => (from === undefined ? "" : ` from the ${POINTS[Math.round(from / 45) % 8]}`);
+
+/** How high the waves are out at sea, from centimeters. */
+export function waves(cm, from) {
+  const high = feet(cm);
+  if (high === 0) return "Hardly any";
+  return `${high} ${high === 1 ? "foot" : "feet"}${fromThe(from)}`;
 }
 
 /** Where the sea stands beside the predicted tide, from millimeters. */
@@ -77,25 +93,26 @@ export function surge(mm) {
 }
 
 /** All of it at a time, as rows of a name, words, and when and where that was measured. */
-export function conditions(rows, time) {
-  const [montauk, westerly] = ["Montauk", "Westerly airport"];
+export function conditions(rows, time, { gauge, airport, buoy }) {
   const get = (name, at) => latest(rows, time, name, at);
   const all = [];
-  const add = (name, found, words, place) =>
-    found && all.push({ name, words: words(found.value), at: found.at, place });
-  add("Water", get("water", "waterAt"), degrees, montauk);
-  add("Air", get("air", "weatherAt"), degrees, westerly);
+  const add = (name, found, words, source) =>
+    found && all.push({ name, words: words(found.value), at: found.at, source });
+  add("Water", get("water", "waterAt"), degrees, gauge);
+  add("Air", get("air", "weatherAt"), degrees, airport);
   const row = rows.findLast((r) => r.from <= time && r.wind !== undefined);
   const gusts = row?.gust > row?.wind ? `, gusts of ${miles(row.gust)}` : "";
-  add("Wind", get("wind", "weatherAt"), (value) => wind(value, row.windFrom) + gusts, westerly);
-  add("Sky", get("sky", "weatherAt"), (value) => value, westerly);
-  add("Sea", get("surge", "seaAt"), surge, montauk);
+  add("Wind", get("wind", "weatherAt"), (value) => wind(value, row.windFrom) + gusts, airport);
+  add("Sky", get("sky", "weatherAt"), (value) => value, airport);
+  add("Sea", get("surge", "seaAt"), surge, gauge);
+  const sea = rows.findLast((r) => r.from <= time && r.waves !== undefined);
+  add("Waves", get("waves", "wavesAt"), (value) => waves(value, sea.wavesFrom), buoy);
   return all;
 }
 
 /** The same in a line, or nothing when nothing was measured. */
-export function inShort(rows, time) {
-  const words = Object.fromEntries(conditions(rows, time).map((c) => [c.name, c.words]));
+export function inShort(rows, time, place) {
+  const words = Object.fromEntries(conditions(rows, time, place).map((c) => [c.name, c.words]));
   const air = [words.Sky, words.Air].filter(Boolean).join(", ");
   const blows = words.Wind && (words.Wind === "Calm" ? "calm" : `wind ${words.Wind.replace(/ from.*|,.*/, "")}`);
   const line = [air?.replace(/ and Fog\/Mist/, ""), blows, words.Water && `water ${words.Water}`].filter(Boolean).join(", ");
