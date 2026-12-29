@@ -298,6 +298,18 @@ fn a_state_that_was_changed_on_the_way_is_refused() {
     }
 }
 
+/// Written by an earlier build, as those in the database are: Quonnie at the end of its first chapter,
+/// with the second simulation from a minute on 30 December 2026.
+#[test]
+fn a_state_that_was_saved_can_always_be_read() {
+    let state = World::load(&QUONNIE, include_bytes!("state-format-1.bin")).unwrap();
+    let mut pool = Pool::at(&QUONNIE, CHRISTMAS);
+    let second = Simulation::numbered(2).unwrap();
+    pool.plan(Checkpoint::carried(1_798_643_820 / 60, second, None));
+    pool.go(pool.chapter.minutes(), u32::MAX);
+    assert!(state.save(&QUONNIE) == pool.world.save(&QUONNIE));
+}
+
 /// Edited by hand and with a checksum that fits, it still has to be a pool.
 #[test]
 fn an_impossible_state_is_refused() {

@@ -16,34 +16,54 @@ const TYPES = {
   ".woff2": "font/woff2",
 };
 const NOW = Date.parse("2026-12-27T14:00:20Z");
+/** In the second chapter, which starts at `CHAPTER` in the pond. */
+const LATER = Date.parse("2027-01-12T14:00:20Z");
+const CHAPTER = Date.parse("2027-01-08T02:33Z") / 1000;
 const HOUR = 3600;
 
-const readings = Array.from({ length: 40 }, (_, i) => {
-  const from = Math.floor(NOW / 1000 / HOUR) * HOUR - (39 - i) * HOUR;
-  const at = { weatherAt: from - 1620, waterAt: from - 720, seaAt: from - 720 };
-  return { from, needs: 1, ...at, sky: "Clear", cloud: 0, air: -11, wind: 112, windFrom: 45, water: 89, surge: 50 };
-});
+const readings = (now) =>
+  Array.from({ length: 40 }, (_, i) => {
+    const from = Math.floor(now / 1000 / HOUR) * HOUR - (39 - i) * HOUR;
+    const at = { weatherAt: from - 1620, waterAt: from - 720, seaAt: from - 720 };
+    return { from, needs: 1, ...at, sky: "Clear", cloud: 0, air: -11, wind: 112, windFrom: 45, water: 89, surge: 50 };
+  });
 
-/** The open coasts have waves too. */
-const theirs = (more) => readings.map((row) => ({ ...row, waves: 210, wavesAt: row.from - 1500, ...more }));
-const READINGS = {
-  quonnie: readings,
-  monterey: theirs({ needs: 2, air: 128, water: 151, wavesFrom: 296 }),
-  oahu: theirs({ needs: 3, air: 242, water: 239, wavesFrom: 68 }),
-  "bar-harbor": theirs({ needs: 4, air: -62, water: 51, sky: "Snow", cloud: 100, wavesFrom: 117 }),
+/** What is different about each place. The open coasts have waves too. */
+const THERE = {
+  quonnie: {},
+  monterey: { needs: 2, air: 128, water: 151, waves: 210, wavesFrom: 296 },
+  oahu: { needs: 3, air: 242, water: 239, waves: 210, wavesFrom: 68 },
+  "bar-harbor": { needs: 4, air: -62, water: 51, sky: "Snow", cloud: 100, waves: 210, wavesFrom: 117 },
 };
+const checkpoint = (from, how = "carried") => ({ from, simulation: 2, needs: 5, how });
+/** An answer of api/pool from before any state was saved, with the second simulation from a minute on. */
+const first = (place) => ({
+  base: null,
+  checkpoints: [checkpoint(Date.parse("2026-12-20T10:17Z") / 1000)],
+  rules: [],
+  readings: readings(NOW).map((row) => ({ ...row, wavesAt: row.from - 1500, ...THERE[place] })),
+});
+/** What the server says about a place: an answer, or the number of an error. */
+let answer = first;
+/** The paths that the page asked for. */
+let asked = [];
+/** The pond at `CHAPTER`. */
+const STATE = join(__dirname, "../../tidepool-sim/tests/state-format-1.bin");
 
 let server;
 let browser;
 
 before(async () => {
   server = createServer(async (request, response) => {
-    const path = new URL(request.url, "http://x").pathname;
-    if (path === "/api/inputs") {
-      const place = new URL(request.url, "http://x").searchParams.get("place");
+    const { pathname: path, searchParams } = new URL(request.url, "http://x");
+    asked.push(request.url);
+    if (path === "/api/pool") {
+      const said = answer(searchParams.get("place"));
+      if (typeof said === "number") return response.writeHead(said).end();
       response.writeHead(200, { "content-type": "application/json" });
-      return response.end(JSON.stringify({ rules: [], readings: READINGS[place ?? "quonnie"] }));
+      return response.end(JSON.stringify(said));
     }
+    if (path.startsWith("/api/checkpoints/quonnie/")) return response.end(await readFile(STATE));
     const file = join(WEB, path.endsWith("/") ? `${path}index.html` : path);
     const body = await readFile(file).catch(() => null);
     response.writeHead(body ? 200 : 404, { "content-type": TYPES[extname(file)] ?? "text/plain" });
@@ -61,8 +81,8 @@ after(async () => {
   server?.close();
 });
 
-/** Opens the page at NOW, with the pool's life so far skipped, and hands it to `use`. */
-async function visit([width, height], use, place = "") {
+/** Opens the page, by default at NOW, with the chapter so far skipped, and hands it to `use`. */
+async function visit([width, height], use, place = "", at = NOW) {
   const context = await browser.newContext({
     viewport: { width, height },
     // The clock of the pond.
@@ -81,9 +101,10 @@ async function visit([width, height], use, place = "") {
     // Without a graphics card a frame takes most of a second, and nothing else would get a turn.
     const next = requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (f) => setTimeout(() => next(f), 150);
-  }, NOW);
+  }, at);
+  asked = [];
   await page.goto(`http://127.0.0.1:${server.address().port}/${place}`);
-  await page.locator("#meet").waitFor();
+  await page.locator("#meet, #trouble").filter({ visible: true }).waitFor();
   await use(page);
   await page.screenshot({ path: join(process.env.OUT, `${place.replace("/", "-")}${width}x${height}.png`) });
   assert.deepEqual(errors, []);
@@ -253,7 +274,7 @@ test("on a phone the card and the panels make room for each other", () =>
     // This one is about no animal.
     await page.locator("#card .close").click();
     await page.locator("#open-log").click();
-    await page.locator("#log li button", { hasText: "washed everything out" }).click();
+    await page.locator("#log li button", { hasText: "A new pool started" }).click();
     assert.deepEqual(await open(), []);
   }));
 
@@ -329,3 +350,182 @@ test("the news and the dots on the timeline lead to what happened", () =>
     await page.mouse.move(600, 200);
     assert.equal(await page.locator("#peek").isVisible(), false);
   }));
+
+/** Has the server say something else about the pools during a test. */
+const saying = (what, use) => async () => {
+  answer = what;
+  try {
+    await use();
+  } finally {
+    answer = first;
+  }
+};
+
+/** What the log of the pond has to say, the oldest first, by the simulation alone. */
+async function logOf({ base, checkpoints, readings }, at) {
+  const { load } = await import(join(WEB, "sim.js"));
+  const sim = await load(await readFile(join(WEB, "tidepool.wasm")));
+  const state = new Uint8Array(await readFile(STATE));
+  const { start } = sim.open(at / 1000, base ? { ...base, state } : "first");
+  for (const checkpoint of checkpoints)
+    sim.plan(checkpoint.how === "given" ? { ...checkpoint, state } : checkpoint);
+  for (const row of readings) sim.read(row);
+  const minute = Math.floor((at / 1000 - start) / 60);
+  sim.go(minute);
+  const log = sim.log().filter((event) => event.weight > 0 && event.minute < minute);
+  return log.map((event) => event.text);
+}
+
+/** Checks the page's log against that. Some time has passed since, and what repeats is left out. */
+async function hasLog(page, wanted) {
+  const said = await page.locator("#log li button span").allTextContents();
+  const [has, should] = [said.reverse(), wanted].map((all) => [...new Set(all)]);
+  assert.ok(should.length > 10, `${should.length}`);
+  assert.deepEqual(has.slice(0, should.length), should);
+}
+
+test("the log is that of the simulations it went by", () =>
+  visit([800, 560], async (page) => {
+    await hasLog(page, await logOf(first("quonnie"), NOW));
+    await assert.rejects(hasLog(page, await logOf({ ...first("quonnie"), checkpoints: [] }, NOW)));
+  }));
+
+/** The second chapter, from the state at its start, and with the same one again two days later. */
+const second = {
+  base: checkpoint(CHAPTER),
+  checkpoints: [checkpoint(CHAPTER + 2 * 86_400 + 1020, "given")],
+  rules: [],
+  readings: readings(LATER),
+};
+
+test(
+  "a pool goes on over the new moon",
+  saying(
+    () => second,
+    () =>
+      visit(
+        [1280, 720],
+        async (page) => {
+          const [pool, ...states] = asked.filter((url) => url.startsWith("/api/"));
+          assert.ok(pool.startsWith(`/api/pool?place=quonnie&from=${CHAPTER}&to=`), pool);
+          assert.deepEqual(states.sort(), [
+            `/api/checkpoints/quonnie/${CHAPTER}`,
+            `/api/checkpoints/quonnie/${second.checkpoints[0].from}`,
+          ]);
+          assert.equal(await page.locator("#behind").isVisible(), false);
+          await hasLog(page, await logOf(second, LATER));
+          // The chapter began in the evening of the 7th.
+          await page.locator("#open-log").click();
+          const days = await page.locator("#log h3").allTextContents();
+          assert.deepEqual([days[0], days.at(-1)], ["January 12", "January 7"]);
+          await page.locator("#log .close").click();
+          await page.locator("#time").focus();
+          await page.keyboard.press("Home");
+          await page.waitForFunction(() => /^January 7, 9:3/.test(document.getElementById("when").textContent));
+          await page.keyboard.press("End");
+
+          // They have been there since before this year, and before the chapter.
+          const facts = new Set();
+          await page.locator("#meet").click();
+          const [, count] = (await page.locator("#tour-place").innerText()).match(/^1 of (\d+)$/);
+          for (let i = 0; i < Number(count); i++) {
+            facts.add((await page.locator("#card-facts").innerText()).match(/Here since (.*?)\./)[1]);
+            await page.locator('#card [data-step="1"]').click();
+          }
+          const all = [...facts].join("; ");
+          assert.match(all, /the pool began/);
+          assert.match(all, /Dec \d+, 2026/);
+          assert.match(all, /Jan \d+(;|$)/);
+        },
+        "",
+        LATER,
+      ),
+  ),
+);
+
+test("a page that did not hear of the pool shows another one until it does", async () => {
+  let heard = false;
+  await saying(
+    () => (heard ? second : 503),
+    () =>
+      visit(
+        [800, 560],
+        async (page) => {
+          await page.locator("#behind", { hasText: "The pool that everyone else sees didn't load" }).waitFor();
+          await page.locator("#log li button", { hasText: "A new pool started" }).waitFor({ state: "attached" });
+          await page.locator("#meet").click();
+          await page.locator("#card").waitFor();
+          heard = true;
+          // As when the page comes back to the front.
+          await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+          await page.locator("#behind").waitFor({ state: "hidden" });
+          // Another one has that number now.
+          assert.equal(await page.locator("#card").isVisible(), false);
+          await page.waitForFunction(() => !document.querySelector("#log ol").textContent.includes("A new pool"));
+          await page.locator("#log li button").nth(10).waitFor({ state: "attached" });
+          await hasLog(page, await logOf(second, LATER));
+        },
+        "",
+        LATER,
+      ),
+  )();
+});
+
+test(
+  "without a server there is a pool that began with the chapter",
+  saying(
+    () => 404,
+    () =>
+      visit(
+        [800, 560],
+        async (page) => {
+          assert.equal(await page.locator("#behind").isVisible(), false);
+          assert.equal(await page.locator("#weather").isVisible(), false);
+          await page.locator("#open-log").click();
+          const oldest = page.locator("#log li button").last();
+          assert.match(await oldest.innerText(), /^9:33\sPM\s*A new pool started\.$/);
+        },
+        "",
+        LATER,
+      ),
+  ),
+);
+
+/** A page from before the third simulation. */
+const newer = (from) => ({ ...second, checkpoints: [{ from, simulation: 99, needs: 99, how: "carried" }] });
+const loads = () => asked.filter((url) => url === "/").length;
+
+test(
+  "a page that is too old for the pool reloads once and stops",
+  saying(
+    () => newer(LATER / 1000 - 5 * HOUR - 20),
+    () =>
+      visit(
+        [800, 560],
+        async (page) => {
+          await page.locator("#trouble", { hasText: "this page is out of date" }).waitFor();
+          assert.equal(loads(), 2);
+        },
+        "",
+        LATER,
+      ),
+  ),
+);
+
+test(
+  "a page that will be too old goes on until then",
+  saying(
+    () => newer(LATER / 1000 + HOUR - 20),
+    () =>
+      visit(
+        [800, 560],
+        async (page) => {
+          await page.locator("#meet").waitFor();
+          assert.equal(loads(), 2);
+          await hasLog(page, await logOf({ ...second, checkpoints: [] }, LATER));
+        },
+        "",
+        LATER,
+      ),
+  ),
+);
