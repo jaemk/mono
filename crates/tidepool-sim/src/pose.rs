@@ -66,7 +66,7 @@ pub fn frame(pool: &Pool, f: f32, live: bool, out: &mut Vec<f32>) {
         let b = next.map_or(a, |i| &world.animals[i]);
         let kind = a.kind();
         let done = if live {
-            let dice = hash(pool.seed, u64::from(a.id()), u64::from(world.minute));
+            let dice = hash(world.seed, u64::from(a.id()), u64::from(world.minute));
             progress(kind, dice, f)
         } else {
             f
@@ -101,7 +101,7 @@ pub fn frame(pool: &Pool, f: f32, live: bool, out: &mut Vec<f32>) {
             b.shell,
             f32::from(b.grew_it.kind as u8),
             f32::from(b.claw),
-            pool.rock.at(a.at),
+            pool.rock().at(a.at),
             b.food,
             if b.held == 0 { 0.0 } else { 1.0 },
             moving,

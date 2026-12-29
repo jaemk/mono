@@ -32,7 +32,8 @@ pub enum What {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
-    pub minute: u32,
+    /// Unix minutes.
+    pub minute: i64,
     pub what: What,
     pub who: Option<Who>,
     pub other: Option<Who>,

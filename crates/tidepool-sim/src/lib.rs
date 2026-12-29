@@ -4,6 +4,8 @@
 //! the same things.
 
 pub mod animal;
+pub mod chapter;
+pub mod checkpoint;
 pub mod log;
 pub mod math;
 pub mod names;
@@ -13,7 +15,9 @@ pub mod pose;
 pub mod readings;
 pub mod rock;
 pub mod rules;
+pub mod simulation;
 pub mod sky;
+pub mod surroundings;
 pub mod tide;
 #[cfg(target_arch = "wasm32")]
 mod wasm;

@@ -45,14 +45,31 @@ impl Readings {
         }
     }
 
+    /// What there is to say about a time when a value counts for so many seconds.
+    pub fn within(&self, seconds: f64) -> Recent<'_> {
+        Recent {
+            all: &self.0,
+            seconds,
+        }
+    }
+}
+
+/// The readings without those that are too old.
+pub struct Recent<'a> {
+    all: &'a [Reading],
+    seconds: f64,
+}
+
+impl Recent<'_> {
     /// The last two readings of something before a time, the later one first. One
     /// of that very time is left out: it changes nothing yet, and a page may not
     /// have it, so not even the rounding may differ.
     fn last(&self, unix: f64, of: fn(&Reading) -> Option<i32>) -> [Option<(f64, f64)>; 2] {
-        let known = self.0.partition_point(|r| (r.from as f64) < unix);
-        let mut found = self.0[..known]
+        let known = self.all.partition_point(|r| (r.from as f64) < unix);
+        let mut found = self.all[..known]
             .iter()
             .rev()
+            .take_while(|r| r.from as f64 >= unix - self.seconds)
             .filter_map(|r| Some((r.from as f64, f64::from(of(r)?))));
         [found.next(), found.next()]
     }
@@ -108,6 +125,8 @@ impl Readings {
 mod tests {
     use super::*;
 
+    const EVER: f64 = f64::INFINITY;
+
     fn surges(all: &[(i64, Option<i32>)]) -> Readings {
         let mut readings = Readings::default();
         for (hour, surge) in all {
@@ -127,26 +146,57 @@ mod tests {
         let two = surges(&[(11, Some(300)), (10, Some(100))]);
         for minute in 0..=660 {
             let unix = f64::from(minute * 60);
-            assert_eq!(one.surge(unix), two.surge(unix), "{minute}");
+            assert_eq!(
+                one.within(EVER).surge(unix),
+                two.within(EVER).surge(unix),
+                "{minute}"
+            );
         }
-        assert_eq!(one.surge(9.9 * HOUR), 0.0);
-        assert_eq!(one.surge(10.5 * HOUR), 0.05);
-        assert_eq!(two.surge(11.5 * HOUR), 0.2);
-        assert_eq!(two.surge(12.0 * HOUR), 0.3);
+        assert_eq!(one.within(EVER).surge(9.9 * HOUR), 0.0);
+        assert_eq!(one.within(EVER).surge(10.5 * HOUR), 0.05);
+        assert_eq!(two.within(EVER).surge(11.5 * HOUR), 0.2);
+        assert_eq!(two.within(EVER).surge(12.0 * HOUR), 0.3);
     }
 
     #[test]
     fn what_is_missing_goes_on_as_before() {
         let gap = surges(&[(10, Some(120)), (11, None), (14, Some(240))]);
-        assert_eq!(gap.water(9.0 * HOUR), None);
-        assert_eq!(gap.water(10.0 * HOUR), None);
-        assert_eq!(gap.water(10.1 * HOUR), Some(12.0));
-        assert_eq!(gap.water(13.9 * HOUR), Some(12.0));
-        assert_eq!(gap.water(14.5 * HOUR), Some(18.0));
+        assert_eq!(gap.within(EVER).water(9.0 * HOUR), None);
+        assert_eq!(gap.within(EVER).water(10.0 * HOUR), None);
+        assert_eq!(gap.within(EVER).water(10.1 * HOUR), Some(12.0));
+        assert_eq!(gap.within(EVER).water(13.9 * HOUR), Some(12.0));
+        assert_eq!(gap.within(EVER).water(14.5 * HOUR), Some(18.0));
         // Half of it after half a day, and none after a day.
-        assert_eq!(surges(&[(10, Some(100))]).surge(23.0 * HOUR), 0.05);
-        assert_eq!(surges(&[(10, Some(100))]).surge(35.0 * HOUR), 0.0);
-        assert_eq!(gap.wind(20.0 * HOUR, 7.0), None);
+        assert_eq!(
+            surges(&[(10, Some(100))]).within(EVER).surge(23.0 * HOUR),
+            0.05
+        );
+        assert_eq!(
+            surges(&[(10, Some(100))]).within(EVER).surge(35.0 * HOUR),
+            0.0
+        );
+        assert_eq!(gap.within(EVER).wind(20.0 * HOUR, 7.0), None);
+    }
+
+    /// So a page that has none from before that comes to the same.
+    #[test]
+    fn a_reading_that_is_too_old_does_not_count() {
+        let all = surges(&[
+            (10, Some(100)),
+            (40, Some(200)),
+            (41, None),
+            (99, Some(300)),
+        ]);
+        let late = surges(&[(40, Some(200)), (41, None), (99, Some(300))]);
+        let last = 48.0 * HOUR;
+        for minute in 88 * 60..=200 * 60 {
+            let unix = f64::from(minute * 60);
+            let [all, late] = [&all, &late].map(|r| r.within(last));
+            assert_eq!(all.water(unix), late.water(unix), "{minute}");
+            assert_eq!(all.surge(unix), late.surge(unix), "{minute}");
+            let there = minute == 88 * 60 || (99 * 60 + 1..=147 * 60).contains(&minute);
+            assert_eq!(all.water(unix).is_some(), there, "{minute}");
+        }
     }
 
     #[test]

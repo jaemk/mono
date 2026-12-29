@@ -30,6 +30,7 @@ out. There are three ways to get its state:
 - `carried`: the pool goes on from what it was. This is how to change the simulation.
 - `given`: the state is in the row. It is that of an earlier time, or one that was edited.
 - `fresh`: a new pool on the same rocks, with the animals and the numbers of the rules of that time.
+  Its state follows from the minute, so it is never saved.
 
 ### CHK-4
 Animals that come after a `given` or `fresh` checkpoint get ids that none had before it, so the log and
@@ -55,12 +56,16 @@ What a place is made of (its rocks, tide, kinds, and first numbers) does not cha
 live. A new simulation can go by another list of kinds. Changed numbers are rules.
 
 ### CHK-9
-Simulation 1 is that of the pools before there were checkpoints. Simulation 2 differs from it in two
-things:
+Simulation 1 is that of the pools before there were checkpoints. It was made to run for a month.
+Simulation 2 differs from it in four things:
 
 - A name is given to one living animal at a time.
 - A value that was measured more than 3 days ago no longer counts, and that hour goes by the average.
   So a page needs no readings from more than 3 days before its first checkpoint.
+- An animal grows up to a size of its own, between 0.7 and 1.1 of the largest on arrival. In simulation
+  1 crabs, hermit crabs, snails, limpets, and lumpfish grow without end, and the others all grow to the
+  same size.
+- The shell that a crab sheds stays inside the pool.
 
 ### CHK-10
 Each simulation says the lowest version of the page that has it, and a checkpoint `needs` at least that
@@ -91,29 +96,29 @@ The table `checkpoints` has one row for each place and minute:
 | `simulation` | number |
 | `needs` | lowest version of the page |
 | `how` | `carried`, `given`, or `fresh` |
-| `state` | bytes, null until the server has worked it out |
+| `state` | bytes. Null for `fresh`, and for `carried` until the server has worked it out |
 | `note` | why it is there |
 
-A `given` row, and one without a state, has to be added more than 2 hours before it starts. The
-database checks that. After that only a missing state is ever filled in. To undo a checkpoint, add
-another one after it.
+Every row has to be added more than 2 hours before it starts, except for a `carried` one that comes
+with its state. The database checks that. After that only a missing state is ever filled in. To undo a
+checkpoint, add another one after it.
 
 ### CHK-14
-The server fills in states, in the order of their times, and adds the checkpoint at the start of each
-chapter. It does so once the readings and rules up to that minute are final (SIDE-3, SIDE-5), on a
+The server fills in the states of `carried` checkpoints, in the order of their times, and adds the one
+at the start of each chapter. It does so once the readings and rules up to that minute are final (SIDE-3, SIDE-5), on a
 thread that no request waits for. After it was down, it catches up. When two machines work out the same
 one, the first is kept, and the other logs an error if its own differs.
 
 ### CHK-15
 `GET /tidepool/api/pool?place=&from=&to=` (unix seconds, limits as SIDE-4) gives all that a page needs to
-show that time: as `base` the latest checkpoint at or before `from` that has its state, the later
-`checkpoints` until `to`, and the `rules` and `readings` from the base on, with the readings of the 3
+show that time: as `base` the latest checkpoint at or before `from` that is `fresh` or has its state,
+the later `checkpoints` until `to`, and the `rules` and `readings` from the base on, with the readings of the 3
 days before it. `base` is null while there is none, and the page then begins with the first state of the
 place, which is built in. The answer is not cached. Without the database it is a 404.
 
 ### CHK-16
 `GET /tidepool/api/checkpoints/{place}/{unix}` gives the state of a checkpoint as bytes. It never
-changes, so browsers may keep it for good. A checkpoint that is not there or has no state yet is a 404,
+changes, so browsers may keep it for good. A checkpoint that is not there or has no state is a 404,
 which is not kept. The server keeps the ones it was asked for last in memory, and reads each only once
 however many ask at the same time.
 
