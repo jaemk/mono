@@ -101,6 +101,16 @@ test("only the latest are kept, none too long, and older ones are not told", () 
   assert.deepEqual(f.text(Date.parse("2026-12-29T12:00:00Z")), []);
 });
 
+test("it says from when on the log was read", () => {
+  const f = new Follower({}, "x", "database");
+  assert.equal(f.reach(SINCE), "of which no line was read");
+  // one that isn't kept was read too
+  f.add(line(20, "checkpoint complete"));
+  f.add(line(30, "FATAL: gone"));
+  assert.equal(f.reach(SINCE), "from 2026-12-29T10:20:00Z on");
+  assert.equal(f.reach(Date.parse("2026-12-29T10:25:00Z")), "from 2026-12-29T10:25:00Z on");
+});
+
 /** A log of `total` lines, as Fly pages it. */
 function paged(total) {
   const asked = [];

@@ -145,7 +145,7 @@ test("the session gets what it can't look up, and no key or address", async (t) 
     "20261229T012949 DONE",
     "share of memory free\na: 09:50=0.50 10:00=0.03 (until 10:00)",
     "[  900.5] Out of memory: Killed process 7",
-    "Trouble in the log of kom-db",
+    "Trouble in the log of kom-db, from 2026-12-29T10:00:00Z on\n",
     "FATAL: from (address)",
   ]) {
     assert.ok(text.includes(part), part);

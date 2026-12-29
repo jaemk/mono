@@ -58,7 +58,8 @@ const ofDatabase = (message) => (TROUBLE.test(message.replace(COLORS, "")) ? mes
 export class Follower {
   /** @param keep "app" for mono's lines, "database" for kom-db's */
   constructor(fly, app, keep) {
-    Object.assign(this, { fly, app, keep: keep === "app" ? ofApp : ofDatabase, next: null });
+    // `begins`: when the first line was written of all that were read
+    Object.assign(this, { fly, app, keep: keep === "app" ? ofApp : ofDatabase, next: null, begins: null });
     // by what they say: { count, first, last, machine }
     this.lines = new Map();
   }
@@ -76,18 +77,26 @@ export class Follower {
   }
 
   add({ timestamp, instance, message }) {
+    const at = String(timestamp).slice(0, 19);
+    if (this.begins === null || at < this.begins) this.begins = at;
     const kept = this.keep(String(message));
     if (kept === null) return;
     const says = scrub(kept).replace(/\s+/g, " ").trim().slice(0, LONGEST_LINE);
     // the same thing at another time is the same line
     const key = `${instance} ${says.replace(/\d+/g, "#")}`;
-    const at = String(timestamp).slice(0, 19);
     const had = this.lines.get(key);
     // the page after a gap can begin with lines that were read already
     if (had && at < had.last) return;
     this.lines.delete(key);
     this.lines.set(key, { count: (had?.count ?? 0) + 1, first: had?.first ?? at, last: at, instance, says });
     if (this.lines.size > LINES) this.lines.delete(this.lines.keys().next().value);
+  }
+
+  /** From when on [`Follower.text`] can tell: later than `since` when the watcher started after it. */
+  reach(since) {
+    const from = new Date(since).toISOString().slice(0, 19);
+    if (this.begins === null) return "of which no line was read";
+    return `from ${this.begins > from ? this.begins : from}Z on`;
   }
 
   /** The lines of the time after `since`, the last one last. */
