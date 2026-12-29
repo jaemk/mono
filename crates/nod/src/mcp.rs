@@ -376,6 +376,7 @@ fn asking_args() -> Value {
         "checked": one_of(&CHECKED, "Whether they could buy it used or borrow it instead; \"didn't check\" unless they said"),
         "link": text_arg("The shop's page for it, starting with https://"),
         "replaces": text_arg("What it replaces, if anything, at most 200 characters"),
+        "offer_ends": text_arg("The last day of a sale or offer that the price depends on, as YYYY-MM-DD, if the shop says one. Both are reminded of it the day before. Blank when there is none after all"),
     })
 }
 
@@ -1151,6 +1152,7 @@ struct AskArgs {
     checked: String,
     link: Option<String>,
     replaces: Option<String>,
+    offer_ends: Option<String>,
     want_id: Option<i64>,
     again_from: Option<i64>,
 }
@@ -1170,6 +1172,7 @@ struct EditArgs {
     checked: Option<String>,
     link: Option<String>,
     replaces: Option<String>,
+    offer_ends: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1823,6 +1826,7 @@ async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
         checked: a.checked,
         // one asked again without them is for what it was for
         items: a.items.map(items_in).transpose()?,
+        offer_ends: a.offer_ends,
     };
     match (a.again_from, a.want_id) {
         (Some(_), Some(_)) => Err(ApiError::invalid("give want_id or again_from, not both")),
@@ -1855,6 +1859,7 @@ async fn edit(state: &State, me: &Me, a: EditArgs) -> Result<i64> {
         use_freq: or_was(a.use_freq, "use").unwrap_or_default(),
         checked: or_was(a.checked, "checked").unwrap_or_default(),
         items: a.items.map(items_in).transpose()?,
+        offer_ends: a.offer_ends,
     };
     requests::edit(&state.db, me, a.id, &draft).await?;
     Ok(a.id)
@@ -1962,7 +1967,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 /// The fields of a request worth an agent's reading. A gift mark isn't one,
 /// as the requester could hear of it from a comment (NOD-25): only
 /// `gift_ideas` has those.
-const SHOWN: [&str; 44] = [
+const SHOWN: [&str; 45] = [
     "id",
     "version",
     "requester",
@@ -1986,6 +1991,7 @@ const SHOWN: [&str; 44] = [
     "approved_cents",
     "approval_ends",
     "parked_until",
+    "offer_ends",
     "bought_at",
     "unasked",
     "actual_cents",

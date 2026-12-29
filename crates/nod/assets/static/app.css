@@ -310,7 +310,7 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .answers { margin-top: 16px; overflow-wrap: anywhere; }
 .answers .why { font-size: 17px; line-height: 1.4; margin: 0; white-space: pre-line; }
 .answers .facts { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
-.answers b { color: var(--ink); font-weight: 600; }
+.answers b, .card .offer b { color: var(--ink); font-weight: 600; }
 .answers + .sub, .worth-line { margin-top: 12px; }
 /* the link beside a bare rating, and under one with a note */
 .worth-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }

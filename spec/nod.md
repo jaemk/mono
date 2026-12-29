@@ -237,7 +237,7 @@ A request has a title (1-120 characters), price, how often it is paid (NOD-54), 
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
 borrowed (yes, no, didn't check). The category is one of the requester's own (NOD-85). It can be for a few
-things at once (NOD-84). The ask form adds the `https://` to a web address typed
+things at once (NOD-84), and say the last day of an offer (NOD-93). The ask form adds the `https://` to a web address typed
 without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
 The very same ask sent again within 5 minutes, while the first is still cooling or waiting, is the
 same request and not a second one.
@@ -255,6 +255,19 @@ more". With all but one taken away it is a request for one thing again. The card
 page list the items, each with its price and a button to its shop. Where requests are listed, one says how many
 items it has, and an approved one whose links are only the items' has `see the shops`, which opens its page. The
 history of an edit has what the items were, without their links.
+
+### NOD-93
+A request can say the last day of a sale or offer, from today to a year out. For as long as it may be bought, the
+day, or that it is over, is shown where the request is listed, on the card to decide on, and on its page. Until
+it is over, the notifications that ask the partner to decide, and the one of a yes, say it too. When the offer
+ends before the wait does, the ask form says so, and that the partner can skip the wait. The wait stays what the
+rules make it.
+
+The day before the offer ends, or on the day if that wasn't said before, one of them is notified, once for each
+day it is set to: the partner, about a request that waits for their answer, or that is still cooling and will be
+when the offer is over; the requester, about one that is approved or has something left to do first (NOD-79).
+It isn't sent when a notification from the day before on had the day in it already, nor for a parked request.
+When the offer is over nothing happens to the request. Asking again (NOD-16) leaves out a day that is over.
 
 ### NOD-85
 Each member has a list of categories for what they ask for and log (NOD-20): 1 to 20 names of at most 30
@@ -652,6 +665,8 @@ A member is notified, unless they turned that off (NOD-88), when:
 - their partner asked for more time to buy something, or gave them more (NOD-52)
 - a subscription of theirs is due for "still using it?" (NOD-57)
 - something they paid for can't be returned for much longer, asking whether they keep it (NOD-61)
+- an offer ends on what their partner asked for and they are still to decide on, or on what is theirs to buy
+  (NOD-93)
 - a no-buy was set for them or their partner, begins, is called off, or is over (NOD-74)
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 - an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
@@ -670,14 +685,15 @@ them off, moves what is held to the new end, or sends it. The requests themselve
 
 Without quiet hours a notification goes out when what it is about happens or is due, at any hour. One about
 a day rather than a time goes out at 8:00 that day, by the household's time zone, not at midnight: a
-request back from later, a no-buy that begins or is over, "still using it?", and "keeping it?".
+request back from later, a no-buy that begins or is over, an offer that ends (NOD-93), "still using it?", and
+"keeping it?".
 
 ### NOD-88
 A member can turn off notifications by topic in settings, for all their devices and households:
-requests (asked, edited, nudged, or done with their to-dos, and more time asked for), answers
+requests (asked, edited, nudged, done with their to-dos, or with an offer that ends, and more time asked for), answers
 (decisions on their own requests, and what the partner bought for them), comments, purchases (the
 partner's, asked for or not, their returns and corrections, and changes to their subscriptions), reminders (a wait
-that ended, an approval about to end, "worth it?", "still using it?", and "keeping it?"), the
+that ended, an approval or an offer about to end, "worth it?", "still using it?", and "keeping it?"), the
 monthly recap, and rules (with categories and no-buys). All are on until turned off. What is turned
 off is not kept for later. What the pages show is the same. Notifications about the account, someone
 joining or leaving, and what an agent did for the member can't be turned off.
@@ -927,7 +943,7 @@ total is always of all of them.
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
 down included (NOD-55), begins and ends no-buys (NOD-74), and sends the notifications those changes call for and the approval-ending,
-"worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
+offer (NOD-93), "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
 it also deletes expired sessions, invite and reset links, emailed codes, and lockouts, notifications more than 30
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired
 codes and tokens, agents left with none, apps that nobody has had connected for 90 days (NOD-68), and

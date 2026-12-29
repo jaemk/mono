@@ -161,6 +161,8 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
              WHEN 'still' THEN r.check_due AND r.cancelled_at IS NULL
              WHEN 'return' THEN r.state = 'bought' AND r.return_due
              WHEN 'ask_time' THEN r.state IN ('approved', 'expired') AND r.time_asked
+             WHEN 'offer' THEN r.state IN ('cooling', 'waiting') AND r.offer_told
+             WHEN 'offer_yours' THEN r.state IN ('approved', 'todo') AND r.offer_told
              ELSE n.kind NOT IN ('waiting', 'nudge', 'done', 'back', 'ready')
                  OR r.state = 'waiting' END",
     )
@@ -199,7 +201,7 @@ pub const NOTE_JSON: &str = concat!(
             OR EXISTS (SELECT 1 FROM members o WHERE o.account_id = m.id))),
     'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
-    'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back', 'done') THEN (
+    'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back', 'done', 'offer') THEN (
         SELECT r.price_cents FROM requests r
         WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id
             AND right(n.title, length(r.title)) = r.title) END,

@@ -6,6 +6,7 @@
 use crate::error::Result;
 use crate::no_buy;
 use crate::notify::{self, Note};
+use crate::offers;
 use crate::requests::{self, day_text};
 use crate::returns;
 use crate::subs::{self, cost, Every};
@@ -41,6 +42,8 @@ pub struct Swept {
     pub still: u64,
     /// "Keeping it?" asked of what can still be returned (NOD-61).
     pub keeping: u64,
+    /// Offers that are about to end (NOD-93).
+    pub offers: u64,
     /// No-buys that began or were over (NOD-74).
     pub no_buys: u64,
     /// Notifications held until now that went out (NOD-51).
@@ -57,6 +60,7 @@ impl Swept {
             + self.renewed
             + self.still
             + self.keeping
+            + self.offers
             + self.no_buys
             + self.released
     }
@@ -64,7 +68,7 @@ impl Swept {
 
 /// The household's time zone of a returned row, and the partner of the
 /// requester, if they have one now (NOD-76), with both names.
-const PEOPLE: &str = "(SELECT tz FROM households h WHERE h.id = r.household_id) AS tz,
+pub const PEOPLE: &str = "(SELECT tz FROM households h WHERE h.id = r.household_id) AS tz,
      (SELECT name FROM members WHERE id = r.requester_id) AS requester,
      (SELECT p.name FROM members p WHERE p.household_id = r.household_id
           AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner,
@@ -72,7 +76,7 @@ const PEOPLE: &str = "(SELECT tz FROM households h WHERE h.id = r.household_id) 
           AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner_id";
 
 /// The time zone of a returned row's household.
-fn zone(row: &PgRow) -> TimeZone {
+pub fn zone(row: &PgRow) -> TimeZone {
     TimeZone::get(&row.get::<String, _>("tz")).unwrap_or(TimeZone::UTC)
 }
 
@@ -83,7 +87,7 @@ fn said_from(now: Timestamp, row: &PgRow) -> Result<Timestamp> {
 }
 
 /// What a returned row's request costs, for people.
-fn price(row: &PgRow) -> String {
+pub fn price(row: &PgRow) -> String {
     let every = row.get::<Option<String>, _>("every");
     cost(row.get("price_cents"), every.as_deref().map(Every::stored))
 }
@@ -106,7 +110,7 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
         tx.commit().await?;
     }
     // where the steps that look at rows not yet due are
-    let (mut subs_after, mut returns_after) = (Some(0), Some(0));
+    let (mut subs_after, mut returns_after, mut offers_after) = (Some(0), Some(0), Some(0));
     loop {
         let mut tx = db.begin().await?;
         let mut more = due(&mut tx, now, &mut swept).await?;
@@ -121,8 +125,14 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
             (asked, returns_after) = returns::sweep(&mut tx, now, after).await?;
             swept.keeping += asked;
         }
+        // once what was cooling has moved on, which says it too
+        if let Some(after) = offers_after.filter(|_| !more) {
+            let told;
+            (told, offers_after) = offers::sweep(&mut tx, now, after).await?;
+            swept.offers += told;
+        }
         tx.commit().await?;
-        more |= subs_after.is_some() || returns_after.is_some();
+        more |= subs_after.is_some() || returns_after.is_some() || offers_after.is_some();
         if !more {
             return Ok(swept);
         }
@@ -165,13 +175,10 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         requests::event(conn, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let from = said_from(now, row)?;
-            let note = requests::waiting_note(
-                partner,
-                &row.get::<String, _>("requester"),
-                id,
-                &title,
-                format!("{price}, done sleeping on it."),
-            );
+            let body = format!("{price}, done sleeping on it.");
+            let body = offers::with_end(conn, id, &zone(row), body).await?;
+            let requester: String = row.get("requester");
+            let note = requests::waiting_note(partner, &requester, id, &title, body);
             notify::add_from(conn, note, now, from).await?;
             notify::add_from(
                 conn,
@@ -214,6 +221,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let name: String = row.get("partner");
             let from = said_from(now, row)?;
+            let to_decide = offers::with_end(conn, id, &zone(row), price.clone()).await?;
             for (member, kind, title, body) in [
                 (
                     row.get::<i64, _>("requester_id"),
@@ -221,7 +229,12 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                     format!("Still want {title}?"),
                     format!("{price}. It's back from later, and {name} can decide now."),
                 ),
-                (partner, "back", format!("Back from later: {title}"), price),
+                (
+                    partner,
+                    "back",
+                    format!("Back from later: {title}"),
+                    to_decide,
+                ),
             ] {
                 notify::add_from(
                     conn,

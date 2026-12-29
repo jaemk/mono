@@ -663,7 +663,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code", "To do first", "email-reset-form", "add another item", "add category", "join-as-form", "another-form", "sign-up-code-form", "correct cost or day", "by-month"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code", "To do first", "email-reset-form", "add another item", "add category", "join-as-form", "another-form", "sign-up-code-form", "correct cost or day", "by-month", "Last day of the offer"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
   await nodPage(c, "/nod/wants", "nod wants page");
   await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");

@@ -5,6 +5,7 @@
 use crate::accounts::Me;
 use crate::error::{ApiError, Result};
 use crate::notify::{self, Note};
+use crate::offers;
 use crate::requests::{
     self, approve, event, event_as, lock, not_now, optional, own_only, partner_only, text, Req,
     MAX_NOTE_CHARS,
@@ -178,7 +179,13 @@ async fn all_done(conn: &mut PgConnection, me: &Me, r: &Req) -> Result<()> {
         (
             "done",
             format!("{} did what was asked for {}", me.member.name, r.title),
-            format!("{price}. Check it, then decide."),
+            offers::with_end(
+                conn,
+                r.id,
+                &me.time_zone(),
+                format!("{price}. Check it, then decide."),
+            )
+            .await?,
         )
     } else {
         let (days, time) = approve(conn, me, r, r.price_cents).await?;

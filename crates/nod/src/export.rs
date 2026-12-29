@@ -52,6 +52,7 @@ const LISTS: [List; 9] = [
                   'every', r.every, 'category', r.category, 'link', r.link, 'items', r.items,
                   'why', nullif(r.why, ''), 'replaces', r.replaces,
                   'use', nullif(r.use_freq, ''), 'checked', nullif(r.checked_used, ''),
+                  'offer_ends', r.offer_ends,
                   'asked_again_from', r.prior_id, 'asked_at', r.asked_at,
                   'decide_after', r.decide_after, 'parked_until', r.parked_until,
                   'approved_cents', r.approved_cents, 'approval_ends', r.approval_ends,

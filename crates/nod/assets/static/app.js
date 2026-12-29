@@ -94,7 +94,8 @@
   const DAY = 24 * HOUR;
   // a request's fields as the edit history names them (requests.rs diff)
   const FIELDS = { title: "the title", every: "how often it's paid", category: "the category", link: "the link", why: "why now",
-    replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer", items: "the items" };
+    replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer", items: "the items",
+    offer_ends: "the last day of the offer" };
   // the ones too long to say from what to what in a line
   const LONG_FIELDS = ["link", "why", "replaces", "items"];
   // what is asked for can change until there is a yes or a no (NOD-15)
@@ -1615,6 +1616,31 @@
       return r.items ? `, ${r.items.length} items` : "";
     }
 
+    /** When the offer on `r` ends, or that it did, for as long as it may be
+     *  bought (NOD-93); empty without one. */
+    function offerText(r) {
+      // absent from a server a deploy hasn't reached yet
+      if (!r.offer_ends || !(EDITABLE.includes(r.state) || r.state === "approved")) return "";
+      const today = dayValue(0);
+      if (r.offer_ends < today) return `the offer ended ${dayText(r.offer_ends)}`;
+      return `the offer ends ${r.offer_ends === today ? "today" : r.offer_ends === addDays(today, 1) ? "tomorrow" : dayText(r.offer_ends)}`;
+    }
+
+    /** The same after the rest of a line on it. */
+    function offerMeta(r) {
+      const text = offerText(r);
+      return text && `, ${text}`;
+    }
+
+    /** The same on its card, with whether the wait is any longer. */
+    function offerLine(r) {
+      const text = offerText(r);
+      if (!text) return null;
+      const late = r.state === "cooling" && r.offer_ends >= dayValue(0) && dayAt(Date.parse(r.decide_after)) > r.offer_ends;
+      const soon = r.offer_ends >= dayValue(0) && r.offer_ends <= addDays(dayValue(0), 1);
+      return el("p", { class: "sub offer" }, soon ? el("b", {}, text) : text, late ? `, before the ${r.waits_for_no_buy ? "no-buy" : "wait"} is over` : "");
+    }
+
     /** Whether `r` has a link to where it, or some of it, is sold. */
     function hasShop(r) {
       return Boolean(r.link) || (r.items || []).some((i) => i.link);
@@ -1627,7 +1653,7 @@
       const cls = "tag " + look(r);
       const href = `${BASE}/r/${r.id}`;
       const pressed = Boolean(actions || list);
-      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r)),
+      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r), offerMeta(r)),
         price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, list, actions ? el("span", { class: "actions" }, actions) : null];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
         pressed ? el("div", { class: cls }, inner) : el("a", { class: cls, href, "data-nav": true }, inner));
@@ -2486,7 +2512,7 @@
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents, r.every),
         el("h2", { class: "name" }, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
+        sub(r), offerLine(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
         shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render(), mine)));
       return wrap;
@@ -2500,7 +2526,7 @@
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title, { class: "cover" })),
-          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes", howMany(r)),
+          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes", howMany(r), offerMeta(r)),
           price(r.price_cents, "price", r.every), giftLine(r, () => render()) || "", coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
@@ -2756,9 +2782,16 @@
         return a;
       };
       const wait = el("div", { class: "wait none", id: "wait", "aria-live": "polite" });
+      // the last day of an offer (NOD-93): one that is over stays on an edit,
+      // and isn't asked for again
+      const today = dayValue(0);
+      const ends = from.offer_ends && (editing || from.offer_ends >= today) ? from.offer_ends : "";
+      const lastDay = input({ type: "date", name: "offer_ends", value: ends, min: ends && ends < today ? ends : today, max: dayValue(365) });
+      const tooLate = (ms) => lastDay.value >= today && dayAt(ms) > lastDay.value;
       const full = el("div", { class: "form", id: "full-form" },
         linkField,
         field("Why now?", el("textarea", { name: "why", maxlength: "500", placeholder: "what changed, or why it can't wait" })),
+        field("Last day of the offer", lastDay, `optional, for a price that ends. ${p} sees it too.`),
         field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: from.replaces })),
         seg("How often will you use it?", "use", USES, from.use),
         seg("Could it be used or borrowed?", "checked", CHECKED, from.checked),
@@ -2788,7 +2821,8 @@
           { category, rated: isSmall ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
-          wait.textContent = r.state === "parked" ? `It still comes back ${dateText(r.parked_until)}.` : "At the same price, the wait doesn't change.";
+          wait.textContent = r.state === "parked" ? `It still comes back ${dateText(r.parked_until)}${tooLate(Date.parse(r.parked_until)) ? ", after the offer ends" : ""}.`
+            : `At the same price, the wait doesn't change.${r.state === "cooling" && tooLate(Date.parse(r.decide_after)) ? ` The offer ends before it's over, but ${p} can skip it.` : ""}`;
         } else if (cents === null) {
           wait.className = "wait none";
           wait.textContent = "Type a price to see how long it waits.";
@@ -2801,16 +2835,19 @@
         } else {
           const hours = waitHours(rules, yearly);
           const comes = every() === "month" ? [el("b", {}, perText(yearly, "year")), ". "] : [];
+          const over = holds(hours) ? Date.parse(noBuy.ends_at) : (editing ? Date.parse(r.asked_at) : now()) + hours * HOUR;
+          const late = tooLate(over);
           if (holds(hours)) {
             wait.className = "wait";
-            wait.replaceChildren(...comes, "You're on a no-buy ", el("b", {}, `until ${dayText(noBuy.last_on)}`), `. ${p} can decide after that, or skip the wait for something you need.`);
+            wait.replaceChildren(...comes, "You're on a no-buy ", el("b", {}, `until ${dayText(noBuy.last_on)}`), `. ${p} can decide after that, or skip the wait for something you need.${late ? " The offer ends before that." : ""}`);
           } else if (hours === 0) {
             wait.className = "wait none";
             wait.replaceChildren(...comes, el("b", {}, "No wait."), ` ${p} can decide as soon as you ask.`);
           } else {
             wait.className = "wait";
             wait.replaceChildren(...comes, editing ? "It waits " : "You'll sleep on it for ", el("b", {}, waitText(hours)),
-              editing ? ` from when you asked, before ${p} can say yes.` : ` before ${p} can say yes.`);
+              editing ? ` from when you asked, before ${p} can say yes.` : ` before ${p} can say yes.`,
+              late ? ` The offer ends before that, but ${p} can skip the wait.` : "");
           }
         }
       };
@@ -2824,7 +2861,7 @@
       const mine = rr.categories ? rr.categories.mine : CATEGORIES;
       // the one it was in may be off the list by now (NOD-85)
       const categories = seg("Category", "category", r && !mine.includes(r.category) ? [...mine, r.category] : mine, from.category);
-      const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]), items: items.kept(),
+      const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces", "offer_ends"]), items: items.kept(),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
         // once is where it starts, so nothing to keep
         pays: every() ? picked(f, "pays") : "", want });
@@ -2875,6 +2912,7 @@
         had ? el("p", { class: "not-yet" }, "Already bought it?", had) : "", categories, full, small);
       priceBox.addEventListener("input", update);
       smallDay.addEventListener("input", update);
+      lastDay.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
       arrange();
@@ -2892,6 +2930,8 @@
         replaces: f.elements.replaces.value,
         use: picked(f, "use"),
         checked: picked(f, "checked"),
+        // a blank one takes off the day it had
+        offer_ends: lastDay.value || (r ? "" : undefined),
         want: Number(want) || undefined,
       });
       const group = (name) => f.elements[name][0].closest("fieldset");
@@ -3127,6 +3167,7 @@
       if (field === "price_cents") return dollars(value);
       if (field === "every") return Object.keys(PAYS).find((k) => PAYS[k] === (value || null));
       if (field === "title") return `"${value}"`;
+      if (field === "offer_ends") return value ? dayText(value) : "none";
       return field === "checked" ? CHECKED_TEXT[value] || value : value;
     }
 
@@ -3537,6 +3578,7 @@
         bigPrice(currentCents(r), r.every),
         el("h1", { class: "name" }, r.title),
         sub(r, r.mine ? null : r.requester),
+        offerLine(r),
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
         r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.unasked ? `${r.mine ? "you" : "they"} already had it, ` : ""}${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
         open || r.state === "approved" ? insteadOf(r) : null,
