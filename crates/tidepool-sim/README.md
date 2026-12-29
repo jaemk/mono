@@ -1,11 +1,11 @@
 # tidepool-sim
 
-A simulated tide pool in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, for the
-browser and the terminal.
+Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, and in Pacific
+Grove on Monterey Bay, California, for the browser and the terminal.
 
 Everyone who looks sees the same animals doing the same things, without a server that keeps
 them: the pool is computed, minute by minute, from the new moon it began with, the clock, and what
-was measured around the pond each hour.
+was measured around it each hour.
 
 ```
 cargo run -rp tidepool-sim                      # who is in the pool now
@@ -13,9 +13,10 @@ cargo run -rp tidepool-sim -- log               # what happened in it
 cargo run -rp tidepool-sim -- --at 2027-07-04T21:15 log
 cargo run -rp tidepool-sim -- --readings FILE   # by the readings in a file, see src/main.rs
 cargo run -rp tidepool-sim -- rules             # the numbers the animals go by
+cargo run -rp tidepool-sim -- --place monterey  # the other pool, with any of these
 ```
 
-## What is real
+## What is real in Quonnie Pond
 
 - The tide in the sea outside, from NOAA's harmonic constituents for Weekapaug Point (station
   8458022). It is within 3 cm of NOAA's hourly predictions for December 2026.
@@ -32,6 +33,22 @@ cargo run -rp tidepool-sim -- rules             # the numbers the animals go by
   lumpfish from May to October. Horseshoe crabs come in pairs to lay eggs in the sand, at high water
   around the new and full moons from May to early July.
 
+## What is real in Monterey
+
+- The tide, from NOAA's constituents for the gauge in the harbor (station 9413450), within 3.5 cm of its
+  hourly predictions for December 2026. Two low waters a day differ by most of a meter, so the sea can
+  stay over the pool through the higher one.
+- The weather from Monterey airport, and the water and the height of the sea from the gauge.
+- The waves, from a buoy over Monterey Canyon, 9 miles north. On this coast it is they that sweep the
+  pool, not the wind.
+- The rock is a ledge of the granodiorite that Pacific Grove stands on, with its large crystals of
+  feldspar, and more pink coralline algae than the pond has.
+- The animals are ones of the middle shore there: acorn barnacles, California mussels, aggregating and
+  giant green anemones, black turban snails, limpets, lined chitons, purple sea urchins, ochre sea
+  stars, striped shore crabs, hermit crabs, shrimp, tidepool sculpins, opalescent sea slugs, and black
+  oystercatchers. Red octopuses come in at night and stay for a few days. Hopkins' roses, bright pink
+  sea slugs from farther south, come when the water is warm.
+
 ## What is not
 
 - The tide in the pond is worked out from the one outside, as no gauge there has published data.
@@ -40,14 +57,15 @@ cargo run -rp tidepool-sim -- rules             # the numbers the animals go by
   gives for it, and high water is then about an hour and a half after the sea's.
 - The pool itself is made up. Its rim is at about mean sea level, so the sea covers it half of the
   time.
+- The buoy is out at sea. Waves are lower and come more from the front by the time they reach rocks.
 - Montauk is 20 miles away in deeper water. The pond is colder than it in winter and warmer in summer.
 - How often the animals eat, grow, and come and go is made up, within reason. The list of them is
-  not a survey of the pond.
+  not a survey of either place.
 
 ## A pool
 
 A pool lasts from one new moon to the next. The first high water after a new moon washes it,
-and another one begins, with another rock and other animals. Pool 1 began on 8 December 2026.
+and another one begins, with another rock and other animals. Pool 1 of both places began on 8 December 2026.
 
 Hermit crabs move into the shells that dead snails leave. Crabs shed theirs, fight, and lose
 claws. Limpets graze around a spot of their own and clamp down when a crab comes by. Sea stars and
@@ -60,7 +78,7 @@ screen: the light in the pool comes from where the sun is.
 
 ## Readings and rules
 
-`crates/tidepool` gives the page two lists (`GET api/inputs?from=&to=`, in unix seconds):
+`crates/tidepool` gives the page two lists (`GET api/inputs?place=&from=&to=`, in unix seconds):
 
 ```
 {
@@ -72,7 +90,7 @@ screen: the light in the pool comes from where the sun is.
 A reading counts from its time on. It is there before then and never changes, so that everyone
 works out the same pool. When something is missing in one, the last value holds, except for the
 height of the sea, which goes back to the prediction within a day. Without any readings, as on a plain
-file server, the pool has the weather and the water of an average year.
+file server, a pool has the weather and the water of an average year.
 
 Rules are the numbers the animals go by: how large they get, how many there is room for, how often
 they come and eat, and what the cold does to them. They also count from their time on, so a change
@@ -87,12 +105,26 @@ simulation adds a kind, a number, or a habit:
 2. Deploy the page.
 3. Add rules on the server that need the new version.
 
-When it lives by something new that is measured, raise `NEEDS` in
-`crates/tidepool/src/readings.rs`, and readings need the new version from then on. What is only shown needs nothing.
+When it lives by something new that is measured, raise the site's `needs` in
+`crates/tidepool/src/sources.rs`, and readings need the new version from then on. What is only shown needs nothing.
 
 A page that is too old for a row it gets, or finds a name in the rules that it does not know, reloads
 itself once an hour until there is a newer one. It goes on until the time that row starts, and then
 stops.
+
+## Another place
+
+1. Add its constituents to `src/tide.rs`, from `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/ID/harcon.json?units=metric`,
+   with a test against NOAA's predictions.
+2. Add it at the end of `PLACES` in `src/place.rs`, its new animals at the end of `KINDS`, and its numbers
+   to `Rules::first`. Raise `VERSION`.
+3. Draw the new animals, and add it to `static/tidepool/places.js` and `sim.js`, with an `index.html` of
+   its own.
+4. Say who measures there in `SITES` of `crates/tidepool/src/sources.rs`, and add its key to the table
+   `places` in a migration.
+
+The other pools have to come out as they did. `a_pool_without_readings_is_as_it_was` in `tests/pool.rs`
+notices when they do not.
 
 ## How it works
 
@@ -100,14 +132,14 @@ stops.
 - `src/pose.rs` says where everything is between two minutes.
 - `src/pool.rs` keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
-  animals on a canvas that it takes as a texture.
+  animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.
 `tests/wasm.test.mjs` compares the page's build with the native one, bit by bit. A change to the
 simulation that does not depend on `Rules::needs` changes the pool of the current moon, also what
-already happened in it; two tests in `tests/pool.rs` notice. `SEED` in
-`src/pool.rs` makes other pools altogether.
+already happened in it; two tests in `tests/pool.rs` notice. `seed` in
+`src/place.rs` makes other pools altogether.
 
 ## Development
 

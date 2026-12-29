@@ -15,7 +15,13 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tidepool::{readings::Reading, service, Config};
+use tidepool::{
+    readings::Reading,
+    service,
+    sources::{Site, MONTEREY, QUONNIE, SITES},
+    Config,
+};
+use tidepool_sim::{place::PLACES, rules::Rules};
 
 /// The products that are down, and how often anything was asked for.
 #[derive(Default)]
@@ -53,7 +59,8 @@ async fn gauge(
     State(sources): State<Shared>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    assert_eq!(query["station"], "8510560");
+    let station = query["station"].as_str();
+    assert!(["8510560", "9413450"].contains(&station), "{station}");
     assert_eq!(
         (&*query["units"], &*query["time_zone"]),
         ("metric", "gmt"),
@@ -75,12 +82,27 @@ async fn gauge(
     Json(json!({ name: [{ "t": at, "v": value }] })).into_response()
 }
 
+/// The latest is without waves, as every other line of a buoy's table can be.
+async fn buoy(State(sources): State<Shared>) -> Response {
+    if is_down(&sources, "waves") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let line = |minutes: i64, waves: &str| {
+        let at = Timestamp::now() - SignedDuration::from_mins(minutes);
+        format!("{} MM {waves} 15.9\n", at.strftime("%Y %m %d %H %M"))
+    };
+    let names = "#YY  MM DD hh mm WDIR WVHT MWD WTMP\n#yr  mo dy hr mn degT m degT degC\n";
+    format!("{names}{}{}", line(10, "MM MM"), line(40, "1.8 290")).into_response()
+}
+
 /// The site without readings, and where they come from.
 async fn site() -> (TestServer, tidepool::State, Shared) {
     let sources = Shared::default();
     let fake = Router::new()
         .route("/stations/KWST/observations", get(weather))
+        .route("/stations/KMRY/observations", get(weather))
         .route("/gauge", get(gauge))
+        .route("/buoys/46236.txt", get(buoy))
         .with_state(sources.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let there = format!("http://{}", listener.local_addr().unwrap());
@@ -88,6 +110,7 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
     let config = Config {
         weather_url: there.clone(),
         gauge_url: format!("{there}/gauge"),
+        buoy_url: format!("{there}/buoys"),
         ..Config::load()
     };
     let state = service::init(config).await.expect("the test database");
@@ -106,8 +129,12 @@ fn hour(hours: i64) -> Timestamp {
 }
 
 async fn readings(server: &TestServer, from: Timestamp, to: Timestamp) -> Value {
+    readings_of(server, "", from, to).await
+}
+
+async fn readings_of(server: &TestServer, place: &str, from: Timestamp, to: Timestamp) -> Value {
     let path = format!(
-        "/api/inputs?from={}&to={}",
+        "/api/inputs?{place}from={}&to={}",
         from.as_second(),
         to.as_second()
     );
@@ -121,9 +148,11 @@ async fn readings(server: &TestServer, from: Timestamp, to: Timestamp) -> Value 
 async fn what_is_measured_is_kept_and_shown() {
     let (server, state, _) = site().await;
     let mut reading = Reading::default();
-    state.measure(&mut reading, Timestamp::now()).await;
+    state
+        .measure(&QUONNIE, &mut reading, Timestamp::now())
+        .await;
     let starts = hour(2);
-    assert!(state.keep(starts, &reading).await.unwrap());
+    assert!(state.keep(&QUONNIE, starts, &reading).await.unwrap());
 
     let shown = readings(&server, hour(0), hour(3)).await;
     let row = &shown[0];
@@ -147,20 +176,88 @@ async fn what_is_measured_is_kept_and_shown() {
     assert_eq!(readings(&server, hour(0), starts).await, json!([]));
 }
 
+/// Each place has rows of its own for the same hour, and only the open coast has waves.
+#[tokio::test]
+async fn places_are_kept_apart() {
+    let (server, state, sources) = site().await;
+    for site in SITES {
+        let mut reading = Reading::default();
+        state.measure(site, &mut reading, Timestamp::now()).await;
+        assert_eq!(reading.waves.is_some(), site.key == "monterey");
+        assert!(state.keep(site, hour(2), &reading).await.unwrap());
+        assert!(!state.keep(site, hour(2), &reading).await.unwrap());
+    }
+    let ours = readings(&server, hour(0), hour(3)).await;
+    let named = readings_of(&server, "place=quonnie&", hour(0), hour(3)).await;
+    assert_eq!(ours, named, "a page that does not say is the pond's");
+    let theirs = readings_of(&server, "place=monterey&", hour(0), hour(3)).await;
+    assert_eq!(
+        (
+            ours.as_array().unwrap().len(),
+            theirs.as_array().unwrap().len()
+        ),
+        (1, 1)
+    );
+    assert_eq!((&ours[0]["needs"], ours[0].get("waves")), (&json!(1), None));
+    assert_eq!(
+        (&theirs[0]["needs"], &theirs[0]["waves"]),
+        (&json!(2), &json!(180))
+    );
+    assert_eq!(theirs[0]["wavesFrom"], 290);
+    assert!(theirs[0]["wavesAt"].as_i64().unwrap() < Timestamp::now().as_second());
+
+    // The rules in the database are the pond's. Monterey goes by those that are built in.
+    let span = format!("from={}&to={}", hour(0).as_second(), hour(4).as_second());
+    let of = server
+        .get(&format!("/api/inputs?place=monterey&{span}"))
+        .await;
+    assert_eq!(of.json::<Value>()["rules"], json!([]));
+    let nowhere = server
+        .get(&format!("/api/inputs?place=atlantis&{span}"))
+        .await;
+    nowhere.assert_status_bad_request();
+    let unknown = sqlx::query(
+        "INSERT INTO readings (place, starts, needs) VALUES ('atlantis', to_timestamp($1), 1)",
+    )
+    .bind(hour(2).as_second() as f64)
+    .execute(&state.db)
+    .await;
+    let refusal = unknown.unwrap_err().into_database_error().unwrap();
+    assert!(refusal.is_foreign_key_violation(), "{refusal}");
+
+    sources.lock().unwrap().down = vec!["waves"];
+    let mut reading = Reading::default();
+    state
+        .measure(&MONTEREY, &mut reading, Timestamp::now())
+        .await;
+    assert!(reading.waves.is_none() && reading.sea.is_some());
+}
+
 /// Everyone's pool is worked out from the rows, so the past has to stay as it is.
 #[tokio::test]
 async fn a_row_is_never_changed_or_late() {
     let (server, state, _) = site().await;
     let mut reading = Reading::default();
-    state.measure(&mut reading, Timestamp::now()).await;
-    assert!(state.keep(hour(2), &reading).await.unwrap());
+    state
+        .measure(&QUONNIE, &mut reading, Timestamp::now())
+        .await;
+    assert!(state.keep(&QUONNIE, hour(2), &reading).await.unwrap());
     if let Some(water) = &mut reading.water {
         water.degrees = 300;
     }
-    assert!(!state.keep(hour(2), &reading).await.unwrap(), "a second");
-    assert!(!state.keep(hour(0), &reading).await.unwrap(), "late");
+    assert!(
+        !state.keep(&QUONNIE, hour(2), &reading).await.unwrap(),
+        "a second"
+    );
+    assert!(
+        !state.keep(&QUONNIE, hour(0), &reading).await.unwrap(),
+        "late"
+    );
     let soon = Timestamp::now() + SignedDuration::from_secs(80);
-    assert!(!state.keep(soon, &reading).await.unwrap(), "too close");
+    assert!(
+        !state.keep(&QUONNIE, soon, &reading).await.unwrap(),
+        "too close"
+    );
     let shown = readings(&server, hour(-1), hour(3)).await;
     assert_eq!(shown.as_array().unwrap().len(), 1);
     assert_eq!(shown[0]["water"], 96);
@@ -171,9 +268,11 @@ async fn one_source_that_is_down_does_not_stop_the_others() {
     let (server, state, sources) = site().await;
     sources.lock().unwrap().down = vec!["weather", "predictions"];
     let mut reading = Reading::default();
-    state.measure(&mut reading, Timestamp::now()).await;
+    state
+        .measure(&QUONNIE, &mut reading, Timestamp::now())
+        .await;
     assert!(reading.weather.is_none() && reading.sea.is_none());
-    assert!(state.keep(hour(2), &reading).await.unwrap());
+    assert!(state.keep(&QUONNIE, hour(2), &reading).await.unwrap());
     let shown = readings(&server, hour(2), hour(3)).await;
     assert_eq!(shown[0]["water"], 96);
     for missing in ["sky", "wind", "surge", "weatherAt"] {
@@ -182,7 +281,9 @@ async fn one_source_that_is_down_does_not_stop_the_others() {
 
     // What is known is not asked for again.
     *sources.lock().unwrap() = Sources::default();
-    state.measure(&mut reading, Timestamp::now()).await;
+    state
+        .measure(&QUONNIE, &mut reading, Timestamp::now())
+        .await;
     assert_eq!(sources.lock().unwrap().asked, 3);
     assert!(reading.weather.is_some() && reading.sea.is_some());
 }
@@ -192,11 +293,14 @@ async fn one_source_that_is_down_does_not_stop_the_others() {
 async fn old_readings_stay() {
     let (server, state, _) = site().await;
     let then = hour(-365 * 24);
-    sqlx::query("INSERT INTO readings (starts, needs, water) VALUES (to_timestamp($1), 1, 71)")
-        .bind(then.as_second() as f64)
-        .execute(&state.db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO readings (place, starts, needs, water)
+         VALUES ('quonnie', to_timestamp($1), 1, 71)",
+    )
+    .bind(then.as_second() as f64)
+    .execute(&state.db)
+    .await
+    .unwrap();
     let month = SignedDuration::from_hours(30 * 24);
     let shown = readings(&server, then - month / 2, then + month / 2).await;
     assert_eq!(shown[0]["water"], 71);
@@ -230,16 +334,27 @@ async fn without_a_database_there_are_no_readings() {
 #[tokio::test]
 async fn the_page_can_follow_all_there_is() {
     let version = tidepool_sim::rules::VERSION as i32;
-    assert!(tidepool::readings::NEEDS <= version);
+    let simulated = PLACES.map(|place| (place.key, place.needs as i32));
+    let measured = SITES.map(|site: &Site| (site.key, site.needs));
+    assert_eq!(simulated, measured);
+    assert!(measured.iter().all(|(_, needs)| *needs <= version));
     let (_, state, _) = site().await;
+    let mut known: Vec<String> = sqlx::query_scalar("SELECT key FROM places")
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+    known.sort();
+    let mut keys = SITES.map(|site: &Site| site.key);
+    keys.sort();
+    assert_eq!(known, keys, "a place needs a row in `places`");
     let first: Vec<(i32, Value)> = sqlx::query_as("SELECT needs, rules FROM rules ORDER BY starts")
         .fetch_all(&state.db)
         .await
         .unwrap();
     assert!(first.iter().all(|(needs, _)| *needs <= version));
     // What counts before the first rules is built into the page, and they go on from there.
-    let mut built: Value =
-        serde_json::from_str(&tidepool_sim::rules::Rules::default().json()).unwrap();
+    let quonnie = &tidepool_sim::place::QUONNIE;
+    let mut built: Value = serde_json::from_str(&Rules::first(quonnie).json(quonnie)).unwrap();
     built.as_object_mut().unwrap().remove("needs");
     assert_eq!(first[0].1, built);
 }
@@ -267,8 +382,8 @@ async fn rules_come_with_the_time_they_count_from() {
     // As a migration changes one number. The table takes nothing for a time that is near or past.
     let change = |hours: i32| {
         sqlx::query(
-            "INSERT INTO rules (starts, needs, rules)
-             SELECT date_trunc('hour', now()) + make_interval(hours => $1), 2,
+            "INSERT INTO rules (place, starts, needs, rules)
+             SELECT place, date_trunc('hour', now()) + make_interval(hours => $1), 2,
                  jsonb_set(rules, '{kinds,crab,room}', '5')
              FROM rules ORDER BY starts DESC LIMIT 1",
         )

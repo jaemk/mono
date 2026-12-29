@@ -2,64 +2,10 @@
 // faces right (along +x) at heading 0. What differs from one animal to the next
 // comes from its id, so it looks the same to everyone.
 
-const TAU = Math.PI * 2;
+import { TAU, dice, flower, mix, pick, speckle, sprite, stamp, starArms, starShape, surge } from "./brush.js";
+import { coast } from "./coast.js";
+
 const { sin, cos, PI, max, abs } = Math;
-
-/** A number from 0 to 1 that belongs to an id. */
-function dice(id, n = 0) {
-  let x = Math.imul(id ^ (n * 0x9e3779b9), 0x85ebca6b);
-  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
-  return ((x ^ (x >>> 16)) >>> 0) / 2 ** 32;
-}
-
-const pick = (list, id, n) => list[Math.floor(dice(id, n) * list.length)];
-const mix = (a, b, t) => a + (b - a) * t;
-
-/** Where the surge pushes things at a place, about -1 to 1. */
-function surge(scene, x, y) {
-  const t = scene.time;
-  return (
-    scene.surge *
-    (0.7 * sin(t * 0.62 + x * 0.004 + y * 0.003) + 0.3 * sin(t * 1.13 + x * 0.009 - y * 0.006))
-  );
-}
-
-// ---- things that do not change get painted once
-
-const sprites = new Map();
-
-/** Calls `paint` for a picture `span` millimeters wide, once for each key. */
-function sprite(key, span, paint) {
-  let made = sprites.get(key);
-  if (!made) {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 256;
-    const c = canvas.getContext("2d");
-    c.scale(256 / span, 256 / span);
-    c.translate(span / 2, span / 2);
-    paint(c);
-    made = { canvas, span };
-    sprites.set(key, made);
-  }
-  return made;
-}
-
-/** Draws a sprite made for something `of` millimeters long at another size. */
-function stamp(c, { canvas, span }, scale) {
-  const wide = span * scale;
-  c.drawImage(canvas, -wide / 2, -wide / 2, wide, wide);
-}
-
-function speckle(c, seed, count, reach, color, size) {
-  c.fillStyle = color;
-  for (let i = 0; i < count; i++) {
-    const turn = dice(seed, i * 3) * TAU;
-    const out = Math.sqrt(dice(seed, i * 3 + 1)) * reach;
-    c.beginPath();
-    c.arc(cos(turn) * out, sin(turn) * out, size * (0.4 + dice(seed, i * 3 + 2)), 0, TAU);
-    c.fill();
-  }
-}
 
 const PERIWINKLE = [
   ["#4b4740", "#777063", "#2c2a26"],
@@ -67,6 +13,13 @@ const PERIWINKLE = [
   ["#4d5140", "#7f8464", "#2b2e24"],
   ["#6b5f55", "#a39584", "#3b342e"],
 ];
+/** The black shells of turban snails, worn to orange and pearl at the top. */
+const TURBAN = [
+  ["#2c2833", "#6d6678", "#121016"],
+  ["#342c31", "#7a6c6c", "#161114"],
+  ["#262a33", "#626c7a", "#0f1116"],
+];
+const SHELLS = { periwinkle: PERIWINKLE, turban: TURBAN };
 // Oyster drills.
 const WHELK = [
   ["#8f8877", "#c4bda9", "#565042"],
@@ -78,7 +31,7 @@ const WHELK = [
 /** A snail shell 100 long, mouth to the right, tip to the left. */
 function snail(kind, variant) {
   const whelk = kind === "whelk";
-  const [body, light, dark] = (whelk ? WHELK : PERIWINKLE)[variant];
+  const [body, light, dark] = (SHELLS[kind] ?? WHELK)[variant];
   return sprite(`${kind}${variant}`, 130, (c) => {
     // Whorls, from the last and largest to the tip.
     const whorls = whelk
@@ -134,6 +87,19 @@ function snail(kind, variant) {
       }
       c.restore();
     }
+    if (kind === "turban") {
+      const worn = c.createRadialGradient(-30, -6, 1, -28, -5, 19);
+      worn.addColorStop(0, "#f3ddc0");
+      worn.addColorStop(0.4, "rgba(214,140,84,0.85)");
+      worn.addColorStop(1, "rgba(120,70,60,0)");
+      c.fillStyle = worn;
+      // Only on the shell, not around it.
+      c.globalCompositeOperation = "source-atop";
+      c.beginPath();
+      c.arc(-28, -5, 19, 0, TAU);
+      c.fill();
+      c.globalCompositeOperation = "source-over";
+    }
     // The lip of the mouth.
     c.strokeStyle = whelk ? "#efe6d2" : "#b3a894";
     c.lineWidth = 3;
@@ -144,8 +110,7 @@ function snail(kind, variant) {
   });
 }
 
-const variantOf = (kind, id) =>
-  Math.floor(dice(id, 1) * (kind === "whelk" ? WHELK : PERIWINKLE).length);
+const variantOf = (kind, id) => Math.floor(dice(id, 1) * (SHELLS[kind] ?? WHELK).length);
 
 function mussel(state, variant) {
   return sprite(`mussel${state}${variant}`, 120, (c) => {
@@ -406,7 +371,22 @@ function bird(variant) {
 
 // ---- the animals
 
+/** The colors of what lives in more than one place: spines and body of an urchin, legs, claws, bands,
+ * and feelers of a hermit crab. */
+const COATS = {
+  quonnie: {
+    urchin: ["#3d2236", "#86546f", "#76475f", "#28141f", "#4a2a3d"],
+    hermit: ["#a5613b", "#c98a5c", "#b77648", "#b9744a", null, "#c98a5c"],
+  },
+  monterey: {
+    urchin: ["#3a1c5c", "#8d5fc4", "#6d4399", "#1f0f35", "#4a2b73"],
+    hermit: ["#5d6238", "#7f8450", "#6c7142", "#6c6f42", "#4f9fe0", "#d9412c"],
+  },
+};
+
 const draw = {
+  ...coast,
+
   barnacle(c, a, scene) {
     c.rotate(dice(a.id, 2) * TAU);
     stamp(c, barnacle(a.id % 5, false), a.size / 90);
@@ -457,11 +437,12 @@ const draw = {
     const s = a.size;
     if (a.doing === "graze" || a.doing === "wander") {
       const nod = sin(scene.time * 0.9 + a.id) * 0.12;
-      c.fillStyle = "#3a352d";
+      const dark = a.kind === "turban";
+      c.fillStyle = dark ? "#1b181d" : "#3a352d";
       c.beginPath();
       c.ellipse(s * 0.42, 0, s * 0.24, s * 0.2, 0, 0, TAU);
       c.fill();
-      c.strokeStyle = "#4b4438";
+      c.strokeStyle = dark ? "#2a262c" : "#4b4438";
       c.lineWidth = s * 0.045;
       c.beginPath();
       for (const side of [1, -1]) {
@@ -470,7 +451,11 @@ const draw = {
       }
       c.stroke();
     }
-    stamp(c, snail("periwinkle", variantOf("periwinkle", a.id)), s / 88);
+    stamp(c, snail(a.kind, variantOf(a.kind, a.id)), s / 88);
+  },
+
+  turban(c, a, scene) {
+    draw.periwinkle(c, a, scene);
   },
 
   whelk(c, a, scene) {
@@ -495,11 +480,12 @@ const draw = {
 
   urchin(c, a, scene) {
     const r = a.size / 2;
+    const [outer, inner, light, dark, top] = COATS[scene.place].urchin;
     // Fewer and thicker spines than a green urchin has.
     const count = 62;
     const push = surge(scene, a.x, a.y) * 0.05;
     for (const layer of [0, 1]) {
-      c.strokeStyle = layer ? "#86546f" : "#3d2236";
+      c.strokeStyle = layer ? inner : outer;
       c.lineCap = "round";
       c.lineWidth = r * (layer ? 0.045 : 0.062);
       c.beginPath();
@@ -513,8 +499,8 @@ const draw = {
       c.stroke();
       if (!layer) {
         const shade = c.createRadialGradient(-r * 0.15, -r * 0.2, 0, 0, 0, r * 0.62);
-        shade.addColorStop(0, "#76475f");
-        shade.addColorStop(1, "#28141f");
+        shade.addColorStop(0, light);
+        shade.addColorStop(1, dark);
         c.fillStyle = shade;
         c.beginPath();
         c.arc(0, 0, r * 0.54, 0, TAU);
@@ -522,7 +508,7 @@ const draw = {
       }
     }
     // The bare top.
-    c.fillStyle = "#4a2a3d";
+    c.fillStyle = top;
     c.beginPath();
     c.arc(0, 0, r * 0.1, 0, TAU);
     c.fill();
@@ -539,42 +525,8 @@ const draw = {
       a.id,
       5,
     );
-    const walking = a.moving ? 1 : 0.25;
-    const arms = Array.from({ length: 5 }, (_, i) => {
-      const turn = a.heading + (i / 5) * TAU;
-      const reach = long * (0.93 + 0.12 * dice(a.id, i + 20));
-      const bend =
-        0.34 * (dice(a.id, i + 30) - 0.5) + 0.16 * walking * sin(scene.time * 0.23 + i * 2.2 + a.id);
-      const spots = [];
-      for (let k = 0; k <= 8; k++) {
-        const t = k / 8;
-        const at = turn + bend * t * t * 1.6;
-        const wide = long * 0.19 * (1 - t * 0.72) * (t > 0.9 ? 0.75 : 1);
-        spots.push([cos(at) * reach * t, sin(at) * reach * t, at, wide]);
-      }
-      return spots;
-    });
-    // Around all five arms in one line.
-    c.beginPath();
-    for (const spots of arms) {
-      for (const [x, y, at, wide] of spots.slice(1))
-        c.lineTo(x + cos(at - PI / 2) * wide, y + sin(at - PI / 2) * wide);
-      const [x, y, at, wide] = spots[8];
-      c.arc(x, y, wide, at - PI / 2, at + PI / 2);
-      for (const [x, y, at, wide] of spots.slice(1).reverse())
-        c.lineTo(x + cos(at + PI / 2) * wide, y + sin(at + PI / 2) * wide);
-    }
-    c.closePath();
-    const shade = c.createRadialGradient(0, 0, 0, 0, 0, long);
-    shade.addColorStop(0, tone[1]);
-    shade.addColorStop(0.45, tone[0]);
-    shade.addColorStop(1, tone[2]);
-    // The outline crosses itself where arms meet. The fill hides that.
-    c.strokeStyle = tone[2];
-    c.lineWidth = long * 0.04;
-    c.stroke();
-    c.fillStyle = shade;
-    c.fill();
+    const arms = starArms(a, scene, 0.19, 0.72);
+    starShape(c, arms, long, tone);
     c.fillStyle = "rgba(255,236,210,0.62)";
     c.beginPath();
     for (const spots of arms)
@@ -600,7 +552,13 @@ const draw = {
   husk(c, a, scene) {
     c.rotate(a.heading + PI / 2);
     c.globalAlpha = 0.6;
-    (a.grewIt === "shorecrab" ? shoreCrab : crab)(c, a, scene, true);
+    if (a.grewIt === "crab") crab(c, a, scene, true);
+    else shoreCrab(c, a, scene, true, a.grewIt === "striped");
+  },
+
+  striped(c, a, scene) {
+    c.rotate(a.heading + PI / 2);
+    shoreCrab(c, a, scene, false, true);
   },
 
   shorecrab(c, a, scene) {
@@ -922,20 +880,28 @@ const draw = {
     c.rotate(a.heading);
     const s = a.size;
     const inside = a.doing === "shut";
+    const [leg, claw, small, face, band, feeler] = COATS[scene.place].hermit;
     if (!inside) {
       const step = a.stride * 0.55;
       c.lineCap = "round";
-      c.strokeStyle = "#a5613b";
       c.lineWidth = s * 0.13;
       for (const side of [1, -1])
         for (let i = 0; i < 2; i++) {
           const swing = a.moving ? sin(step + i * PI + (side > 0 ? 0 : PI)) * 0.35 : 0;
           const turn = side * (0.75 + i * 0.5) + swing * side;
           const [kx, ky] = [s * (0.35 + 0.62 * cos(turn)), s * 0.75 * sin(turn)];
+          c.strokeStyle = leg;
           c.beginPath();
           c.moveTo(s * 0.35, side * s * 0.12);
           c.lineTo(kx, ky);
           c.lineTo(kx + s * 0.42, ky + side * s * 0.1);
+          c.stroke();
+          if (!band) continue;
+          // The bright bands near the tips of its legs.
+          c.strokeStyle = band;
+          c.beginPath();
+          c.moveTo(kx + s * 0.2, ky + side * s * 0.048);
+          c.lineTo(kx + s * 0.3, ky + side * s * 0.071);
           c.stroke();
         }
       // The right claw is the large one.
@@ -947,7 +913,7 @@ const draw = {
         c.save();
         c.translate(s * (0.95 + reach), side * s * 0.33);
         c.rotate(-side * 0.25);
-        c.fillStyle = big === 1 ? "#c98a5c" : "#b77648";
+        c.fillStyle = big === 1 ? claw : small;
         c.beginPath();
         c.ellipse(0, 0, s * 0.36 * big, s * 0.2 * big, 0, 0, TAU);
         c.fill();
@@ -960,12 +926,12 @@ const draw = {
         c.fill();
         c.restore();
       }
-      c.fillStyle = "#b9744a";
+      c.fillStyle = face;
       c.beginPath();
       c.ellipse(s * 0.55, 0, s * 0.34, s * 0.24, 0, 0, TAU);
       c.fill();
       c.lineWidth = s * 0.06;
-      c.strokeStyle = "#c98a5c";
+      c.strokeStyle = feeler;
       for (const side of [1, -1]) {
         const flick = 0.2 * sin(scene.time * 5 + a.id * side) * max(0, sin(scene.time * 0.7 + a.id));
         c.beginPath();
@@ -1160,73 +1126,24 @@ const draw = {
   },
 
   anemone(c, a, scene) {
-    const r = a.size / 2;
-    const [foot, arm, mouth] = pick(
-      [
-        ["#7a4a2c", "#d9a878", "#a65f34"],
-        ["#8f8a7c", "#efe9da", "#c9a48a"],
-        ["#5f4630", "#b88f63", "#7d5030"],
-        ["#8a4433", "#e2a08a", "#a9523d"],
+    flower(c, a, scene, {
+      coat: pick(
+        [
+          ["#7a4a2c", "#d9a878", "#a65f34"],
+          ["#8f8a7c", "#efe9da", "#c9a48a"],
+          ["#5f4630", "#b88f63", "#7d5030"],
+          ["#8a4433", "#e2a08a", "#a9523d"],
+        ],
+        a.id,
+        7,
+      ),
+      edge: "#2c1d12",
+      rings: [
+        [34, 1.08, 0.05],
+        [26, 0.84, 0.055],
+        [16, 0.58, 0.06],
       ],
-      a.id,
-      7,
-    );
-    const open = scene.openness(a.id, a.doing === "open" ? 1 : a.doing === "shut" ? 0 : 1);
-    const wet = a.doing === "shut" && open < 0.3 ? 0.5 : 0.62;
-    const base = r * mix(wet, 0.5, open);
-    const shade = c.createRadialGradient(-base * 0.3, -base * 0.35, 0, 0, 0, base);
-    shade.addColorStop(0, arm);
-    shade.addColorStop(0.5, foot);
-    shade.addColorStop(1, "#2c1d12");
-    c.fillStyle = shade;
-    c.beginPath();
-    c.arc(0, 0, base, 0, TAU);
-    c.fill();
-    if (open < 0.04) {
-      c.strokeStyle = "rgba(0,0,0,0.45)";
-      c.lineWidth = r * 0.05;
-      c.beginPath();
-      c.arc(0, 0, base * 0.16, 0, TAU);
-      c.stroke();
-      return;
-    }
-    const push = surge(scene, a.x, a.y);
-    const lean = [push * r * 0.32, push * r * 0.14];
-    c.lineCap = "round";
-    for (const [ring, count, reach, wide] of [
-      [0, 34, 1.08, 0.05],
-      [1, 26, 0.84, 0.055],
-      [2, 16, 0.58, 0.06],
-    ]) {
-      c.strokeStyle = arm;
-      c.globalAlpha = 0.62 + ring * 0.16;
-      c.lineWidth = r * wide;
-      c.beginPath();
-      for (let i = 0; i < count; i++) {
-        const turn = ((i + ring * 0.4) / count) * TAU + 0.1 * dice(a.id, i + ring * 50);
-        const wave = 0.16 * sin(scene.time * 0.55 + i * 1.9 + ring + a.id);
-        const long = r * reach * open * (0.84 + 0.24 * dice(a.id, i + ring * 40));
-        const from = r * 0.28 * open;
-        const [bx, by] = [cos(turn) * from, sin(turn) * from];
-        const [ex, ey] = [
-          cos(turn + wave) * long + lean[0] * reach,
-          sin(turn + wave) * long + lean[1] * reach,
-        ];
-        c.moveTo(bx, by);
-        c.quadraticCurveTo(cos(turn - wave) * long * 0.62, sin(turn - wave) * long * 0.62, ex, ey);
-      }
-      c.stroke();
-    }
-    c.globalAlpha = 1;
-    c.fillStyle = mouth;
-    c.beginPath();
-    c.arc(lean[0] * 0.2, lean[1] * 0.2, r * 0.3 * open, 0, TAU);
-    c.fill();
-    c.strokeStyle = "rgba(50,20,10,0.6)";
-    c.lineWidth = r * 0.05;
-    c.beginPath();
-    c.ellipse(lean[0] * 0.2, lean[1] * 0.2, r * 0.12 * open, r * 0.05 * open, dice(a.id) * PI, 0, TAU);
-    c.stroke();
+    });
   },
 
   weed(c, a, scene) {
@@ -1456,11 +1373,11 @@ function crab(c, a, scene, empty) {
   }
 }
 
-/** An Asian shore crab, facing up: a square shell, three teeth, banded legs. */
-function shoreCrab(c, a, scene, empty) {
+/** An Asian shore crab, facing up: a square shell, three teeth, banded legs. Or a striped one. */
+function shoreCrab(c, a, scene, empty, striped = false) {
   const s = a.size;
   const [shell, light, dark] = pick(
-    [
+    striped ? STRIPED : [
       ["#6a4038", "#a97a62", "#331c1c"],
       ["#5a4a34", "#998560", "#2b2217"],
       ["#5b3a4a", "#94707c", "#2c1a24"],
@@ -1519,7 +1436,7 @@ function shoreCrab(c, a, scene, empty) {
     c.translate(cx, cy);
     c.scale(side, 1);
     c.rotate(-0.35);
-    c.fillStyle = light;
+    c.fillStyle = striped ? "#8a4a5c" : light;
     c.beginPath();
     c.ellipse(-s * 0.04, 0, s * 0.18, s * 0.13, 0, 0, TAU);
     c.fill();
@@ -1563,6 +1480,21 @@ function shoreCrab(c, a, scene, empty) {
   c.stroke();
   c.save();
   c.clip();
+  if (striped) {
+    // Thin green lines from side to side.
+    c.strokeStyle = "rgba(126,190,120,0.75)";
+    c.lineWidth = s * 0.017;
+    c.beginPath();
+    for (let i = 0; i < 9; i++) {
+      const y = s * (-0.27 + i * 0.066);
+      for (const side of [1, -1]) {
+        const from = 0.05 + 0.1 * dice(a.id, i + 20);
+        c.moveTo(side * s * from, y);
+        c.quadraticCurveTo(side * s * 0.3, y - s * 0.012, side * s * 0.5, y + s * 0.045);
+      }
+    }
+    c.stroke();
+  }
   speckle(c, a.id + 600, 26, s * 0.46, "rgba(30,12,14,0.45)", s * 0.028);
   speckle(c, a.id + 700, 16, s * 0.42, "rgba(236,214,186,0.4)", s * 0.016);
   c.restore();
@@ -1576,6 +1508,12 @@ function shoreCrab(c, a, scene, empty) {
   }
 }
 
+const STRIPED = [
+  ["#25382c", "#4d7058", "#101a16"],
+  ["#30303a", "#5d6474", "#14141b"],
+  ["#3a2a34", "#6e5262", "#1a1118"],
+];
+
 /** From the bottom up. */
 const ORDER = [
   "barnacle",
@@ -1583,27 +1521,39 @@ const ORDER = [
   "shell",
   "husk",
   "anemone",
+  "cluster",
+  "green",
   "urchin",
   "limpet",
+  "chiton",
   "periwinkle",
+  "turban",
+  "ochre",
   "whelk",
   "star",
   "slug",
+  "opal",
+  "rose",
   "hermit",
   "shrimp",
   "fish",
+  "sculpin",
+  "octopus",
   "horseshoe",
   "shorecrab",
   "crab",
+  "striped",
   "weed",
+  "grass",
   "lumpfish",
   "sandpiper",
+  "oystercatcher",
 ];
 
 /**
  * Draws the animals of `sim.animals` on a cleared canvas whose units are
  * millimeters. `scene` has the time in seconds, how strong the surge, the waves,
- * and the lamp are, the way the waves run, the level of the sea, what is
+ * and the lamp are, which `place` it is, the way the waves run, the level of the sea, what is
  * `inView`, and the `openness` of an anemone.
  */
 export function drawAnimals(c, animals, scene) {
@@ -1620,7 +1570,7 @@ export function drawAnimals(c, animals, scene) {
 }
 
 /** What part of its size an animal reaches from its middle, where that is not half. */
-const REACH = { hermit: 0.9, weed: 0.2, horseshoe: 0.27 };
+const REACH = { hermit: 0.9, weed: 0.2, horseshoe: 0.27, grass: 0.15, octopus: 0.3, rose: 0.6 };
 
 /** How far from its middle an animal can be tapped. */
 export const reachOf = (animal) => max(9, animal.size * (REACH[animal.kind] ?? 0.5));

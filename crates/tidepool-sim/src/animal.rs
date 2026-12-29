@@ -26,13 +26,57 @@ pub enum Kind {
     ShoreCrab,
     Sandpiper,
     Horseshoe,
+    /// From here on, those of Monterey.
+    Grass,
+    /// Giant green anemones, and the small ones that make copies of themselves.
+    Green,
+    Cluster,
+    Turban,
+    Ochre,
+    Striped,
+    Sculpin,
+    Opal,
+    Rose,
+    Chiton,
+    Octopus,
+    Oystercatcher,
 }
 
 use Kind::*;
 
-pub const KINDS: [Kind; 20] = [
-    Weed, Barnacle, Mussel, Anemone, Periwinkle, Urchin, Whelk, Star, Crab, Hermit, Shrimp, Fish,
-    Slug, Shell, Husk, Limpet, Lumpfish, ShoreCrab, Sandpiper, Horseshoe,
+pub const KINDS: [Kind; 32] = [
+    Weed,
+    Barnacle,
+    Mussel,
+    Anemone,
+    Periwinkle,
+    Urchin,
+    Whelk,
+    Star,
+    Crab,
+    Hermit,
+    Shrimp,
+    Fish,
+    Slug,
+    Shell,
+    Husk,
+    Limpet,
+    Lumpfish,
+    ShoreCrab,
+    Sandpiper,
+    Horseshoe,
+    Grass,
+    Green,
+    Cluster,
+    Turban,
+    Ochre,
+    Striped,
+    Sculpin,
+    Opal,
+    Rose,
+    Chiton,
+    Octopus,
+    Oystercatcher,
 ];
 
 impl Kind {
@@ -58,6 +102,18 @@ impl Kind {
             ShoreCrab => "Asian shore crab",
             Sandpiper => "purple sandpiper",
             Horseshoe => "horseshoe crab",
+            Grass => "surfgrass",
+            Green => "giant green anemone",
+            Cluster => "aggregating anemone",
+            Turban => "black turban snail",
+            Ochre => "ochre sea star",
+            Striped => "striped shore crab",
+            Sculpin => "tidepool sculpin",
+            Opal => "opalescent sea slug",
+            Rose => "Hopkins' rose",
+            Chiton => "lined chiton",
+            Octopus => "red octopus",
+            Oystercatcher => "black oystercatcher",
         }
     }
 
@@ -78,6 +134,15 @@ impl Kind {
                 | Lumpfish
                 | ShoreCrab
                 | Horseshoe
+                | Green
+                | Turban
+                | Ochre
+                | Striped
+                | Sculpin
+                | Opal
+                | Rose
+                | Chiton
+                | Octopus
         )
     }
 
@@ -85,26 +150,46 @@ impl Kind {
     pub fn needs_water(self) -> bool {
         matches!(
             self,
-            Urchin | Star | Crab | Hermit | Shrimp | Fish | Slug | Lumpfish | ShoreCrab | Horseshoe
+            Urchin
+                | Star
+                | Crab
+                | Hermit
+                | Shrimp
+                | Fish
+                | Slug
+                | Lumpfish
+                | ShoreCrab
+                | Horseshoe
+                | Sculpin
+                | Opal
+                | Rose
+                | Octopus
         )
     }
 
     pub fn is_fixed(self) -> bool {
-        matches!(self, Weed | Barnacle | Mussel | Anemone | Shell | Husk)
+        matches!(
+            self,
+            Weed | Barnacle | Mussel | Anemone | Shell | Husk | Grass | Green | Cluster
+        )
     }
 
     /// Kinds that settle on a spot as young ones. The others walk or swim in.
     pub fn settles(self) -> bool {
-        self.is_fixed() || self == Limpet
+        self.is_fixed() || matches!(self, Limpet | Chiton)
     }
 
     pub fn is_crab(self) -> bool {
-        matches!(self, Crab | ShoreCrab)
+        matches!(self, Crab | ShoreCrab | Striped)
     }
 
     /// Rare enough to be news.
     pub fn is_visitor(self) -> bool {
-        matches!(self, Lumpfish | Sandpiper | Horseshoe)
+        self.is_bird() || matches!(self, Lumpfish | Horseshoe | Rose | Octopus)
+    }
+
+    pub fn is_bird(self) -> bool {
+        matches!(self, Sandpiper | Oystercatcher)
     }
 }
 
@@ -177,7 +262,7 @@ pub struct Animal {
     /// A crab's way to its next shell, from 0 to 1.
     pub growth: f32,
     /// A crab's missing claw: 1 for left, 2 for right. What a sandpiper has eaten.
-    /// How many nests a horseshoe crab has dug.
+    /// How many nests a horseshoe crab has dug, and whether a sea slug has laid eggs.
     pub claw: u8,
     /// Until this minute it does not dare to.
     pub shy: u32,

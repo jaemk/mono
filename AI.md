@@ -8,7 +8,7 @@
 - `static/threeway` is a copy of a page built and tested in its own repository; change it there, then run `bin/side-projects.sh`
 - `static/tidepool` is the source of tidepool's page, but for `tidepool.wasm`, which is built from `crates/tidepool-sim`: run `make tidepool-wasm` after a change to the simulation, or CI fails. See `crates/tidepool-sim/README.md` for what a change may not do
 - threeway's puzzles are in its database. Never commit one here whose day has not started: this repository is public, and a puzzle has its answer in it. They are written, checked, and added from threeway's own repository (`node refill.mjs`)
-- What tidepool's animals go by is in its database, table `rules`. Change it with a migration that adds a row (`spec/side-projects.md`, SIDE-5), never by updating one: everyone's pool is worked out from them again on each visit
+- What tidepool's animals go by is in its database, table `rules`, by place. Change it with a migration that adds a row (`spec/side-projects.md`, SIDE-5), never by updating one: everyone's pool is worked out from them again on each visit
 - strata's page is the `@jaemk/strata` npm package, built in its own repository. `crates/strata/web/package.json` names the version, `make test-rust` installs it, and `bin/strata-page.sh TARBALL` tries an unpublished build
 - Feature specs live in `spec/`; see `spec/README.md` for status
 - Main binary is `mono` in `crates/mono`

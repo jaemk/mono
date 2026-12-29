@@ -6,23 +6,29 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use tidepool_sim::animal::{KINDS, Kind};
+use tidepool_sim::place::{PLACES, Place};
 use tidepool_sim::pool::Pool;
 use tidepool_sim::readings::Reading;
 use tidepool_sim::rules::Rules;
 
-/// A simulated tide pool in Quonochontaug Pond, the same for everyone who looks
+/// Simulated tide pools, the same for everyone who looks
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Look at another time, in Rhode Island: 2026-12-25 or 2026-12-25T14:30
+    /// Which pool: quonnie or monterey
+    #[arg(long, global = true, value_name = "PLACE", default_value = "quonnie", value_parser = place)]
+    place: &'static Place,
+
+    /// Look at another time, by the clock there: 2026-12-25 or 2026-12-25T14:30
     #[arg(long, global = true, value_name = "TIME")]
     at: Option<String>,
 
     /// What was measured, a line for each hour: unix seconds, water in 0.1 C, wind in
-    /// 0.1 km/h, cloud in %, and the sea above the predicted tide in mm, or - for none
+    /// 0.1 km/h, cloud in %, the sea above the predicted tide in mm, and the waves in cm, or
+    /// - for none
     #[arg(long, global = true, value_name = "FILE")]
     readings: Option<PathBuf>,
 }
@@ -51,7 +57,7 @@ fn main() {
 }
 
 fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
-    let zone = TimeZone::get("America/New_York")?;
+    let zone = TimeZone::get(cli.place.zone)?;
     let time = match &cli.at {
         Some(at) => at
             .parse::<DateTime>()
@@ -60,7 +66,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         None => Timestamp::now().to_zoned_datetime(zone.clone()),
     };
     let unix = time.timestamp().as_second();
-    let mut pool = Pool::at(unix);
+    let mut pool = Pool::at(cli.place, unix);
     if let Some(file) = &cli.readings {
         for line in std::fs::read_to_string(file)?.lines() {
             pool.read(reading(line).ok_or_else(|| format!("`{line}` is not a reading"))?);
@@ -83,7 +89,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         }
         Some(Command::Census) => {
             print!("{:<6}", "");
-            for kind in KINDS {
+            for kind in cli.place.kinds {
                 print!(" {:>6.6}", format!("{kind:?}").to_lowercase());
             }
             println!("  film");
@@ -93,8 +99,8 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 let world = &pool.world;
                 let when = clock(&pool, world.minute, &zone)?;
                 print!("{}", when.strftime("%b %d"));
-                for kind in KINDS {
-                    print!(" {:>6}", world.count(kind));
+                for kind in cli.place.kinds {
+                    print!(" {:>6}", world.count(*kind));
                 }
                 let film: u64 = world.film.iter().map(|c| u64::from(*c)).sum();
                 println!("  {:>4}", film / world.film.len() as u64);
@@ -104,13 +110,20 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 }
             }
         }
-        Some(Command::Rules) => println!("{}", Rules::default().json()),
+        Some(Command::Rules) => {
+            println!("{}", Rules::first(cli.place).json(cli.place));
+        }
         Some(Command::Fingerprint) => {
             pool.go(now, u32::MAX);
             println!("{:016x}", pool.world.fingerprint());
         }
     }
     Ok(())
+}
+
+fn place(key: &str) -> Result<&'static Place, String> {
+    let known = PLACES.into_iter().find(|place| place.key == key);
+    known.ok_or_else(|| "there is quonnie and monterey".into())
 }
 
 fn reading(line: &str) -> Option<Reading> {
@@ -126,6 +139,8 @@ fn reading(line: &str) -> Option<Reading> {
         wind: next()?,
         cloud: next()?,
         surge: next()?,
+        // The last column came later.
+        waves: next().flatten(),
     })
 }
 

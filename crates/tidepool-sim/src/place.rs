@@ -1,0 +1,151 @@
+//! The places that have a pool: what the tide, the sun, the rock, and the list of
+//! animals of each are. Everything else is the same everywhere.
+
+use crate::animal::{KINDS, Kind};
+use crate::tide::{self, Constituent};
+use Kind::*;
+
+/// What the basin is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// Granite boulders with cobbles between them.
+    Boulders,
+    /// Bedrock with joints that the surf has opened.
+    Ledge,
+}
+
+#[derive(Debug)]
+pub struct Place {
+    /// What the command line and the server call it.
+    pub key: &'static str,
+    pub zone: &'static str,
+    pub latitude: f64,
+    pub longitude: f64,
+    /// The tide in the sea there, and mean sea level above mean lower low water, in
+    /// meters.
+    pub(crate) constituents: &'static [Constituent],
+    pub(crate) mean: f64,
+    /// How long the water around the pool takes to follow the sea, in seconds.
+    pub(crate) filling: f64,
+    /// The rim of the pool, in meters above mean lower low water. The sea is over it
+    /// about half of the time.
+    pub rim: f64,
+    pub ground: Ground,
+    /// Whether the swell of the sea gets in, or only what the wind makes of the water.
+    pub open: bool,
+    /// Another number here makes other pools, the present one too.
+    pub(crate) seed: u64,
+    /// The `VERSION` that has all of its animals.
+    pub needs: u32,
+    /// All that can be there. The order decides what comes of the dice, so new ones
+    /// go last.
+    pub kinds: &'static [Kind],
+    /// Those a pool begins with, in this order, as each finds its place among those
+    /// before it.
+    pub(crate) first: &'static [Kind],
+    /// Whose shells lie about: most of them, and some.
+    pub(crate) shells: [Kind; 2],
+    /// The bird that looks over what the tide leaves bare.
+    pub(crate) bird: Kind,
+    /// How much faster the sea falls than in the pond.
+    pub(crate) haste: f32,
+    /// The days of the year when the water is cold, as long as nobody measures it.
+    /// Around the new year when the first is larger than the second.
+    pub(crate) cold: (f64, f64),
+}
+
+/// Quonochontaug Pond in Charlestown, Rhode Island. The breachway lets through only so
+/// much water, so the pond's tide is smaller than the sea's, and later. `filling` makes
+/// the mean range 1.8 of the sea's 2.5 feet, as Rhode Island's South Coast feasibility
+/// study has it. High water is then about an hour and a half late. That is worked out,
+/// not measured.
+pub static QUONNIE: Place = Place {
+    key: "quonnie",
+    zone: "America/New_York",
+    latitude: 41.34,
+    longitude: -71.72,
+    constituents: &tide::WEEKAPAUG,
+    mean: 0.418,
+    filling: 7_000.0,
+    rim: 0.42,
+    ground: Ground::Boulders,
+    open: false,
+    seed: 0x0b0e,
+    needs: 1,
+    kinds: KINDS.first_chunk::<20>().unwrap(),
+    first: &[
+        Weed, Barnacle, Mussel, Anemone, Shell, Urchin, Whelk, Star, Periwinkle, Crab, Hermit,
+        Shrimp, Limpet, ShoreCrab, Fish, Slug, Lumpfish,
+    ],
+    shells: [Periwinkle, Whelk],
+    bird: Sandpiper,
+    haste: 1.0,
+    cold: (304.0, 120.0),
+};
+
+/// Pacific Grove, at the south end of Monterey Bay in California, on the open coast.
+/// The water is coldest in spring, when the wind draws it up from the deep.
+pub static MONTEREY: Place = Place {
+    key: "monterey",
+    zone: "America/Los_Angeles",
+    latitude: 36.63,
+    longitude: -121.93,
+    constituents: &tide::MONTEREY,
+    mean: 0.862,
+    filling: 0.0,
+    rim: 0.88,
+    ground: Ground::Ledge,
+    open: true,
+    seed: 0x3a7e,
+    needs: 2,
+    kinds: &[
+        Weed,
+        Barnacle,
+        Mussel,
+        Urchin,
+        Hermit,
+        Shrimp,
+        Shell,
+        Husk,
+        Limpet,
+        Grass,
+        Cluster,
+        Green,
+        Turban,
+        Ochre,
+        Striped,
+        Sculpin,
+        Opal,
+        Rose,
+        Chiton,
+        Octopus,
+        Oystercatcher,
+    ],
+    first: &[
+        Grass, Weed, Green, Barnacle, Mussel, Cluster, Shell, Urchin, Ochre, Turban, Striped,
+        Hermit, Shrimp, Limpet, Chiton, Sculpin, Opal, Rose,
+    ],
+    shells: [Turban, Turban],
+    bird: Oystercatcher,
+    haste: 2.6,
+    cold: (60.0, 200.0),
+};
+
+/// In the order that the page counts them. New ones go last.
+pub static PLACES: [&Place; 2] = [&QUONNIE, &MONTEREY];
+
+impl Place {
+    pub fn has(&self, kind: Kind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
+    /// Whether the water is usually cold on a day of the year.
+    pub(crate) fn is_cold(&self, day: f64) -> bool {
+        let (from, to) = self.cold;
+        if from < to {
+            (from..to).contains(&day)
+        } else {
+            !(to..from).contains(&day)
+        }
+    }
+}

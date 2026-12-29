@@ -3,12 +3,13 @@
 //! what has happened as it was.
 
 use crate::animal::{KINDS, Kind};
+use crate::place::{MONTEREY, Place, QUONNIE};
 use Kind::*;
 
 /// What this build can do. It goes up with every kind, number, or habit that an
 /// older one does not have, and rules that use it say so in `needs`. A habit
 /// that changes has to ask for `Rules::needs`, so that the past stays the past.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Numbers of a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +45,12 @@ pub const TRAITS: [&str; 11] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum General {
-    /// Below this many degrees sea slugs come and lumpfish leave.
+    /// Below this many degrees sea slugs come to the pond, and lumpfish and roses leave.
     Cold,
     /// From this many degrees horseshoe crabs lay eggs.
     Courting,
-    /// The wind that makes the waves as high as they get here, in km/h.
+    /// What makes the waves as high as they get in a pool: wind in km/h, or on an
+    /// open coast the waves of the sea in decimeters.
     Storm,
 }
 
@@ -75,8 +77,8 @@ impl Rules {
         self.general[what as usize]
     }
 
-    /// `{"needs":1,"general":{"cold":11,...},"kinds":{"weed":{"small":70,...},...}}`
-    pub fn json(&self) -> String {
+    /// Those of a place's kinds: `{"needs":1,"general":{"cold":11,...},"kinds":{"weed":{"small":70,...},...}}`
+    pub fn json(&self, place: &Place) -> String {
         let object = |names: &[&str], values: &[f64]| {
             let pairs: Vec<String> = names
                 .iter()
@@ -85,11 +87,12 @@ impl Rules {
                 .collect();
             format!("{{{}}}", pairs.join(","))
         };
-        let kinds: Vec<String> = KINDS
+        let kinds: Vec<String> = place
+            .kinds
             .iter()
-            .zip(&self.kinds)
-            .map(|(kind, numbers)| {
+            .map(|kind| {
                 let name = format!("{kind:?}").to_lowercase();
+                let numbers = &self.kinds[*kind as usize];
                 format!(r#""{name}":{}"#, object(&TRAITS, numbers))
             })
             .collect();
@@ -102,8 +105,48 @@ impl Rules {
     }
 }
 
+impl Rules {
+    /// What counts in a place before there are others.
+    #[rustfmt::skip]
+    pub fn first(place: &Place) -> Self {
+        let mut rules = Self::default();
+        if !std::ptr::eq(place, &MONTEREY) {
+            return rules;
+        }
+        rules.needs = place.needs;
+        rules.general = [14.0, 0.0, 45.0];
+        for (kind, numbers) in [
+            //               small  large  start  room     come   eats stays speed numb lively hardy
+            (Weed,          [  60.0, 105.0,  5.0,  5.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Mussel,        [  40.0,  85.0, 26.0, 32.0, 0.012,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Urchin,        [  38.0,  62.0,  5.0,  8.0, 0.002,   12.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Hermit,        [   9.5,  17.0,  5.0,  8.0, 0.006,    0.0,  3.0, 1.0, 0.0,  0.0, 1.0]),
+            (Limpet,        [  15.0,  30.0,  5.0,  8.0, 0.002,   18.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Shrimp,        [  18.0,  32.0,  8.0, 13.0, 0.07,     0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Shell,         [  15.0,  27.0,  4.0,  0.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Grass,         [ 150.0, 250.0,  5.0,  5.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Green,         [  70.0, 130.0,  3.0,  4.0, 0.000_2, 14.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Cluster,       [  16.0,  30.0, 16.0, 24.0, 0.003,   12.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Turban,        [  15.0,  27.0, 12.0, 18.0, 0.006,   10.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Ochre,         [ 130.0, 210.0,  1.0,  3.0, 0.002,    7.0, 14.0, 1.0, 0.0,  0.0, 1.0]),
+            (Striped,       [  26.0,  44.0,  3.0,  5.0, 0.004,    4.0, 10.0, 1.0, 0.0,  0.0, 1.0]),
+            (Sculpin,       [  35.0,  75.0,  3.0,  5.0, 0.005,    3.0, 12.0, 1.0, 0.0,  0.0, 1.0]),
+            (Opal,          [  25.0,  45.0,  1.0,  2.0, 0.001_2,  3.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            // Only when the water is warm.
+            (Rose,          [  15.0,  27.0,  2.0,  4.0, 0.000_8,  0.0, 10.0, 1.0, 0.0,  0.0, 1.0]),
+            (Chiton,        [  20.0,  38.0,  2.0,  4.0, 0.001_5, 16.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            // From the tip of one arm to that of another. It comes at night.
+            (Octopus,       [ 170.0, 240.0,  0.0,  1.0, 0.000_3,  3.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Oystercatcher, [ 400.0, 440.0,  0.0,  0.0, 0.002_5,  0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+        ] {
+            rules.kinds[kind as usize] = numbers;
+        }
+        rules
+    }
+}
+
 impl Default for Rules {
-    /// What there was before there were others, which is the first set too.
+    /// Those of the pond, which are the first set in its database too.
     #[rustfmt::skip]
     fn default() -> Self {
         let kinds = KINDS.map(|kind| match kind {
@@ -130,19 +173,28 @@ impl Default for Rules {
             Sandpiper  => [ 195.0, 215.0,  0.0,  0.0, 0.002,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0],
             // With the tail. This is the female, and the male is three quarters of it.
             Horseshoe  => [ 400.0, 460.0,  0.0,  0.0, 0.012,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0],
+            // Not in the pond.
+            _ => [0.0; TRAITS.len()],
         });
-        Self { needs: 1, general: [11.0, 12.0, 45.0], kinds }
+        Self { needs: QUONNIE.needs, general: [11.0, 12.0, 45.0], kinds }
     }
 }
 
 /// Every set there was, in the order of their times.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Rulebook {
     first: Rules,
     others: Vec<(i64, Rules)>,
 }
 
 impl Rulebook {
+    pub fn new(place: &Place) -> Self {
+        Self {
+            first: Rules::first(place),
+            others: Vec::new(),
+        }
+    }
+
     /// Adds the rules from a time in unix seconds on. False when they were known.
     pub fn put(&mut self, from: i64, rules: Rules) -> bool {
         match self.others.binary_search_by_key(&from, |(at, _)| *at) {

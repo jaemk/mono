@@ -152,6 +152,11 @@ pub fn app(
         .merge(flip::router())
         .merge(pages("threeway", threeway::service::router(threeway_state)))
         .merge(pages("tidepool", tidepool::service::router(tidepool_state)))
+        // The files' own redirect for a folder does not know that they are under /tidepool.
+        .route(
+            "/tidepool/monterey",
+            get(|| async { Redirect::permanent("/tidepool/monterey/") }),
+        )
         .merge(pages("strata", strata::service::without_sign_in()));
     if state.mapour_state.is_some() {
         router = router.nest("/mapour", mapour::service::router(state.clone()));

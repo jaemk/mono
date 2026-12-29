@@ -1,28 +1,21 @@
-//! The tide in Quonochontaug Pond. It starts from NOAA's harmonic constituents
-//! for the sea outside, at Weekapaug Point (station 8458022). The equilibrium
-//! arguments and node factors follow Schureman's "Manual of Harmonic Analysis
-//! and Prediction of Tides" (1958).
+//! The tide, from NOAA's harmonic constituents. The equilibrium arguments and node
+//! factors follow Schureman's "Manual of Harmonic Analysis and Prediction of Tides"
+//! (1958).
 
 use libm::{atan, cos, fmod, sin};
 
-/// Mean sea level above mean lower low water, in meters.
-const MEAN: f64 = 0.418;
-
-/// How long the pond takes to follow the sea, in seconds. The breachway lets
-/// through only so much, so the pond's tide is smaller than the sea's, and
-/// later. This makes the mean range 1.8 of the sea's 2.5 feet, as Rhode Island's
-/// South Coast feasibility study has it. High water is then about an hour and a
-/// half late. That is worked out, not measured.
-const FILLING: f64 = 7_000.0;
+use crate::place::Place;
 
 /// How the 18.6 year cycle of the moon's orbit bends a constituent.
-#[derive(Clone, Copy)]
-enum Node {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Node {
     None,
     M2,
     K1,
     O1,
     K2,
+    Mf,
+    Oo1,
     /// A power of M2's factor, for the shallow water tides.
     Times(i32),
 }
@@ -32,9 +25,10 @@ use Node::*;
 /// Amplitude in meters, phase in degrees, then multiples of the hour angle of
 /// the mean sun, the longitudes of the moon and the sun, the moon's perigee, and
 /// the sun's perigee, and a constant in degrees.
-type Constituent = (f64, f64, [i32; 5], f64, Node);
+pub(crate) type Constituent = (f64, f64, [i32; 5], f64, Node);
 
-const CONSTITUENTS: [Constituent; 24] = [
+/// The sea at Weekapaug Point, Rhode Island (station 8458022).
+pub(crate) static WEEKAPAUG: [Constituent; 24] = [
     (0.378, 19.3, [2, -2, 2, 0, 0], 0.0, M2),
     (0.097, 3.6, [2, -3, 2, 1, 0], 0.0, M2),
     (0.073, 31.2, [2, 0, 0, 0, 0], 0.0, None),
@@ -61,29 +55,62 @@ const CONSTITUENTS: [Constituent; 24] = [
     (0.001, 229.1, [1, -4, 1, 2, 0], 90.0, O1),
 ];
 
+/// The sea at Monterey, California (station 9413450). The first low water of a day is
+/// often far lower than the second, as the tides of once a day are strong there.
+#[rustfmt::skip]
+pub(crate) static MONTEREY: [Constituent; 25] = [
+    (0.491, 181.3, [2, -2, 2, 0, 0], 0.0, M2),
+    (0.366, 219.6, [1, 0, 1, 0, 0], -90.0, K1),
+    (0.229, 203.5, [1, -2, 1, 0, 0], 90.0, O1),
+    (0.130, 180.1, [2, 0, 0, 0, 0], 0.0, None),
+    (0.115, 215.8, [1, 0, -1, 0, 0], 90.0, None),
+    (0.112, 155.0, [2, -3, 2, 1, 0], 0.0, M2),
+    // Of a year and half a year: the wind and the warmth of the seasons.
+    (0.062, 198.5, [0, 0, 1, 0, 0], 0.0, None),
+    (0.041, 194.8, [1, -3, 1, 1, 0], 90.0, O1),
+    (0.037, 170.6, [2, 0, 2, 0, 0], 0.0, K2),
+    (0.022, 160.9, [2, -3, 4, -1, 0], 0.0, M2),
+    (0.022, 232.3, [1, 1, 1, -1, 0], -90.0, K1),
+    (0.020, 264.6, [0, 0, 2, 0, 0], 0.0, None),
+    (0.014, 125.4, [2, -4, 2, 2, 0], 0.0, M2),
+    (0.013, 114.7, [2, -4, 4, 0, 0], 0.0, M2),
+    (0.013, 224.9, [1, -1, 1, 1, 0], -90.0, O1),
+    (0.011, 213.4, [2, -1, 2, -1, 0], 180.0, M2),
+    (0.011, 246.4, [1, 2, 1, 0, 0], -90.0, Oo1),
+    (0.011, 138.1, [0, 2, 0, 0, 0], 0.0, Mf),
+    (0.008, 317.1, [1, 0, 0, 0, 0], 0.0, None),
+    (0.007, 197.0, [1, -3, 3, -1, 0], 90.0, O1),
+    (0.007, 165.3, [2, 0, -1, 0, 1], 0.0, None),
+    (0.005, 191.7, [1, -4, 1, 2, 0], 90.0, O1),
+    (0.003, 213.6, [2, -1, 0, 1, 0], 180.0, M2),
+    (0.003, 7.0, [3, -3, 3, 0, 0], 0.0, None),
+    (0.001, 163.2, [2, 0, 1, 0, -1], 180.0, None),
+];
+
 /// The tide around some moment, ready to be read at any time. The node factors
 /// are the ones of that moment, which is fine for months around it.
 #[derive(Clone, Debug)]
 pub struct Tide {
     /// Amplitude, then radians per second and radians at `about`.
     waves: Vec<(f64, f64, f64)>,
+    mean: f64,
     about: f64,
 }
 
 impl Tide {
-    /// The tide in the pond.
-    pub fn around(unix: f64) -> Self {
-        let mut tide = Self::outside(unix);
+    /// The tide around the pool.
+    pub fn around(place: &Place, unix: f64) -> Self {
+        let mut tide = Self::outside(place, unix);
         for (amplitude, rate, phase) in &mut tide.waves {
-            let slow = *rate * FILLING;
+            let slow = *rate * place.filling;
             *amplitude /= (1.0 + slow * slow).sqrt();
             *phase -= atan(slow);
         }
         tide
     }
 
-    /// The tide in the sea outside the breachway.
-    pub fn outside(unix: f64) -> Self {
+    /// The tide in the sea there.
+    pub fn outside(place: &Place, unix: f64) -> Self {
         let centuries = (unix / 86_400.0 - 10_957.5) / 36_525.0;
         // Each as degrees now, and degrees in a century.
         let at = |start: f64, rate: f64| (fmod(start + rate * centuries, 360.0), rate);
@@ -103,12 +130,15 @@ impl Tide {
             K1 => (1.006 + 0.115 * cos(n), -8.9 * sin(n)),
             O1 => (1.009 + 0.187 * cos(n), 10.8 * sin(n)),
             K2 => (1.024 + 0.286 * cos(n), -17.7 * sin(n)),
+            Mf => (1.043 + 0.414 * cos(n), -23.7 * sin(n)),
+            Oo1 => (1.129 + 0.649 * cos(n), -36.7 * sin(n)),
             Times(times) => (
                 (0..times).fold(1.0, |f, _| f * m2.0),
                 f64::from(times) * m2.1,
             ),
         };
-        let waves = CONSTITUENTS
+        let waves = place
+            .constituents
             .iter()
             .map(|&(amplitude, phase, multiples, constant, node)| {
                 let (factor, shift) = bend(node);
@@ -125,15 +155,19 @@ impl Tide {
                 )
             })
             .collect();
-        Self { waves, about: unix }
+        Self {
+            waves,
+            mean: place.mean,
+            about: unix,
+        }
     }
 
-    /// Meters above mean lower low water in the sea outside.
+    /// Meters above mean lower low water.
     pub fn at(&self, unix: f64) -> f64 {
         let t = unix - self.about;
         self.waves
             .iter()
-            .fold(MEAN, |sum, &(amplitude, rate, phase)| {
+            .fold(self.mean, |sum, &(amplitude, rate, phase)| {
                 sum + amplitude * cos(rate * t + phase)
             })
     }
@@ -160,29 +194,57 @@ impl Tide {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place::{MONTEREY, QUONNIE};
 
     /// 1 December 2026 at 00:00 UTC.
     const DECEMBER: f64 = 1_796_083_200.0;
 
-    /// NOAA's own predictions for Weekapaug Point, hourly from then on.
+    /// NOAA's own predictions for Weekapaug Point and Monterey, hourly from then on.
+    /// Monterey may be off by a little more: L2 and M1 are larger there, and how the
+    /// moon's perigee bends those two is left out.
     #[test]
     fn agrees_with_noaa() {
-        let tide = Tide::outside(DECEMBER);
-        let mut worst: f64 = 0.0;
-        for (hour, line) in include_str!("../tests/noaa-2026-12.txt")
-            .lines()
-            .enumerate()
-        {
-            let theirs: f64 = line.parse().unwrap();
-            worst = worst.max((tide.at(DECEMBER + 3600.0 * hour as f64) - theirs).abs());
+        for (place, limit, theirs) in [
+            (&QUONNIE, 0.03, include_str!("../tests/noaa-2026-12.txt")),
+            (
+                &MONTEREY,
+                0.035,
+                include_str!("../tests/noaa-monterey-2026-12.txt"),
+            ),
+        ] {
+            let tide = Tide::outside(place, DECEMBER);
+            let mut worst: f64 = 0.0;
+            for (hour, line) in theirs.lines().enumerate() {
+                let theirs: f64 = line.parse().unwrap();
+                worst = worst.max((tide.at(DECEMBER + 3600.0 * hour as f64) - theirs).abs());
+            }
+            assert!(worst < limit, "{} is off by {worst} m", place.key);
         }
-        assert!(worst < 0.03, "off by {worst} m");
+    }
+
+    /// Two low waters a day in Monterey, and one of them far lower than the other.
+    #[test]
+    fn low_waters_differ_in_monterey() {
+        let uneven = |place| {
+            let tide = Tide::around(place, DECEMBER);
+            let lows = std::iter::successors(Some(tide.next(DECEMBER, false)), |low| {
+                Some(tide.next(low + 600.0, false))
+            });
+            let lows: Vec<f64> = lows.take(56).map(|low| tide.at(low)).collect();
+            let apart = lows.windows(2).map(|two| (two[0] - two[1]).abs());
+            apart.sum::<f64>() / 55.0
+        };
+        let (pond, bay) = (uneven(&QUONNIE), uneven(&MONTEREY));
+        assert!(pond < 0.12 && bay > 0.5, "{pond} and {bay} m");
     }
 
     /// Smaller in the pond than in the sea, and later.
     #[test]
     fn the_breachway_holds_it_back() {
-        let (sea, pond) = (Tide::outside(DECEMBER), Tide::around(DECEMBER));
+        let (sea, pond) = (
+            Tide::outside(&QUONNIE, DECEMBER),
+            Tide::around(&QUONNIE, DECEMBER),
+        );
         let mut time = DECEMBER;
         let (mut range, mut late) = (0.0, 0.0);
         // Two months of them.
@@ -200,7 +262,7 @@ mod tests {
 
     #[test]
     fn finds_high_and_low_water() {
-        let tide = Tide::around(DECEMBER);
+        let tide = Tide::around(&QUONNIE, DECEMBER);
         let high = tide.next(DECEMBER, true);
         let low = tide.next(high, false);
         assert!(tide.at(high) > tide.at(high - 600.0) && tide.at(high) > tide.at(high + 600.0));

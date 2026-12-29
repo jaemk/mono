@@ -41,14 +41,16 @@ float rough(vec2 p) {
   return sum;
 }`;
 
-// Granite boulders with cobbles around them, which the glacier left along this
-// coast and people piled up beside the breachway.
+// In the pond, granite boulders with cobbles around them, which the glacier left along
+// that coast and people piled up beside the breachway. In Monterey, a ledge of
+// granodiorite, which has crystals of feldspar as long as a thumb.
 const ROCK = `#version 300 es
 precision highp float;
 in vec2 at;
 out vec4 color;
 uniform sampler2D heights;
 uniform float seed;
+uniform float ledge;    // 1 for a ledge, 0 for boulders
 ${NOISE}
 // The pebble at p: how far inside, a number of its own, and how round it is there.
 vec3 pebbles(vec2 p, float share) {
@@ -86,6 +88,24 @@ vec3 granite(vec2 p, float n) {
   if (fract(n * 13.7) > 0.8) made *= 0.82 + 0.3 * noise(vec2(p.x + p.y * 0.4, p.y * 9.0) * 0.03 + n);
   return made * (0.84 + 0.3 * fract(n * 7.3));
 }
+// The large crystals: how far inside, and a number of its own.
+vec2 crystals(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 found = vec2(-1.0, 0.0);
+  for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++) {
+      vec2 c = cell + vec2(x, y);
+      vec2 r = dice2(c + seed + 5.0);
+      if (dice(c * 1.3 + seed) > 0.42) continue;
+      vec2 d = p - c - 0.2 - 0.6 * r;
+      float turn = r.y * 6.3;
+      d = abs(mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * d);
+      vec2 size = vec2(0.20 + 0.24 * r.x, 0.09 + 0.09 * r.y);
+      float inside = min(size.x - d.x, size.y - d.y) - 0.03 * noise(p * 7.0);
+      if (inside > found.x) found = vec2(inside, r.x);
+    }
+  return found;
+}
 void main() {
   vec2 p = at * vec2(${WIDTH}.0, ${HEIGHT}.0);
   float z = texture(heights, at).r;
@@ -95,10 +115,19 @@ void main() {
   float bump = 0.40 + 0.10 * rough(p * 0.12) + 0.03 * noise(p * 0.7);
   float crack = abs(noise(p * vec2(0.0032, 0.0058) + seed + 11.0) + 0.05 * noise(p * 0.045) - 0.52);
   float split = smoothstep(0.0045, 0.0, crack) * smoothstep(0.40, 0.60, noise(p * 0.006 + seed + 3.0));
+  if (ledge > 0.0) {
+    // Tan rather than pink, and the crystals standing out a little.
+    base = mix(vec3(dot(base, vec3(0.34, 0.45, 0.21))), base, 0.58) * vec3(1.09, 1.02, 0.90);
+    vec2 one = crystals(p * 0.034);
+    float crystal = smoothstep(0.0, 0.03, one.x);
+    vec3 pale = mix(vec3(0.80, 0.74, 0.64), vec3(0.82, 0.68, 0.58), one.y) * (0.86 + 0.24 * noise(p * 0.5));
+    base = mix(base, pale, crystal * 0.62);
+    bump += 0.05 * crystal;
+  }
   base *= 1.0 - 0.6 * split;
   bump -= 0.12 * split;
   // Cobbles lie in the hollows. Large ones last, on top.
-  float hollow = smoothstep(-20.0, -85.0, z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
+  float hollow = smoothstep(-20.0 - 60.0 * ledge, -85.0 - 60.0 * ledge, z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
   for (int i = 0; i < 3; i++) {
     float scale = i == 0 ? 0.070 : i == 1 ? 0.030 : 0.0125;
     vec3 cobble = pebbles(p * scale + float(i) * 17.0, i == 2 ? 0.55 : 0.8);
@@ -108,10 +137,11 @@ void main() {
     bump = mix(bump, 0.35 + 0.5 * cobble.z, edge);
   }
   // Coralline algae, pink, where it never dries.
-  float crust = smoothstep(0.50, 0.62, rough(p * 0.021 + 40.0 + seed));
+  float crust = smoothstep(0.50 - 0.10 * ledge, 0.62 - 0.10 * ledge, rough(p * 0.021 + 40.0 + seed));
   crust *= smoothstep(-25.0, -55.0, z) * smoothstep(-165.0, -140.0, z);
   vec3 pink = mix(vec3(0.70, 0.44, 0.50), vec3(0.86, 0.68, 0.70), noise(p * 0.35));
-  base = mix(base, pink, crust * 0.75);
+  pink = mix(pink, pink * vec3(1.02, 0.84, 0.95), ledge);
+  base = mix(base, pink, crust * (0.75 + 0.07 * ledge));
   // Sand with broken shell in the deepest part.
   float sandy = smoothstep(-152.0, -163.0, z + 14.0 * (rough(p * 0.05) - 0.5));
   float ripple = 0.5 + 0.5 * sin(p.y * 0.22 + 5.0 * rough(p * 0.014 + seed));
@@ -134,6 +164,7 @@ uniform float time, level, wetline, swell, calm;
 uniform vec2 way;       // that the waves run
 uniform float waves;    // how high they are, from 0 to 1
 uniform float rain, falling; // how hard it rains on the pool, and in the air over it
+uniform float clear;    // 1 for the open coast, 0 for the pond
 uniform float zoomed;   // 1 when more than the rock is in view
 uniform vec3 sun, sunlight, skylight; // where it is, and its color and the sky's
 uniform vec4 lamp;      // place in millimeters, reach, strength
@@ -309,15 +340,15 @@ void main() {
   vec3 seen = base * light;
   seen = mix(seen, alive.rgb / max(alive.a, 0.001) * onlife, alive.a);
 
-  // Water takes the red first, and the pond is not quite clear.
+  // Water takes the red first, and the pond is not quite clear. The open coast is clearer.
   // What is far down counts for less, or high tide would hide it.
   float most = 220.0 + 0.16 * min(level, 900.0);
   float far = most * (1.0 - exp(-max(depth, 0.0) / most));
-  seen *= exp(-far * vec3(0.0031, 0.0009, 0.0011));
-  vec3 murk = vec3(0.055, 0.155, 0.150) * (sunlight * 0.5 + skylight * 1.3) + warm * vec3(0.03, 0.05, 0.04);
+  seen *= exp(-far * vec3(0.0031, 0.0009, 0.0011) * (1.0 - 0.3 * clear));
+  vec3 murk = mix(vec3(0.055, 0.155, 0.150), vec3(0.040, 0.145, 0.185), clear) * (sunlight * 0.5 + skylight * 1.3) + warm * vec3(0.03, 0.05, 0.04);
   // Waves stir up the sand.
   murk += vec3(0.050, 0.040, 0.012) * waves * (sunlight * 0.4 + skylight);
-  seen = mix(seen, murk, (1.0 - exp(-far * (1.0 + 0.35 * waves) / 1050.0)) * under);
+  seen = mix(seen, murk, (1.0 - exp(-far * (1.0 + 0.35 * waves) / (1050.0 + 650.0 * clear))) * under);
 
   // The sky in the surface, and the sun or the moon in its small waves.
   vec2 fine = lean + 0.35 * calm * (vec2(noise(p * 0.05 + time * 0.5), noise(p * 0.05 - time * 0.4 + 9.0)) - 0.5);
@@ -403,8 +434,8 @@ export function createWater(canvas) {
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
   return {
-    /** Paints the rock of a pool, once. */
-    setRock(values, seed) {
+    /** Paints the rock of a pool, once: a ledge, or boulders. */
+    setRock(values, seed, ledge) {
       gl.bindTexture(gl.TEXTURE_2D, heights);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, COLUMNS, ROWS, 0, gl.RED, gl.FLOAT, values);
       const [w, h] = [WIDTH * BAKED, HEIGHT * BAKED];
@@ -419,6 +450,7 @@ export function createWater(canvas) {
       gl.bindTexture(gl.TEXTURE_2D, heights);
       gl.uniform1i(rockProgram.places.heights, 0);
       gl.uniform1f(rockProgram.places.seed, seed);
+      gl.uniform1f(rockProgram.places.ledge, ledge ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(target);

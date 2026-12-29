@@ -24,6 +24,9 @@ const readings = Array.from({ length: 40 }, (_, i) => {
   return { from, needs: 1, ...at, sky: "Clear", cloud: 0, air: -11, wind: 112, windFrom: 45, water: 89, surge: 50 };
 });
 
+/** Monterey has waves too. */
+const theirs = readings.map((row) => ({ ...row, needs: 2, air: 128, water: 151, waves: 210, wavesFrom: 296, wavesAt: row.from - 1500 }));
+
 let server;
 let browser;
 
@@ -31,10 +34,11 @@ before(async () => {
   server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://x").pathname;
     if (path === "/api/inputs") {
+      const place = new URL(request.url, "http://x").searchParams.get("place");
       response.writeHead(200, { "content-type": "application/json" });
-      return response.end(JSON.stringify({ rules: [], readings }));
+      return response.end(JSON.stringify({ rules: [], readings: place === "monterey" ? theirs : readings }));
     }
-    const file = join(WEB, path === "/" ? "index.html" : path);
+    const file = join(WEB, path.endsWith("/") ? `${path}index.html` : path);
     const body = await readFile(file).catch(() => null);
     response.writeHead(body ? 200 : 404, { "content-type": TYPES[extname(file)] ?? "text/plain" });
     response.end(body);
@@ -52,7 +56,7 @@ after(async () => {
 });
 
 /** Opens the page at NOW, with the pool's life so far skipped, and hands it to `use`. */
-async function visit([width, height], use) {
+async function visit([width, height], use, place = "") {
   const context = await browser.newContext({
     viewport: { width, height },
     hasTouch: Math.min(width, height) < 600,
@@ -70,10 +74,10 @@ async function visit([width, height], use) {
     const next = requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (f) => setTimeout(() => next(f), 150);
   }, NOW);
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/${place}`);
   await page.locator("#meet").waitFor();
   await use(page);
-  await page.screenshot({ path: join(process.env.OUT, `${width}x${height}.png`) });
+  await page.screenshot({ path: join(process.env.OUT, `${place.replace("/", "-")}${width}x${height}.png`) });
   assert.deepEqual(errors, []);
   await context.close();
 }
@@ -96,10 +100,14 @@ const buried = (page, within) =>
     within,
   );
 
-const BUTTONS = "header button, #zoom button, #clock button, #card .tour button";
+const BUTTONS = "header button, header a, #zoom button, #clock button, #card .tour button";
 
-for (const size of [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]])
-  test(`every button can be pressed at ${size.join("x")}`, () =>
+for (const [place, sizes] of [
+  ["", [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]]],
+  ["monterey/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
+])
+for (const size of sizes)
+  test(`every button of /${place} can be pressed at ${size.join("x")}`, () =>
     visit(size, async (page) => {
       assert.deepEqual(await buried(page, BUTTONS), []);
       await page.locator("#meet").click();
@@ -111,7 +119,31 @@ for (const size of [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640]
       assert.deepEqual(await buried(page, BUTTONS), [], "in a replay");
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(wide <= 0, `scrolls sideways by ${wide}`);
-    }));
+      const crowded = await page.evaluate(() => {
+        const [title, next] = ["h1", "#open-log"].map((s) => document.querySelector(s));
+        const words = document.createRange();
+        words.selectNodeContents(title);
+        const [a, b] = [words.getBoundingClientRect(), next.getBoundingClientRect()];
+        return a.bottom > b.top && b.left - a.right < 5;
+      });
+      assert.ok(!crowded, "the title touches what is beside it");
+    }, place));
+
+test("each pool leads to the other, and has its own clock and sources", () =>
+  visit([1280, 720], async (page) => {
+    // By the clock there, three hours behind the pond.
+    await page.waitForFunction(() => /^December 27, 6:0/.test(document.getElementById("when").textContent));
+    await page.locator("#weather").click();
+    const said = await page.locator("#conditions dl").innerText();
+    for (const words of ["7 feet from the northwest", "Monterey Canyon buoy", "Monterey airport", "59"])
+      assert.ok(said.includes(words), `${words} in ${said}`);
+    await page.locator("#conditions .close").click();
+    await page.locator("#elsewhere").click();
+    await page.waitForFunction(() => document.title === "Quonnie tide pool");
+    await page.locator("#meet").waitFor();
+    await page.waitForFunction(() => /^December 27, 9:0/.test(document.getElementById("when").textContent));
+    assert.match(await page.locator("#elsewhere").getAttribute("href"), /^monterey\/$/);
+  }, "monterey/"));
 
 /** Waits until the chosen animal is in the open, not under a box. */
 const marked = (page) =>

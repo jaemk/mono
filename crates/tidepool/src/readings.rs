@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use sqlx::Row;
 
 use crate::{
-    sources::{Sea, Water, Weather},
+    sources::{Sea, Site, Water, Waves, Weather, QUONNIE, SITES},
     Resources, State,
 };
 
@@ -25,10 +25,6 @@ const LAST_TRY: i64 = 3 * 60;
 /// No row is written later than this before its hour, so whoever asks in the last minute of an
 /// hour knows all there will ever be for the next one.
 pub const DEADLINE: i64 = 90;
-/// The version of the page's simulation that can follow the readings written now. Raise it when the
-/// pool starts to live by something new in them: a page that is older would leave that out, and work
-/// out another pool than everyone else.
-pub const NEEDS: i32 = 1;
 /// The most time asked for at once: a pool, and some.
 const LONGEST: i64 = 45 * 24 * HOUR;
 
@@ -37,11 +33,14 @@ pub struct Reading {
     pub weather: Option<Weather>,
     pub water: Option<Water>,
     pub sea: Option<Sea>,
+    /// Only for a site with a buoy.
+    pub waves: Option<Waves>,
 }
 
 impl Reading {
-    fn is_whole(&self) -> bool {
-        self.weather.is_some() && self.water.is_some() && self.sea.is_some()
+    fn is_whole(&self, site: &Site) -> bool {
+        let waves = self.waves.is_some() || site.buoy.is_none();
+        self.weather.is_some() && self.water.is_some() && self.sea.is_some() && waves
     }
 
     fn is_empty(&self) -> bool {
@@ -56,28 +55,35 @@ fn next_hour(now: Timestamp) -> Timestamp {
 
 impl Resources {
     /// Measures what `reading` does not have yet.
-    pub async fn measure(&self, reading: &mut Reading, now: Timestamp) {
+    pub async fn measure(&self, site: &Site, reading: &mut Reading, now: Timestamp) {
         let Reading {
             weather,
             water,
             sea,
+            waves,
         } = std::mem::take(reading);
-        let (weather, water, sea) = tokio::join!(
+        let (weather, water, sea, waves) = tokio::join!(
             async {
                 match weather {
-                    None => self.weather(now).await,
+                    None => self.weather(site, now).await,
                     known => known,
                 }
             },
             async {
                 match water {
-                    None => self.water(now).await,
+                    None => self.water(site, now).await,
                     known => known,
                 }
             },
             async {
                 match sea {
-                    None => self.sea(now).await,
+                    None => self.sea(site, now).await,
+                    known => known,
+                }
+            },
+            async {
+                match waves {
+                    None => self.waves(site, now).await,
                     known => known,
                 }
             },
@@ -86,24 +92,33 @@ impl Resources {
             weather,
             water,
             sea,
+            waves,
         };
     }
 
     /// Writes the row of an hour, unless there is one or it is too late for it. The database's
     /// clock decides, as it is the same for every machine.
-    pub async fn keep(&self, starts: Timestamp, reading: &Reading) -> Result<bool, sqlx::Error> {
+    pub async fn keep(
+        &self,
+        site: &Site,
+        starts: Timestamp,
+        reading: &Reading,
+    ) -> Result<bool, sqlx::Error> {
         let Reading {
             weather,
             water,
             sea,
+            waves,
         } = reading;
         let weather = weather.as_ref();
         let done = sqlx::query(
             "INSERT INTO readings (starts, weather_at, sky, air, wind, gust, wind_from, cloud,
-                 humidity, pressure, water_at, water, sea_at, sea, predicted, needs)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+                 humidity, pressure, water_at, water, sea_at, sea, predicted, needs,
+                 place, waves_at, waves, waves_from)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                 $18, $19, $20, $21
              WHERE clock_timestamp() < $1 - make_interval(secs => $17)
-             ON CONFLICT (starts) DO NOTHING",
+             ON CONFLICT (place, starts) DO NOTHING",
         )
         .bind(starts.to_sqlx())
         .bind(weather.map(|w| w.at.to_sqlx()))
@@ -120,22 +135,29 @@ impl Resources {
         .bind(sea.as_ref().map(|s| s.at.to_sqlx()))
         .bind(sea.as_ref().map(|s| s.level))
         .bind(sea.as_ref().map(|s| s.predicted))
-        .bind(NEEDS)
+        .bind(site.needs)
         .bind(DEADLINE as f64)
+        .bind(site.key)
+        .bind(waves.as_ref().map(|w| w.at.to_sqlx()))
+        .bind(waves.as_ref().map(|w| w.height))
+        .bind(waves.as_ref().and_then(|w| w.from))
         .execute(&self.db)
         .await?;
         Ok(done.rows_affected() == 1)
     }
 
-    async fn has(&self, starts: Timestamp) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM readings WHERE starts = $1)")
-            .bind(starts.to_sqlx())
-            .fetch_one(&self.db)
-            .await
+    async fn has(&self, site: &Site, starts: Timestamp) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM readings WHERE place = $1 AND starts = $2)",
+        )
+        .bind(site.key)
+        .bind(starts.to_sqlx())
+        .fetch_one(&self.db)
+        .await
     }
 
-    /// Sees to the row of the next hour. Returns how many seconds later to look again.
-    pub async fn tend(&self, reading: &mut Reading) -> i64 {
+    /// Sees to a site's row of the next hour. Returns how many seconds later to look again.
+    pub async fn tend(&self, site: &Site, reading: &mut Reading) -> i64 {
         let now = Timestamp::now();
         let starts = next_hour(now);
         let left = starts.as_second() - now.as_second();
@@ -146,18 +168,21 @@ impl Resources {
         if left <= DEADLINE {
             return left + 1;
         }
-        if matches!(self.has(starts).await, Ok(true)) {
+        if matches!(self.has(site, starts).await, Ok(true)) {
             return left + 1;
         }
-        self.measure(reading, now).await;
-        if !reading.is_whole() && left > LAST_TRY {
+        self.measure(site, reading, now).await;
+        if !reading.is_whole(site) && left > LAST_TRY {
             return 45;
         }
         if reading.is_empty() {
-            tracing::error!("tidepool: nothing was measured for {starts}");
+            tracing::error!(
+                "tidepool: nothing was measured for {} at {starts}",
+                site.key
+            );
             return 20;
         }
-        match self.keep(starts, reading).await {
+        match self.keep(site, starts, reading).await {
             // Another machine may have been first.
             Ok(_) => left + 1,
             Err(e) => {
@@ -168,20 +193,25 @@ impl Resources {
     }
 }
 
-/// Keeps a reading for every hour, for as long as the machine runs. Two machines can do so at
-/// once: the first row of an hour stays.
+/// Keeps a reading of each site for every hour, for as long as the machine runs. Two machines can
+/// do so at once: the first row of an hour stays.
 pub fn init(state: State) {
-    tokio::spawn(async move {
-        let mut reading = Reading::default();
-        loop {
-            let wait = state.tend(&mut reading).await.max(1);
-            tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
-        }
-    });
+    for site in SITES {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut reading = Reading::default();
+            loop {
+                let wait = state.tend(site, &mut reading).await.max(1);
+                tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
+            }
+        });
+    }
 }
 
 #[derive(Deserialize)]
 pub struct Span {
+    /// The key of a site. Pages from before there was more than one do not say.
+    place: Option<String>,
     /// Unix seconds, the last not included.
     from: i64,
     to: i64,
@@ -191,6 +221,10 @@ pub struct Span {
 /// and the rules for the animals.
 pub async fn inputs(AxumState(state): AxumState<State>, Query(span): Query<Span>) -> Response {
     let refused = |said: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": said })));
+    let place = span.place.as_deref().unwrap_or(QUONNIE.key);
+    if !SITES.iter().any(|site| site.key == place) {
+        return refused("There is no pool in that place.").into_response();
+    }
     let times = (
         Timestamp::from_second(span.from),
         Timestamp::from_second(span.to),
@@ -204,24 +238,28 @@ pub async fn inputs(AxumState(state): AxumState<State>, Query(span): Query<Span>
     let found = tokio::try_join!(
         sqlx::query(
             "SELECT starts, needs, weather_at, sky, air, wind, gust, wind_from, cloud, humidity, pressure,
-                 water_at, water, sea_at, sea, predicted
-             FROM readings WHERE starts >= $1 AND starts < $2 ORDER BY starts",
+                 water_at, water, sea_at, sea, predicted, waves_at, waves, waves_from
+             FROM readings
+             WHERE place = $3 AND starts >= $1 AND starts < $2 ORDER BY starts",
         )
         .bind(from.to_sqlx())
         .bind(to.to_sqlx())
+        .bind(place)
         .fetch_all(&state.db),
         // the ones that already counted at the start too
         sqlx::query_scalar::<_, Value>(
             "SELECT rules || jsonb_build_object(
                  'needs', needs, 'from', extract(epoch FROM starts)::bigint)
              FROM rules
-             WHERE starts < $2
+             WHERE place = $3
+                 AND starts < $2
                  AND starts >= coalesce(
-                     (SELECT max(starts) FROM rules WHERE starts <= $1), '-infinity')
+                     (SELECT max(starts) FROM rules WHERE place = $3 AND starts <= $1), '-infinity')
              ORDER BY starts",
         )
         .bind(from.to_sqlx())
         .bind(to.to_sqlx())
+        .bind(place)
         .fetch_all(&state.db),
     );
     match found {
@@ -260,6 +298,9 @@ fn shown(row: &sqlx::postgres::PgRow) -> Value {
         "water": number("water"),
         "seaAt": time("sea_at"),
         "surge": number("sea").zip(number("predicted")).map(|(sea, tide)| sea - tide),
+        "wavesAt": time("waves_at"),
+        "waves": number("waves"),
+        "wavesFrom": number("waves_from"),
     });
     if let Some(all) = all.as_object_mut() {
         all.retain(|_, value| !value.is_null());

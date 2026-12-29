@@ -1,10 +1,9 @@
-//! Where the sun and the moon are over Quonochontaug Pond. Low precision formulas
-//! from the Astronomical Almanac and Meeus, good to a degree or so.
+//! Where the sun and the moon are over a place. Low precision formulas from the
+//! Astronomical Almanac and Meeus, good to a degree or so.
 
 use libm::{asin, atan2, cos, fmod, sin};
 
-const LATITUDE: f64 = 41.34;
-const LONGITUDE: f64 = -71.72;
+use crate::place::Place;
 
 fn rad(degrees: f64) -> f64 {
     fmod(degrees, 360.0).to_radians()
@@ -16,28 +15,28 @@ fn days(unix: f64) -> f64 {
 }
 
 /// The hour angle and the declination, for ecliptic coordinates, all in radians.
-fn equatorial(n: f64, longitude: f64, latitude: f64) -> (f64, f64) {
+fn equatorial(place: &Place, n: f64, longitude: f64, latitude: f64) -> (f64, f64) {
     let tilt = rad(23.439);
     let ascension = atan2(
         sin(longitude) * cos(tilt) - libm::tan(latitude) * sin(tilt),
         cos(longitude),
     );
     let declination = asin(sin(latitude) * cos(tilt) + cos(latitude) * sin(tilt) * sin(longitude));
-    let sidereal = rad(280.460_618_37 + 360.985_647_366_29 * n + LONGITUDE);
+    let sidereal = rad(280.460_618_37 + 360.985_647_366_29 * n + place.longitude);
     (sidereal - ascension, declination)
 }
 
 /// Altitude above the horizon in degrees.
-fn altitude(n: f64, longitude: f64, latitude: f64) -> f64 {
-    let (hour, declination) = equatorial(n, longitude, latitude);
-    let here = rad(LATITUDE);
+fn altitude(place: &Place, n: f64, longitude: f64, latitude: f64) -> f64 {
+    let (hour, declination) = equatorial(place, n, longitude, latitude);
+    let here = rad(place.latitude);
     asin(sin(here) * sin(declination) + cos(here) * cos(declination) * cos(hour)).to_degrees()
 }
 
 /// Which way it is in degrees: 90 is east, 180 south, 270 west.
-fn azimuth(n: f64, longitude: f64, latitude: f64) -> f64 {
-    let (hour, declination) = equatorial(n, longitude, latitude);
-    let here = rad(LATITUDE);
+fn azimuth(place: &Place, n: f64, longitude: f64, latitude: f64) -> f64 {
+    let (hour, declination) = equatorial(place, n, longitude, latitude);
+    let here = rad(place.latitude);
     let east = -cos(declination) * sin(hour);
     let north = sin(declination) * cos(here) - cos(declination) * cos(hour) * sin(here);
     fmod(atan2(east, north).to_degrees() + 360.0, 360.0)
@@ -61,26 +60,26 @@ fn moon_place(n: f64) -> (f64, f64) {
     (longitude, latitude)
 }
 
-pub fn sun_altitude(unix: f64) -> f64 {
+pub fn sun_altitude(place: &Place, unix: f64) -> f64 {
     let n = days(unix);
-    altitude(n, sun_longitude(n), 0.0)
+    altitude(place, n, sun_longitude(n), 0.0)
 }
 
-pub fn sun_azimuth(unix: f64) -> f64 {
+pub fn sun_azimuth(place: &Place, unix: f64) -> f64 {
     let n = days(unix);
-    azimuth(n, sun_longitude(n), 0.0)
+    azimuth(place, n, sun_longitude(n), 0.0)
 }
 
-pub fn moon_azimuth(unix: f64) -> f64 {
+pub fn moon_azimuth(place: &Place, unix: f64) -> f64 {
     let n = days(unix);
     let (longitude, latitude) = moon_place(n);
-    azimuth(n, longitude, latitude)
+    azimuth(place, n, longitude, latitude)
 }
 
-pub fn moon_altitude(unix: f64) -> f64 {
+pub fn moon_altitude(place: &Place, unix: f64) -> f64 {
     let n = days(unix);
     let (longitude, latitude) = moon_place(n);
-    altitude(n, longitude, latitude)
+    altitude(place, n, longitude, latitude)
 }
 
 /// How much of the moon is lit, from 0 to 1.
@@ -124,6 +123,7 @@ pub fn moon_before(unix: f64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place::{MONTEREY, QUONNIE};
 
     fn close(a: f64, b: f64, within: f64) {
         assert!((a - b).abs() <= within, "{a} is not within {within} of {b}");
@@ -146,14 +146,18 @@ mod tests {
     #[test]
     fn sun_over_the_pond() {
         // Noon at the June and December solstices of 2026: 90 - 41.34 +- 23.44.
-        close(sun_altitude(1_782_060_520.0), 72.1, 0.5);
-        close(sun_altitude(1_797_871_510.0), 25.2, 0.5);
+        close(sun_altitude(&QUONNIE, 1_782_060_520.0), 72.1, 0.5);
+        close(sun_altitude(&QUONNIE, 1_797_871_510.0), 25.2, 0.5);
         // Sunset on 25 December 2026 is at 16:23, with the sun 0.83 below.
-        close(sun_altitude(1_798_233_780.0), -0.83, 0.5);
+        close(sun_altitude(&QUONNIE, 1_798_233_780.0), -0.83, 0.5);
         // South at noon, and southwest at that sunset.
-        close(sun_azimuth(1_782_060_520.0), 180.0, 1.5);
-        close(sun_azimuth(1_797_871_510.0), 180.0, 1.0);
-        close(sun_azimuth(1_798_233_780.0), 238.5, 1.5);
+        close(sun_azimuth(&QUONNIE, 1_782_060_520.0), 180.0, 1.5);
+        close(sun_azimuth(&QUONNIE, 1_797_871_510.0), 180.0, 1.0);
+        close(sun_azimuth(&QUONNIE, 1_798_233_780.0), 238.5, 1.5);
+        // Noon in Pacific Grove at the same solstices: 90 - 36.63 +- 23.44.
+        close(sun_altitude(&MONTEREY, 1_782_072_570.0), 76.8, 0.5);
+        close(sun_altitude(&MONTEREY, 1_797_883_560.0), 29.9, 0.5);
+        close(sun_azimuth(&MONTEREY, 1_797_883_560.0), 180.0, 1.0);
     }
 
     #[test]
@@ -162,7 +166,8 @@ mod tests {
         assert!(moon_lit(1_798_075_680.0) > 0.99);
         assert!(moon_lit(new_moon(333)) < 0.01);
         // A full moon is across from the sun.
-        let across = moon_azimuth(1_798_075_680.0) - sun_azimuth(1_798_075_680.0);
+        let across =
+            moon_azimuth(&QUONNIE, 1_798_075_680.0) - sun_azimuth(&QUONNIE, 1_798_075_680.0);
         close(across.abs(), 180.0, 15.0);
     }
 }

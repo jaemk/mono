@@ -473,6 +473,9 @@ test("threeway and tidepool serve their pages and files", async () => {
     await expectStatus(resp, 200, file);
     assert.equal(resp.headers.get("content-type"), kind);
   }
+  expectRedirect(await c.get("/tidepool/monterey"), "/tidepool/monterey/", "/tidepool/monterey");
+  const other = await expectStatus(await c.get("/tidepool/monterey/"), 200, "monterey");
+  assert.ok(other.includes("<title>Monterey tide pool</title>"));
 });
 
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {
@@ -492,6 +495,9 @@ test("tidepool has a reading for this hour, and rules for its animals", async (t
   if (rules[0].from <= hour) assert.ok(readings.length > 0, "nothing was measured for six hours");
   for (const { from } of readings) assert.equal(from % 3600, 0);
   await expectStatus(await inputs(0, hour), 400, "every reading at once");
+
+  const there = await c.json("GET", `/tidepool/api/inputs?place=monterey&from=${hour - 6 * 3600}&to=${hour + 3 * 3600}`);
+  for (const { from, needs } of there.readings) assert.ok(from % 3600 === 0 && needs >= 2);
 });
 
 test("threeway has a puzzle for today, and keeps the later ones to itself", async (t) => {
