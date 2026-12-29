@@ -1,8 +1,8 @@
 //! The readings against the test database (`bin/test-db.sh`), with a server that answers for the
-//! National Weather Service and NOAA.
+//! National Weather Service, NOAA, and the University of Maine.
 
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
@@ -18,7 +18,7 @@ use std::{
 use tidepool::{
     readings::Reading,
     service,
-    sources::{Site, MONTEREY, QUONNIE, SITES},
+    sources::{Site, BAR_HARBOR, MONTEREY, QUONNIE, SITES},
     Config,
 };
 use tidepool_sim::{place::PLACES, rules::Rules};
@@ -60,7 +60,8 @@ async fn gauge(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let station = query["station"].as_str();
-    assert!(["8510560", "9413450"].contains(&station), "{station}");
+    let known = ["8510560", "9413450", "1612480", "8413320"];
+    assert!(known.contains(&station), "{station}");
     assert_eq!(
         (&*query["units"], &*query["time_zone"]),
         ("metric", "gmt"),
@@ -95,14 +96,40 @@ async fn buoy(State(sources): State<Shared>) -> Response {
     format!("{names}{}{}", line(10, "MM MM"), line(40, "1.8 290")).into_response()
 }
 
+/// The buoys off Maine, which are asked for what they measured since a time.
+async fn off_maine(
+    State(sources): State<Shared>,
+    Path(name): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let nearest = name == "I01_waves.csv";
+    assert!(nearest || name == "E01_waves.csv", "{name}");
+    // `time>` is the name, and what follows `=` the value.
+    let since: Timestamp = query["time>"].parse().unwrap();
+    assert!(since < Timestamp::now());
+    let columns = "time,significant_wave_height,mean_wave_direction";
+    assert!(query.contains_key(columns), "{query:?}");
+    if is_down(&sources, "waves") || (nearest && is_down(&sources, "nearest")) {
+        return (StatusCode::NOT_FOUND, "Error { code=404; }").into_response();
+    }
+    let at = Timestamp::now() - SignedDuration::from_mins(50);
+    let row = if nearest { "1.8,290.2" } else { "2.1,118.4" };
+    let at = at.strftime("%Y-%m-%dT%H:%M:%SZ");
+    format!("{columns}\nUTC,m,degree\n{at},{row}\n").into_response()
+}
+
 /// The site without readings, and where they come from.
 async fn site() -> (TestServer, tidepool::State, Shared) {
     let sources = Shared::default();
     let fake = Router::new()
         .route("/stations/KWST/observations", get(weather))
         .route("/stations/KMRY/observations", get(weather))
+        .route("/stations/PHNG/observations", get(weather))
         .route("/gauge", get(gauge))
         .route("/buoys/46236.txt", get(buoy))
+        .route("/buoys/51202.txt", get(buoy))
+        .route("/stations/KBHB/observations", get(weather))
+        .route("/maine/{name}", get(off_maine))
         .with_state(sources.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let there = format!("http://{}", listener.local_addr().unwrap());
@@ -111,6 +138,7 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         weather_url: there.clone(),
         gauge_url: format!("{there}/gauge"),
         buoy_url: format!("{there}/buoys"),
+        neracoos_url: format!("{there}/maine"),
         ..Config::load()
     };
     let state = service::init(config).await.expect("the test database");
@@ -183,35 +211,30 @@ async fn places_are_kept_apart() {
     for site in SITES {
         let mut reading = Reading::default();
         state.measure(site, &mut reading, Timestamp::now()).await;
-        assert_eq!(reading.waves.is_some(), site.key == "monterey");
+        assert!(reading.weather.is_some() && reading.sea.is_some());
+        assert_eq!(reading.waves.is_some(), site.key != "quonnie");
         assert!(state.keep(site, hour(2), &reading).await.unwrap());
         assert!(!state.keep(site, hour(2), &reading).await.unwrap());
     }
     let ours = readings(&server, hour(0), hour(3)).await;
     let named = readings_of(&server, "place=quonnie&", hour(0), hour(3)).await;
     assert_eq!(ours, named, "a page that does not say is the pond's");
-    let theirs = readings_of(&server, "place=monterey&", hour(0), hour(3)).await;
-    assert_eq!(
-        (
-            ours.as_array().unwrap().len(),
-            theirs.as_array().unwrap().len()
-        ),
-        (1, 1)
-    );
+    assert_eq!(ours.as_array().unwrap().len(), 1);
     assert_eq!((&ours[0]["needs"], ours[0].get("waves")), (&json!(1), None));
-    assert_eq!(
-        (&theirs[0]["needs"], &theirs[0]["waves"]),
-        (&json!(2), &json!(180))
-    );
-    assert_eq!(theirs[0]["wavesFrom"], 290);
-    assert!(theirs[0]["wavesAt"].as_i64().unwrap() < Timestamp::now().as_second());
 
-    // The rules in the database are the pond's. Monterey goes by those that are built in.
+    // The rules in the database are the pond's. The others go by those that are built in.
     let span = format!("from={}&to={}", hour(0).as_second(), hour(4).as_second());
-    let of = server
-        .get(&format!("/api/inputs?place=monterey&{span}"))
-        .await;
-    assert_eq!(of.json::<Value>()["rules"], json!([]));
+    for (place, needs) in [("monterey", 2), ("oahu", 3), ("bar-harbor", 4)] {
+        let path = format!("/api/inputs?place={place}&{span}");
+        let theirs = server.get(&path).await.json::<Value>();
+        assert_eq!(theirs["rules"], json!([]), "{place}");
+        let rows = theirs["readings"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{place}");
+        for (name, value) in [("needs", needs), ("waves", 180), ("wavesFrom", 290)] {
+            assert_eq!(rows[0][name], value, "{name} of {place}");
+        }
+        assert!(rows[0]["wavesAt"].as_i64().unwrap() < Timestamp::now().as_second());
+    }
     let nowhere = server
         .get(&format!("/api/inputs?place=atlantis&{span}"))
         .await;
@@ -231,6 +254,21 @@ async fn places_are_kept_apart() {
         .measure(&MONTEREY, &mut reading, Timestamp::now())
         .await;
     assert!(reading.waves.is_none() && reading.sea.is_some());
+}
+
+/// Buoys off Maine go silent in winter storms.
+#[tokio::test]
+async fn a_buoy_farther_away_stands_in() {
+    let (_, state, sources) = site().await;
+    for (down, waves) in [
+        (vec![], Some((180, Some(290)))),
+        (vec!["nearest"], Some((210, Some(118)))),
+        (vec!["waves"], None),
+    ] {
+        sources.lock().unwrap().down = down;
+        let found = state.waves(&BAR_HARBOR, Timestamp::now()).await;
+        assert_eq!(found.map(|w| (w.height, w.from)), waves);
+    }
 }
 
 /// Everyone's pool is worked out from the rows, so the past has to stay as it is.

@@ -4,6 +4,8 @@
 
 import { TAU, dice, flower, mix, pick, speckle, sprite, stamp, starArms, starShape, surge } from "./brush.js";
 import { coast } from "./coast.js";
+import { DOGWHELK, SHELLS as MAINE, SMOOTH, lobster, maine } from "./maine.js";
+import { DRUPE, NERITE, SNAILS, aama, opihi, reef } from "./reef.js";
 
 const { sin, cos, PI, max, abs } = Math;
 
@@ -19,7 +21,16 @@ const TURBAN = [
   ["#342c31", "#7a6c6c", "#161114"],
   ["#262a33", "#626c7a", "#0f1116"],
 ];
-const SHELLS = { periwinkle: PERIWINKLE, turban: TURBAN };
+const SHELLS = {
+  periwinkle: PERIWINKLE,
+  turban: TURBAN,
+  nerite: NERITE,
+  drupe: DRUPE,
+  dogwhelk: DOGWHELK,
+  smooth: SMOOTH,
+};
+/** Shells that have a drawing of their own. */
+const OWN = { ...SNAILS, ...MAINE };
 // Oyster drills.
 const WHELK = [
   ["#8f8877", "#c4bda9", "#565042"],
@@ -30,6 +41,7 @@ const WHELK = [
 
 /** A snail shell 100 long, mouth to the right, tip to the left. */
 function snail(kind, variant) {
+  if (OWN[kind]) return OWN[kind](variant);
   const whelk = kind === "whelk";
   const [body, light, dark] = (SHELLS[kind] ?? WHELK)[variant];
   return sprite(`${kind}${variant}`, 130, (c) => {
@@ -382,10 +394,20 @@ const COATS = {
     urchin: ["#3a1c5c", "#8d5fc4", "#6d4399", "#1f0f35", "#4a2b73"],
     hermit: ["#5d6238", "#7f8450", "#6c7142", "#6c6f42", "#4f9fe0", "#d9412c"],
   },
+  oahu: {
+    hermit: ["#3c2a22", "#4a3228", "#59402f", "#4a362b", "#e6ddcf", "#d9782c"],
+    // This one has its large claw on the left.
+    left: true,
+  },
+  "bar-harbor": {
+    hermit: ["#8f4a30", "#b87048", "#a5613b", "#a8623e", null, "#c98a5c"],
+  },
 };
 
 const draw = {
   ...coast,
+  ...reef,
+  ...maine,
 
   barnacle(c, a, scene) {
     c.rotate(dice(a.id, 2) * TAU);
@@ -423,6 +445,7 @@ const draw = {
     if (a.grewIt === "mussel") stamp(c, mussel("empty", 0), a.size / 100);
     else if (a.grewIt === "barnacle") stamp(c, barnacle(a.id % 5, true), a.size / 90);
     else if (a.grewIt === "limpet") stamp(c, limpet(0, true), a.size / 100);
+    else if (a.grewIt === "opihi") stamp(c, opihi(0, true), a.size / 100);
     else {
       stamp(c, snail(a.grewIt, variantOf(a.grewIt, a.id)), a.size / 88);
       c.fillStyle = "rgba(10,8,6,0.75)";
@@ -550,9 +573,14 @@ const draw = {
   },
 
   husk(c, a, scene) {
-    c.rotate(a.heading + PI / 2);
     c.globalAlpha = 0.6;
+    if (a.grewIt === "lobster") {
+      c.rotate(a.heading);
+      return lobster(c, a, scene, true);
+    }
+    c.rotate(a.heading + PI / 2);
     if (a.grewIt === "crab") crab(c, a, scene, true);
+    else if (a.grewIt === "aama") aama(c, a, scene, true);
     else shoreCrab(c, a, scene, true, a.grewIt === "striped");
   },
 
@@ -880,7 +908,8 @@ const draw = {
     c.rotate(a.heading);
     const s = a.size;
     const inside = a.doing === "shut";
-    const [leg, claw, small, face, band, feeler] = COATS[scene.place].hermit;
+    const { hermit: coat, left } = COATS[scene.place];
+    const [leg, claw, small, face, band, feeler] = coat;
     if (!inside) {
       const step = a.stride * 0.55;
       c.lineCap = "round";
@@ -904,10 +933,11 @@ const draw = {
           c.lineTo(kx + s * 0.3, ky + side * s * 0.071);
           c.stroke();
         }
-      // The right claw is the large one.
+      // The right claw is the large one, or the left.
+      const large = left ? -1 : 1;
       for (const [side, big] of [
-        [1, 1],
-        [-1, 0.62],
+        [large, 1],
+        [-large, 0.62],
       ]) {
         const reach = a.doing === "inspect" ? 0.2 * sin(scene.time * 3 + side) : 0;
         c.save();
@@ -924,6 +954,12 @@ const draw = {
         c.lineTo(s * 0.58 * big, s * 0.08);
         c.lineTo(s * 0.18 * big, s * 0.18 * big);
         c.fill();
+        if (left) {
+          c.fillStyle = band;
+          c.beginPath();
+          c.ellipse(s * 0.46 * big, s * 0.03, s * 0.14 * big, s * 0.075 * big, 0, 0, TAU);
+          c.fill();
+        }
         c.restore();
       }
       c.fillStyle = face;
@@ -1516,6 +1552,9 @@ const STRIPED = [
 
 /** From the bottom up. */
 const ORDER = [
+  "crumb",
+  "coral",
+  "borer",
   "barnacle",
   "mussel",
   "shell",
@@ -1523,30 +1562,52 @@ const ORDER = [
   "anemone",
   "cluster",
   "green",
+  "dahlia",
   "urchin",
+  "greenurchin",
+  "helmet",
   "limpet",
+  "opihi",
   "chiton",
+  "cucumber",
   "periwinkle",
+  "smooth",
   "turban",
+  "nerite",
+  "cowrie",
   "ochre",
   "whelk",
+  "dogwhelk",
+  "drupe",
   "star",
+  "bloodstar",
+  "brittle",
   "slug",
   "opal",
   "rose",
   "hermit",
   "shrimp",
+  "gunnel",
   "fish",
   "sculpin",
+  "blenny",
   "octopus",
+  "moray",
+  "lobster",
   "horseshoe",
   "shorecrab",
   "crab",
   "striped",
+  "aama",
+  "moss",
+  "kelp",
   "weed",
   "grass",
+  "limu",
   "lumpfish",
+  "tang",
   "sandpiper",
+  "turnstone",
   "oystercatcher",
 ];
 
@@ -1570,7 +1631,23 @@ export function drawAnimals(c, animals, scene) {
 }
 
 /** What part of its size an animal reaches from its middle, where that is not half. */
-const REACH = { hermit: 0.9, weed: 0.2, horseshoe: 0.27, grass: 0.15, octopus: 0.3, rose: 0.6 };
+const REACH = {
+  hermit: 0.9,
+  weed: 0.2,
+  horseshoe: 0.27,
+  grass: 0.15,
+  octopus: 0.3,
+  rose: 0.6,
+  limu: 0.2,
+  borer: 0.75,
+  brittle: 0.3,
+  cucumber: 0.3,
+  moray: 0.2,
+  moss: 0.3,
+  kelp: 0.2,
+  lobster: 0.4,
+  gunnel: 0.3,
+};
 
 /** How far from its middle an animal can be tapped. */
 export const reachOf = (animal) => max(9, animal.size * (REACH[animal.kind] ?? 0.5));

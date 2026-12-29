@@ -3,13 +3,13 @@
 //! what has happened as it was.
 
 use crate::animal::{KINDS, Kind};
-use crate::place::{MONTEREY, Place, QUONNIE};
+use crate::place::{BAR_HARBOR, MONTEREY, OAHU, Place, QUONNIE};
 use Kind::*;
 
 /// What this build can do. It goes up with every kind, number, or habit that an
 /// older one does not have, and rules that use it say so in `needs`. A habit
 /// that changes has to ask for `Rules::needs`, so that the past stays the past.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
 
 /// Numbers of a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,12 +110,8 @@ impl Rules {
     #[rustfmt::skip]
     pub fn first(place: &Place) -> Self {
         let mut rules = Self::default();
-        if !std::ptr::eq(place, &MONTEREY) {
-            return rules;
-        }
-        rules.needs = place.needs;
-        rules.general = [14.0, 0.0, 45.0];
-        for (kind, numbers) in [
+        let (general, kinds): (_, &[(Kind, [f64; TRAITS.len()])]) = if std::ptr::eq(place, &MONTEREY) {
+            ([14.0, 0.0, 45.0], &[
             //               small  large  start  room     come   eats stays speed numb lively hardy
             (Weed,          [  60.0, 105.0,  5.0,  5.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Mussel,        [  40.0,  85.0, 26.0, 32.0, 0.012,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
@@ -138,8 +134,61 @@ impl Rules {
             // From the tip of one arm to that of another. It comes at night.
             (Octopus,       [ 170.0, 240.0,  0.0,  1.0, 0.000_3,  3.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Oystercatcher, [ 400.0, 440.0,  0.0,  0.0, 0.002_5,  0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
-        ] {
-            rules.kinds[kind as usize] = numbers;
+            ])
+        } else if std::ptr::eq(place, &OAHU) {
+            // Nobody there minds the coolest water there is.
+            ([20.0, 0.0, 50.0], &[
+            //               small  large  start  room     come   eats stays speed numb lively hardy
+            (Limu,          [  90.0, 170.0,  6.0,  6.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Coral,         [  70.0, 150.0,  4.0,  4.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Nerite,        [   8.0,  17.0, 20.0, 28.0, 0.008,   10.0,  0.0, 0.8, 0.0,  0.0, 1.0]),
+            (Opihi,         [  22.0,  46.0,  6.0,  8.0, 0.002,   18.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Borer,         [  26.0,  46.0, 10.0, 13.0, 0.002,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Helmet,        [  30.0,  55.0,  4.0,  6.0, 0.001_5, 18.0,  0.0, 0.7, 0.0,  0.0, 1.0]),
+            (Cowrie,        [  22.0,  36.0,  2.0,  4.0, 0.001_5, 14.0,  0.0, 1.6, 0.0,  0.0, 1.0]),
+            (Drupe,         [  15.0,  27.0,  2.0,  3.0, 0.002,   13.0, 16.0, 1.6, 0.0,  0.0, 1.0]),
+            (Aama,          [  34.0,  62.0,  3.0,  5.0, 0.004,    6.0, 12.0, 1.2, 0.0,  0.0, 1.0]),
+            (Blenny,        [  50.0, 105.0,  3.0,  5.0, 0.005,    3.0, 12.0, 1.0, 0.0,  0.0, 1.0]),
+            (Tang,          [  38.0,  72.0,  5.0,  7.0, 0.012,    2.0,  8.0, 1.0, 0.0,  0.0, 1.0]),
+            (Brittle,       [  60.0, 110.0,  4.0,  5.0, 0.002,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Cucumber,      [ 110.0, 200.0,  2.0,  2.0, 0.001,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            // It comes at night, and stays for a few.
+            (Moray,         [ 260.0, 420.0,  0.0,  1.0, 0.000_3,  6.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Turnstone,     [ 210.0, 240.0,  0.0,  0.0, 0.001_2,  0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Hermit,        [   7.5,  14.0,  6.0,  9.0, 0.006,    0.0,  3.0, 1.0, 0.0,  0.0, 1.0]),
+            (Shrimp,        [  18.0,  34.0,  8.0, 13.0, 0.07,     0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Shell,         [  11.0,  24.0,  4.0,  0.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            ])
+        } else if std::ptr::eq(place, &BAR_HARBOR) {
+            // What is not here is as in the pond.
+            ([9.0, 0.0, 40.0], &[
+            //               small  large  start  room     come   eats stays speed numb lively hardy
+            (Weed,          [  80.0, 150.0,  8.0,  8.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Star,          [  90.0, 150.0,  1.0,  2.0, 0.002,    6.0, 16.0, 1.0, 2.0,  9.0, 0.3]),
+            (Crab,          [  34.0,  60.0,  2.0,  3.0, 0.003,    3.5, 12.0, 1.0, 2.0,  9.0, 0.3]),
+            (Hermit,        [   9.5,  17.0,  4.0,  7.0, 0.005,    0.0,  2.5, 1.0, 2.0,  9.0, 0.3]),
+            (Shrimp,        [  18.0,  32.0,  7.0, 12.0, 0.05,     0.0,  0.0, 1.0, 2.0,  9.0, 0.25]),
+            (Shell,         [  14.0,  28.0,  4.0,  0.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Limpet,        [  15.0,  30.0,  5.0,  7.0, 0.002,   18.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Moss,          [  45.0,  80.0,  9.0,  9.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Kelp,          [ 170.0, 280.0,  3.0,  3.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Crumb,         [  60.0, 120.0,  4.0,  4.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Dahlia,        [  60.0, 105.0,  2.0,  3.0, 0.000_3, 14.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Smooth,        [   7.5,  13.0, 10.0, 14.0, 0.008,   10.0,  0.0, 0.8, 0.0,  0.0, 1.0]),
+            (Dogwhelk,      [  18.0,  32.0,  5.0,  8.0, 0.003,    6.0, 20.0, 1.0, 0.0,  0.0, 1.0]),
+            (GreenUrchin,   [  28.0,  55.0,  5.0,  7.0, 0.003,   12.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (BloodStar,     [  35.0,  65.0,  1.0,  2.0, 0.001_5,  0.0, 20.0, 1.0, 0.0,  0.0, 1.0]),
+            // A young one, without the feelers. It comes at night.
+            (Lobster,       [  80.0, 125.0,  0.0,  1.0, 0.0015,   3.0,  6.0, 1.0, 3.0, 10.0, 0.1]),
+            (Gunnel,        [  80.0, 150.0,  2.0,  4.0, 0.004,    3.0, 12.0, 1.0, 1.0,  8.0, 0.2]),
+            ])
+        } else {
+            return rules;
+        };
+        rules.needs = place.needs;
+        rules.general = general;
+        for (kind, numbers) in kinds {
+            rules.kinds[*kind as usize] = *numbers;
         }
         rules
     }

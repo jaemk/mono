@@ -10,8 +10,12 @@ export const PLACES = {
     airport: "Westerly airport",
     /** Where the wind comes from most often, in degrees, when nobody says. */
     wind: 225,
-    /** Whether the swell of the sea gets in, and the pool is in bedrock under clear water. */
+    /** Whether the swell of the sea gets in. */
     open: false,
+    /** How clear the water is. */
+    clear: 0,
+    /** What the rock is, in the order of `Ground` in src/place.rs. */
+    ground: 0,
   },
   monterey: {
     zone: "America/Los_Angeles",
@@ -23,5 +27,35 @@ export const PLACES = {
     /** And where the waves do. */
     waves: 295,
     open: true,
+    clear: 1,
+    ground: 1,
+  },
+  oahu: {
+    zone: "Pacific/Honolulu",
+    at: "on the coast",
+    gauge: "Mokuoloe",
+    airport: "Kaneohe Bay airfield",
+    buoy: "Mokapu buoy",
+    // The trade wind.
+    wind: 65,
+    waves: 65,
+    open: true,
+    clear: 1.5,
+    ground: 2,
+    /** Whether the sun can go by overhead, so that a picture of the sky has to look straight up. */
+    overhead: true,
+  },
+  "bar-harbor": {
+    zone: "America/New_York",
+    at: "on the coast",
+    gauge: "Bar Harbor",
+    airport: "Bar Harbor airport",
+    // The nearest one that works, of two.
+    buoy: "Gulf of Maine buoy",
+    wind: 225,
+    waves: 165,
+    open: true,
+    clear: 0.6,
+    ground: 3,
   },
 };

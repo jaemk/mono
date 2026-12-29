@@ -31,21 +31,26 @@ test("the browser's pool is the command line's", async () => {
   }
 });
 
-test("the browser's Monterey is the command line's", async () => {
-  const sim = await load(bytes, "monterey");
-  for (const [local, utc] of [
-    ["2026-12-25T11:52", "2026-12-25T19:52Z"],
-    ["2027-07-24T21:15", "2027-07-25T04:15Z"],
-  ]) {
+for (const [place, times] of [
+  ["monterey", [["2026-12-25T11:52", "2026-12-25T19:52Z"], ["2027-07-24T21:15", "2027-07-25T04:15Z"]]],
+  // The second is while the corals spawn.
+  ["oahu", [["2026-12-25T09:52", "2026-12-25T19:52Z"], ["2027-05-22T07:20", "2027-05-22T17:20Z"]]],
+  ["bar-harbor", [["2026-12-25T14:52", "2026-12-25T19:52Z"], ["2027-07-24T21:15", "2027-07-25T01:15Z"]]],
+])
+test(`the browser's ${place} is the command line's`, async () => {
+  const sim = await load(bytes, place);
+  for (const [local, utc] of times) {
     const { start } = sim.open(unix(utc));
     sim.go((unix(utc) - start) / 60);
-    assert.equal(sim.fingerprint(), native(local, "--place", "monterey"), local);
+    assert.equal(sim.fingerprint(), native(local, "--place", place), local);
   }
 });
 
 for (const [place, local] of [
   ["quonnie", "2026-12-25T14:52"],
   ["monterey", "2026-12-25T11:52"],
+  ["oahu", "2026-12-25T09:52"],
+  ["bar-harbor", "2026-12-25T14:52"],
 ])
 test(`they agree on what was measured in ${place} too`, async (t) => {
   const sim = await load(bytes, place);
@@ -58,7 +63,7 @@ test(`they agree on what was measured in ${place} too`, async (t) => {
     if (hour % 50 === 7) continue;
     if (hour % 11) Object.assign(row, { wind: (hour * 37) % 600, cloud: (hour * 13) % 101 });
     if (hour % 17) row.surge = Math.round(400 * Math.sin(hour / 20));
-    if (place === "monterey" && hour % 13) row.waves = (hour * 29) % 600;
+    if (place !== "quonnie" && hour % 13) row.waves = (hour * 29) % 600;
     rows.push(row);
     sim.read(row);
   }
@@ -74,11 +79,12 @@ test(`they agree on what was measured in ${place} too`, async (t) => {
 
 test("the page can draw every kind there is", async () => {
   const read = (name) => readFileSync(at(`../../../static/tidepool/${name}`), "utf8");
-  const [drawing, coast, app] = ["draw.js", "coast.js", "app.js"].map(read);
+  const [drawing, app] = ["draw.js", "app.js"].map(read);
+  const all = [drawing, ...["coast.js", "reef.js", "maine.js"].map(read)].join("\n");
   const tour = app.slice(app.indexOf("const TOUR"), app.indexOf("const ALIKE"));
   const order = drawing.slice(drawing.indexOf("const ORDER"));
   for (const kind of KINDS) {
-    assert.match(drawing + coast, new RegExp(`^  ${kind}\\(c, a`, "m"), kind);
+    assert.match(all, new RegExp(`^  ${kind}\\(c, a`, "m"), kind);
     assert.ok(order.includes(`"${kind}"`) && tour.includes(`"${kind}"`), kind);
   }
   const sim = await load(bytes);
@@ -112,7 +118,9 @@ test("every place has a page, and they are the same but for the words", async ()
     const sim = await load(bytes, place);
     // Only the kinds that live there.
     assert.equal("grass" in sim.rules.kinds, place === "monterey");
-    assert.equal("crab" in sim.rules.kinds, place === "quonnie");
+    assert.equal("horseshoe" in sim.rules.kinds, place === "quonnie");
+    assert.equal("coral" in sim.rules.kinds, place === "oahu");
+    assert.equal("lobster" in sim.rules.kinds, place === "bar-harbor");
   }
 });
 

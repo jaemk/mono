@@ -77,7 +77,7 @@ body {
 }
 
 button,
-#elsewhere {
+#elsewhere a {
   padding: 0;
   border: 0;
   background: none;
@@ -88,12 +88,12 @@ button,
   cursor: pointer;
 }
 
-#elsewhere {
+#elsewhere a {
   text-decoration: none;
 }
 
 button:hover,
-#elsewhere:hover {
+#elsewhere a:hover {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
@@ -313,9 +313,10 @@ h1 {
   min-height: 1.75rem;
 }
 
-#elsewhere {
+#elsewhere a {
   display: inline-block;
   min-height: 1.75rem;
+  margin-left: 0.6rem;
 }
 
 #log a {
@@ -737,8 +738,8 @@ footer {
   #actions {
     grid-row: 1;
     grid-column: 2;
-    gap: 0 0.7rem;
-    margin: 0 0 0 0.6rem;
+    gap: 0 0.5rem;
+    margin: 0 0 0 0.35rem;
   }
 
   #actions button {

@@ -21,7 +21,12 @@ fn progress(kind: Kind, dice: u64, f: f32) -> f32 {
         | Kind::Sandpiper
         | Kind::Striped
         | Kind::Octopus
-        | Kind::Oystercatcher => {
+        | Kind::Oystercatcher
+        | Kind::Aama
+        | Kind::Tang
+        | Kind::Moray
+        | Kind::Turnstone
+        | Kind::Lobster => {
             let bouts = 1 + dice % 3;
             let part = 1.0 / bouts as f32;
             (0..bouts).fold(0.0, |sum, i| {
@@ -29,7 +34,7 @@ fn progress(kind: Kind, dice: u64, f: f32) -> f32 {
                 sum + part * smooth(start, start + 0.4 * part, f)
             })
         }
-        Kind::Shrimp | Kind::Fish | Kind::Sculpin => {
+        Kind::Shrimp | Kind::Fish | Kind::Sculpin | Kind::Blenny | Kind::Gunnel => {
             let start = 0.05 + 0.85 * unit(dice);
             let long = if kind == Kind::Shrimp { 0.012 } else { 0.03 };
             smooth(start, start + long, f)
@@ -118,6 +123,7 @@ mod tests {
             Kind::Fish,
             Kind::Sculpin,
             Kind::Octopus,
+            Kind::Blenny,
             Kind::Periwinkle,
         ] {
             for dice in 0..200 {

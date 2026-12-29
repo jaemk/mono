@@ -1,7 +1,7 @@
 //! The basin the pool stands in, among boulders or in bedrock: heights in
 //! millimeters, 0 at the rim that holds the water when the tide is out.
 
-use crate::math::{Rng, TAU, V2, lerp, noise, rough, smooth};
+use crate::math::{PI, Rng, TAU, V2, hash, lerp, noise, rough, smooth, unit};
 use crate::place::Ground;
 
 /// Cells of 10 mm.
@@ -40,6 +40,8 @@ impl Rock {
                 heights.push(match ground {
                     Ground::Boulders => height(seed, &boulders, p),
                     Ground::Ledge => ledge(seed, &boulders, p),
+                    Ground::Lava => lava(seed, &boulders, p),
+                    Ground::Granite => granite(seed, &boulders, p),
                 });
             }
         }
@@ -155,6 +157,79 @@ fn ledge(seed: u64, knobs: &[(V2, f32, f32)], p: V2) -> f32 {
     z.min(125.0)
 }
 
+/// Lava: a broad shelf that falls off in rounded steps, with potholes sunk into it. The
+/// potholes are where the boulders of other pools would be.
+fn lava(seed: u64, holes: &[(V2, f32, f32)], p: V2) -> f32 {
+    let bend = |n: u64, wide: f32| rough(seed ^ n, p.x / wide, p.y / wide) - 0.5;
+    let bent = V2::new(p.x + 300.0 * bend(11, 280.0), p.y + 300.0 * bend(12, 280.0));
+    let out = V2::new(
+        (bent.x - WIDTH / 2.0) / (WIDTH / 2.0),
+        (bent.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+    )
+    .len();
+    let mut z = lerp(-178.0, 100.0, smooth(0.42, 1.18, out)) + 95.0 * bend(13, 150.0);
+    for (i, &(at, radius, tall)) in holes.iter().enumerate() {
+        let wobble = 0.85 + 0.3 * noise(seed ^ 14, p.x / 55.0, p.y / 55.0);
+        let far = p.dist(at) / (radius * wobble);
+        if i < 4 {
+            // Steep walls, and a low lip around them.
+            z -= 0.75 * tall * smooth(1.05, 0.62, far);
+            z += 14.0 * smooth(1.4, 1.1, far) * smooth(0.95, 1.1, far);
+        } else {
+            z += 0.8 * tall * smooth(1.0, 0.4, far);
+        }
+    }
+    z += 16.0 * (noise(seed ^ 16, p.x / 34.0, p.y / 34.0) - 0.5);
+    if z < SAND {
+        z = SAND + 5.0 * (noise(seed ^ 15, p.x / 40.0, p.y / 25.0) - 0.5);
+    }
+    z.min(125.0)
+}
+
+/// Granite: two sets of straight joints cut it into blocks, each a little higher or lower
+/// than the next and tilted its own way. Stones that the sea has rolled round lie at the
+/// bottom.
+fn granite(seed: u64, stones: &[(V2, f32, f32)], p: V2) -> f32 {
+    let bend = |n: u64, wide: f32| rough(seed ^ n, p.x / wide, p.y / wide) - 0.5;
+    let bent = V2::new(p.x + 230.0 * bend(11, 300.0), p.y + 230.0 * bend(12, 300.0));
+    let out = V2::new(
+        (bent.x - WIDTH / 2.0) / (WIDTH / 2.0),
+        (bent.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+    )
+    .len();
+    let mut z = lerp(-188.0, 104.0, smooth(0.42, 1.14, out)) + 34.0 * bend(13, 180.0);
+
+    let lean = 0.15 + 0.55 * noise(seed ^ 17, 0.5, 0.5);
+    let (along, across) = (V2::polar(lean, 1.0), V2::polar(lean + PI / 2.0, 1.0));
+    let (long, wide) = (215.0, 150.0);
+    let u = (p.x * along.x + p.y * along.y + 16.0 * bend(18, 160.0)) / long;
+    let column = u.floor();
+    // The joints of one row do not go on in the next.
+    let shift = unit(hash(seed, 19, column as i64 as u64));
+    let v = (p.x * across.x + p.y * across.y + 16.0 * bend(20, 160.0)) / wide + shift;
+    let row = v.floor();
+    let block = hash(seed ^ 21, column as i64 as u64, row as i64 as u64);
+    let dice = |n: u64| unit(hash(block, n, 0)) - 0.5;
+    let (in_u, in_v) = (u - column, v - row);
+    z += 74.0 * dice(1) + 34.0 * dice(2) * (in_u - 0.5) + 34.0 * dice(3) * (in_v - 0.5);
+    // How far it is to the nearest joint.
+    let off = (in_u.min(1.0 - in_u) * long).min(in_v.min(1.0 - in_v) * wide);
+    z -= 34.0 * smooth(16.0, 2.0, off);
+
+    for &(at, radius, tall) in stones {
+        let wobble = 0.9 + 0.2 * noise(seed ^ 14, p.x / 70.0, p.y / 70.0);
+        let far = p.dist(at) / (radius * 0.72 * wobble);
+        if far < 1.0 {
+            z = z.max(SAND - 10.0 + 0.62 * tall * (1.0 - far * far).sqrt());
+        }
+    }
+    z += 6.0 * (noise(seed ^ 16, p.x / 28.0, p.y / 28.0) - 0.5);
+    if z < SAND {
+        z = SAND + 5.0 * (noise(seed ^ 15, p.x / 40.0, p.y / 25.0) - 0.5);
+    }
+    z.min(125.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +239,8 @@ mod tests {
         for (seed, ground) in (0..40)
             .map(|seed| (seed, Ground::Boulders))
             .chain((0..40).map(|seed| (seed, Ground::Ledge)))
+            .chain((0..40).map(|seed| (seed, Ground::Lava)))
+            .chain((0..40).map(|seed| (seed, Ground::Granite)))
         {
             let rock = Rock::new(ground, seed);
             let share = |test: fn(f32) -> bool| {
@@ -173,6 +250,11 @@ mod tests {
             assert!((0.45..0.9).contains(&water), "seed {seed}: {water} water");
             assert!(share(|z| z < -80.0) > 0.2, "seed {seed} is shallow");
             assert_eq!(rock.nooks.len(), 8);
+            if ground == Ground::Lava {
+                // Room for sea cucumbers.
+                let sand = share(|z| z < SAND + 6.0);
+                assert!((0.03..0.4).contains(&sand), "seed {seed}: {sand} sand");
+            }
             assert!(rock.nooks.iter().all(|nook| rock.at(*nook) < -30.0));
         }
     }

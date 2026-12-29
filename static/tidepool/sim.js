@@ -40,10 +40,35 @@ export const KINDS = [
   "chiton",
   "octopus",
   "oystercatcher",
+  "limu",
+  "coral",
+  "nerite",
+  "opihi",
+  "borer",
+  "helmet",
+  "cowrie",
+  "drupe",
+  "aama",
+  "blenny",
+  "tang",
+  "brittle",
+  "cucumber",
+  "moray",
+  "turnstone",
+  "moss",
+  "kelp",
+  "crumb",
+  "dahlia",
+  "smooth",
+  "dogwhelk",
+  "greenurchin",
+  "bloodstar",
+  "lobster",
+  "gunnel",
 ];
 
 /** In the order of `PLACES` in src/place.rs. */
-export const PLACES = ["quonnie", "monterey"];
+export const PLACES = ["quonnie", "monterey", "oahu", "bar-harbor"];
 
 /** In the order of `Doing` in src/animal.rs. */
 export const DOING = [
@@ -57,6 +82,7 @@ export const DOING = [
   "open",
   "inspect",
   "leave",
+  "spawn",
 ];
 
 /** The numbers of an animal, in the order that src/pose.rs writes them. */

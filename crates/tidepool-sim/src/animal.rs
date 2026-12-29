@@ -40,11 +40,42 @@ pub enum Kind {
     Chiton,
     Octopus,
     Oystercatcher,
+    /// From here on, those of Oahu. Limu kala, a brown alga.
+    Limu,
+    Coral,
+    Nerite,
+    Opihi,
+    /// Rock-boring urchins, and helmet urchins.
+    Borer,
+    Helmet,
+    Cowrie,
+    Drupe,
+    Aama,
+    Blenny,
+    Tang,
+    Brittle,
+    Cucumber,
+    Moray,
+    Turnstone,
+    /// From here on, those of Bar Harbor. Irish moss, and sugar kelp.
+    Moss,
+    Kelp,
+    /// A sponge that smells like a struck match.
+    Crumb,
+    /// Northern red anemones.
+    Dahlia,
+    /// Smooth periwinkles, yellow, orange, or brown.
+    Smooth,
+    Dogwhelk,
+    GreenUrchin,
+    BloodStar,
+    Lobster,
+    Gunnel,
 }
 
 use Kind::*;
 
-pub const KINDS: [Kind; 32] = [
+pub const KINDS: [Kind; 57] = [
     Weed,
     Barnacle,
     Mussel,
@@ -77,6 +108,31 @@ pub const KINDS: [Kind; 32] = [
     Chiton,
     Octopus,
     Oystercatcher,
+    Limu,
+    Coral,
+    Nerite,
+    Opihi,
+    Borer,
+    Helmet,
+    Cowrie,
+    Drupe,
+    Aama,
+    Blenny,
+    Tang,
+    Brittle,
+    Cucumber,
+    Moray,
+    Turnstone,
+    Moss,
+    Kelp,
+    Crumb,
+    Dahlia,
+    Smooth,
+    Dogwhelk,
+    GreenUrchin,
+    BloodStar,
+    Lobster,
+    Gunnel,
 ];
 
 impl Kind {
@@ -114,6 +170,31 @@ impl Kind {
             Chiton => "lined chiton",
             Octopus => "red octopus",
             Oystercatcher => "black oystercatcher",
+            Limu => "limu kala",
+            Coral => "cauliflower coral",
+            Nerite => "black nerite",
+            Opihi => "opihi",
+            Borer => "rock-boring urchin",
+            Helmet => "helmet urchin",
+            Cowrie => "snakehead cowrie",
+            Drupe => "granulated drupe",
+            Aama => "a'ama crab",
+            Blenny => "zebra blenny",
+            Tang => "convict tang",
+            Brittle => "brittle star",
+            Cucumber => "black sea cucumber",
+            Moray => "snowflake moray",
+            Turnstone => "ruddy turnstone",
+            Moss => "Irish moss",
+            Kelp => "sugar kelp",
+            Crumb => "breadcrumb sponge",
+            Dahlia => "northern red anemone",
+            Smooth => "smooth periwinkle",
+            Dogwhelk => "dogwhelk",
+            GreenUrchin => "green sea urchin",
+            BloodStar => "blood star",
+            Lobster => "lobster",
+            Gunnel => "rock gunnel",
         }
     }
 
@@ -143,6 +224,23 @@ impl Kind {
                 | Rose
                 | Chiton
                 | Octopus
+                | Nerite
+                | Opihi
+                | Helmet
+                | Cowrie
+                | Drupe
+                | Aama
+                | Blenny
+                | Tang
+                | Cucumber
+                | Moray
+                | Dahlia
+                | Smooth
+                | Dogwhelk
+                | GreenUrchin
+                | BloodStar
+                | Lobster
+                | Gunnel
         )
     }
 
@@ -164,32 +262,66 @@ impl Kind {
                 | Opal
                 | Rose
                 | Octopus
+                | Blenny
+                | Tang
+                | Brittle
+                | Cucumber
+                | Moray
+                | GreenUrchin
+                | BloodStar
+                | Lobster
+                | Gunnel
         )
     }
 
     pub fn is_fixed(self) -> bool {
         matches!(
             self,
-            Weed | Barnacle | Mussel | Anemone | Shell | Husk | Grass | Green | Cluster
+            Weed | Barnacle
+                | Mussel
+                | Anemone
+                | Shell
+                | Husk
+                | Grass
+                | Green
+                | Cluster
+                | Limu
+                | Coral
+                | Borer
+                | Brittle
+                | Moss
+                | Kelp
+                | Crumb
+                | Dahlia
         )
     }
 
     /// Kinds that settle on a spot as young ones. The others walk or swim in.
     pub fn settles(self) -> bool {
-        self.is_fixed() || matches!(self, Limpet | Chiton)
+        self.is_fixed() || self.has_a_spot() || self == Cucumber
     }
 
+    /// Kinds that graze around one spot and come back to it.
+    pub fn has_a_spot(self) -> bool {
+        matches!(self, Limpet | Chiton | Opihi | Helmet | Cowrie)
+    }
+
+    /// Those with claws, a lobster too.
     pub fn is_crab(self) -> bool {
-        matches!(self, Crab | ShoreCrab | Striped)
+        matches!(self, Crab | ShoreCrab | Striped | Aama | Lobster)
     }
 
     /// Rare enough to be news.
     pub fn is_visitor(self) -> bool {
-        self.is_bird() || matches!(self, Lumpfish | Horseshoe | Rose | Octopus)
+        self.is_bird()
+            || matches!(
+                self,
+                Lumpfish | Horseshoe | Rose | Octopus | Moray | Lobster
+            )
     }
 
     pub fn is_bird(self) -> bool {
-        matches!(self, Sandpiper | Oystercatcher)
+        matches!(self, Sandpiper | Oystercatcher | Turnstone)
     }
 }
 
@@ -209,6 +341,8 @@ pub enum Doing {
     /// Trying on a shell.
     Inspect,
     Leave,
+    /// Corals, on one morning or a few in a year.
+    Spawn,
 }
 
 /// Enough to talk about an animal after it is gone.

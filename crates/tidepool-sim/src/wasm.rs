@@ -264,11 +264,16 @@ pub extern "C" fn about(id: u32) -> usize {
         let unix = ((s.pool.start + i64::from(world.minute)) * 60) as f64;
         let dry = s.pool.level(unix) as f32 <= s.pool.rock.at(a.at);
         let sunny = sky::sun_altitude(s.pool.place, unix) > 15.0 && s.pool.cloud(unix) < 0.8;
+        let word = if a.kind() == Kind::Husk && a.grew_it.kind == Kind::Lobster {
+            "shed lobster shell"
+        } else {
+            a.kind().word()
+        };
         let _ = write!(
             s.text,
             r#"{{"name":"{}","kind":"{}","size":{:.0},"came":{},"doing":"{}","shell":"{}"}}"#,
             a.who.name().unwrap_or(""),
-            a.kind().word(),
+            word,
             a.size,
             a.came,
             doing(&a, target, world.minute, dry, sunny),
@@ -291,31 +296,45 @@ fn doing(
     }
     let it = target.map_or("something".into(), Who::full);
     match (a.kind(), a.doing) {
-        (Kind::Weed | Kind::Grass, _) => "Holding on".into(),
+        (Kind::Weed | Kind::Grass | Kind::Limu | Kind::Moss | Kind::Kelp, _) => "Holding on".into(),
         (Kind::Shell, _) => "Empty, until a hermit crab moves in".into(),
+        (Kind::Husk, _) if a.grew_it.kind == Kind::Lobster => {
+            "Left behind by a lobster that outgrew it".into()
+        }
         (Kind::Husk, _) => "Left behind by a crab that outgrew it".into(),
+        (Kind::Crumb, Doing::Shut) => "Waiting for the water to come back".into(),
+        (Kind::Crumb, _) => "Pumping water through its holes, and eating what is in it".into(),
         (Kind::Barnacle | Kind::Mussel, Doing::Shut) => "Closed until the water comes back".into(),
         (Kind::Barnacle, _) => "Combing the water for food".into(),
         (Kind::Mussel, _) => "Filtering the water for food".into(),
         (Kind::Cluster | Kind::Green, Doing::Open) if sunny => {
             "Open, and living off the sun".into()
         }
-        (Kind::Anemone | Kind::Cluster | Kind::Green, Doing::Shut) if a.food > 0.3 && !dry => {
+        (Kind::Anemone | Kind::Cluster | Kind::Green | Kind::Dahlia, Doing::Shut)
+            if a.food > 0.3 && !dry =>
+        {
             "Closed up, digesting a meal".into()
         }
         (Kind::Cluster | Kind::Green, Doing::Shut) if dry => {
             "Closed up until the water comes back".into()
         }
-        (Kind::Anemone | Kind::Cluster | Kind::Green, Doing::Shut) => "Closed up".into(),
-        (Kind::Anemone | Kind::Cluster | Kind::Green, _) => {
+        (Kind::Anemone | Kind::Cluster | Kind::Green | Kind::Dahlia, Doing::Shut) => {
+            "Closed up".into()
+        }
+        (Kind::Anemone | Kind::Cluster | Kind::Green | Kind::Dahlia, _) => {
             "Open, waiting for something to touch it".into()
         }
-        (Kind::Crab | Kind::ShoreCrab | Kind::Striped, Doing::Hide) if a.shy > minute + 60 => {
+        (kind, Doing::Hide) if kind.is_crab() && a.shy > minute + 60 => {
             "Hiding until its new shell is hard".into()
         }
+        (Kind::Lobster, Doing::Hide) => "In a hole between the rocks until it gets dark".into(),
+        (Kind::Lobster, Doing::Wander) => "Feeling around for crabs and snails".into(),
+        (Kind::BloodStar, Doing::Graze) => "Picking specks of food off a sponge".into(),
+        (Kind::Gunnel, Doing::Rest) => "Lying still, like a piece of weed".into(),
+        (Kind::Gunnel, Doing::Hide) => "Under a stone, waiting for the tide".into(),
         (Kind::Shrimp, _) => "Picking at crumbs".into(),
         (Kind::Ochre, Doing::Shut) => "Holding tight until the water comes back".into(),
-        (Kind::Striped, Doing::Wander) => "Scraping algae off the rock".into(),
+        (Kind::Striped | Kind::Aama, Doing::Wander) => "Scraping algae off the rock".into(),
         (Kind::Sculpin, Doing::Rest) => "Sitting still, looking like the rock".into(),
         (Kind::Sculpin, Doing::Leave) => "On its way out to sea".into(),
         (Kind::Sculpin, Doing::Hide) => "At home, waiting for the tide".into(),
@@ -323,9 +342,25 @@ fn doing(
         (Kind::Octopus, Doing::Hide) => "Hiding in a crevice, the color of the rock".into(),
         (Kind::Octopus, Doing::Wander) => "Feeling under the rocks for crabs".into(),
         (Kind::Oystercatcher, Doing::Wander) => "Looking for mussels and limpets".into(),
-        (Kind::Limpet | Kind::Chiton, Doing::Shut) => "Clamped down on the rock".into(),
-        (Kind::Limpet | Kind::Chiton, Doing::Rest) => "Resting on its own spot".into(),
-        (Kind::Limpet | Kind::Chiton, Doing::Seek) => "On its way back to its own spot".into(),
+        (Kind::Coral, Doing::Spawn) => "Letting go of its eggs".into(),
+        (Kind::Coral, Doing::Open) => "Catching specks of food with its polyps out".into(),
+        (Kind::Coral, _) if sunny => "Living off the sun, with its polyps pulled in".into(),
+        (Kind::Coral, _) => "Resting, with its polyps pulled in".into(),
+        (Kind::Borer, Doing::Graze) => "Scraping algae around its hole".into(),
+        (Kind::Borer, _) => "Sitting in the hole it ground into the rock".into(),
+        (Kind::Brittle, Doing::Open) => "Feeling for food with its arms".into(),
+        (Kind::Brittle, _) => "Under a piece of coral until it gets dark".into(),
+        (Kind::Cucumber, Doing::Graze) => "Eating sand, and leaving it clean".into(),
+        (Kind::Cowrie, Doing::Rest) => "Waiting for the dark".into(),
+        (Kind::Blenny, Doing::Rest) => "Propped up on its fins, looking around".into(),
+        (Kind::Blenny, Doing::Hide) => "In its hollow".into(),
+        (Kind::Tang, Doing::Hide) => "In a corner with the others".into(),
+        (Kind::Moray, Doing::Hide) => "In a hole, with its head out".into(),
+        (Kind::Moray, Doing::Wander) => "Sniffing for crabs".into(),
+        (Kind::Turnstone, Doing::Wander) => "Turning things over to see what is under them".into(),
+        (_, Doing::Shut) if a.kind().has_a_spot() => "Clamped down on the rock".into(),
+        (_, Doing::Rest) if a.kind().has_a_spot() => "Resting on its own spot".into(),
+        (_, Doing::Seek) if a.kind().has_a_spot() => "On its way back to its own spot".into(),
         (Kind::Lumpfish, Doing::Rest) => "Holding on with its suction cup".into(),
         (Kind::Lumpfish, Doing::Seek) => "Swimming to another rockweed".into(),
         (Kind::Sandpiper, Doing::Wander) => "Looking for something small to eat".into(),
@@ -333,16 +368,12 @@ fn doing(
         (Kind::Horseshoe, Doing::Rest) if a.claw < 3 => "Laying eggs in the sand".into(),
         (Kind::Horseshoe, Doing::Seek) => "Looking for a place to lay eggs".into(),
         (_, Doing::Rest) => "Resting".into(),
-        (Kind::Periwinkle | Kind::Urchin | Kind::Limpet | Kind::Turban | Kind::Chiton, _)
-            if a.doing == Doing::Graze =>
-        {
-            "Grazing on algae".into()
-        }
-        (_, Doing::Wander | Doing::Graze | Doing::Open) => "Wandering".into(),
+        (_, Doing::Graze) => "Grazing on algae".into(),
+        (_, Doing::Wander | Doing::Open | Doing::Spawn) => "Wandering".into(),
         (Kind::Hermit, Doing::Seek) => "On its way to an empty shell".into(),
         (Kind::Hermit, Doing::Inspect) => "Trying an empty shell for size".into(),
         (_, Doing::Seek) => format!("Heading for {it}"),
-        (Kind::Whelk, Doing::Eat) => format!("Drilling into {it}"),
+        (Kind::Whelk | Kind::Drupe | Kind::Dogwhelk, Doing::Eat) => format!("Drilling into {it}"),
         (_, Doing::Eat | Doing::Inspect) => format!("Eating {it}"),
         (_, Doing::Hide) => "Hiding".into(),
         (_, Doing::Shut) => "Pulled into its shell".into(),

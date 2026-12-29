@@ -262,6 +262,17 @@ fn weather<'a>(
     let winter = !(120.0..304.0).contains(&day);
     let cold = place.is_cold(day);
     let lit = sky::moon_lit(unix);
+    let sun = sky::sun_altitude(place, unix);
+    // From April to June, soon after sunrise on the second and third day after a full moon.
+    let spawning = place.has(Kind::Coral)
+        && (95.0..165.0).contains(&day)
+        && (17.0..23.0).contains(&sun)
+        && sky::sun_altitude(place, unix + 60.0) > sun
+        && {
+            let moon = sky::moon_before(unix);
+            let full = (sky::new_moon(moon) + sky::new_moon(moon + 1)) / 2.0;
+            (1.0..3.0).contains(&((unix - full) / 86_400.0))
+        };
     Weather {
         place,
         rock,
@@ -269,11 +280,12 @@ fn weather<'a>(
         seed,
         level: level.max(0.0) as f32,
         ebbing: tide.at(unix + 60.0) - tide.at(unix) + pushed < 0.0,
-        sun: sky::sun_altitude(place, unix) as f32,
+        sun: sun as f32,
         swell: swell(place, readings, rules, seed, unix),
         cloud: readings.cloud(unix) as f32,
         water,
         winter,
+        spawning,
         cold: water.map_or(cold, |degrees| {
             f64::from(degrees) < rules.all(General::Cold)
         }),

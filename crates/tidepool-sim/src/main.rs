@@ -18,7 +18,7 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Which pool: quonnie or monterey
+    /// Which pool: quonnie, monterey, oahu, or bar-harbor
     #[arg(long, global = true, value_name = "PLACE", default_value = "quonnie", value_parser = place)]
     place: &'static Place,
 
@@ -123,7 +123,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
 
 fn place(key: &str) -> Result<&'static Place, String> {
     let known = PLACES.into_iter().find(|place| place.key == key);
-    known.ok_or_else(|| "there is quonnie and monterey".into())
+    known.ok_or_else(|| "there is quonnie, monterey, oahu, and bar-harbor".into())
 }
 
 fn reading(line: &str) -> Option<Reading> {

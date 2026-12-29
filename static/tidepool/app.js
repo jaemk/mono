@@ -1,4 +1,4 @@
-import { conditions, inShort, nextAsk, rain, wavesFrom, windFrom } from "./conditions.js";
+import { conditions, inShort, nextAsk, rain, snow, wavesFrom, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
 import { PLACES } from "./places.js";
 import { HEIGHT, WIDTH, load } from "./sim.js";
@@ -216,12 +216,15 @@ function light(time) {
   const direct = smooth(-1, 14, sun) * (1 - 0.88 * cloud);
   const warm = smooth(2, 22, sun);
   const moon = sim.moonLit(time) * smooth(0, 25, sim.moon(time)) * (1 - smooth(-10, -3, sun)) * (1 - 0.8 * cloud);
-  // The top of the screen is south, as in the view of the sky, so east is left.
-  const from = (azimuth) => [
-    -0.8 * Math.sin((azimuth * Math.PI) / 180),
-    0.8 * Math.cos((azimuth * Math.PI) / 180),
-  ];
-  const [day_, night_] = [from(sim.sunAzimuth(time)), from(moon > 0 ? sim.moonAzimuth(time) : 150)];
+  // The top of the screen is south, as in the view of the sky, so east is left. From nearly
+  // overhead there is less and less of a side it comes from, or shadows would swing around.
+  const from = (azimuth, altitude) => {
+    const [turn, up] = [azimuth, altitude].map((degrees) => (degrees * Math.PI) / 180);
+    const aside = 0.8 * Math.min(1, Math.cos(up) / 0.2);
+    return [-aside * Math.sin(turn), aside * Math.cos(turn)];
+  };
+  const day_ = from(sim.sunAzimuth(time), sun);
+  const night_ = moon > 0 ? from(sim.moonAzimuth(time), sim.moon(time)) : from(150, 0);
   return {
     sun: [
       mix(night_[0], day_[0], direct),
@@ -311,7 +314,9 @@ function minuteOf(time) {
 
 function paint(at, passed, part, live) {
   const seconds = calm.matches ? 0 : ((at - loaded) / 1000) % 3600;
-  const rains = show.opening ? 0 : rain(readings, show.time) * smooth(0, 1, settled);
+  const [rains, snows] = [rain, snow].map((of) =>
+    show.opening ? 0 : of(readings, show.time) * smooth(0, 1, settled),
+  );
   // The top of the screen is south, so east is left.
   const from = (wavesFrom(readings, show.time, place) * Math.PI) / 180;
   const way = [Math.sin(from), -Math.cos(from)];
@@ -381,13 +386,14 @@ function paint(at, passed, part, live) {
     rain: rains,
     // Drops in the air that do not move would only be in the way.
     falling: calm.matches ? 0 : rains,
+    snowing: calm.matches ? 0 : snows,
     calm: 0.16 + 0.2 * swell * (1 - flood) + flood * (0.5 + 0.5 * swell),
     sun: lights.sun,
     sunlight: lights.sunlight,
     skylight: lights.skylight,
     lamp: [lamp.x, lamp.y, 185, lights.lamp * 1.5],
     gull,
-    clear: place.open ? 1 : 0,
+    clear: place.clear,
     zoomed: view.zoom < 1 || left < -1 || left + span[0] > WIDTH + 1 ? 1 : 0,
   });
 }
@@ -411,7 +417,13 @@ function endStory() {
 const HORIZON = -0.83;
 
 /** Where something is in the picture of the sky, which looks south. */
-const inSky = (azimuth, altitude) => [((azimuth - 45) / 270) * 300, 52 - (altitude / 75) * 46];
+function inSky(azimuth, altitude) {
+  if (!place.overhead) return [((azimuth - 45) / 270) * 300, 52 - (altitude / 75) * 46];
+  // There it can go by in the north too, so across is how far it is on its way over the top.
+  const [turn, up] = [azimuth, altitude].map((degrees) => (degrees * Math.PI) / 180);
+  const over = (Math.atan2(Math.sin(up), Math.cos(up) * Math.sin(turn)) * 180) / Math.PI;
+  return [(((over < -90 ? over + 360 : over) + 45) / 270) * 300, 52 - (altitude / 90) * 46];
+}
 
 /** When the sun next rises or sets. */
 function sunCrossing(time) {
@@ -431,8 +443,9 @@ function showSky(time) {
   sky.querySelector(".way").setAttribute("d", `M${way.join("L")}`);
 
   const put = (node, azimuth, altitude) => {
-    node.style.display = altitude > -9 && azimuth > 40 && azimuth < 320 ? "" : "none";
-    node.setAttribute("transform", `translate(${inSky(azimuth, altitude)})`);
+    const [x, y] = inSky(azimuth, altitude);
+    node.style.display = altitude > -9 && x > -6 && x < 306 ? "" : "none";
+    node.setAttribute("transform", `translate(${x},${y})`);
   };
   const sun = sim.sun(time);
   put(sky.querySelector(".sun"), sim.sunAzimuth(time), sun);
@@ -631,40 +644,84 @@ function listEvents() {
 /** What Next goes through, the liveliest first. */
 const TOUR = [
   "oystercatcher",
+  "turnstone",
   "octopus",
+  "moray",
+  "lobster",
   "horseshoe",
   "sandpiper",
   "crab",
   "shorecrab",
   "striped",
+  "aama",
   "hermit",
   "fish",
   "lumpfish",
   "sculpin",
+  "blenny",
+  "tang",
+  "gunnel",
   "star",
+  "bloodstar",
   "ochre",
+  "brittle",
+  "cucumber",
   "slug",
   "opal",
   "rose",
   "green",
+  "dahlia",
   "urchin",
+  "greenurchin",
+  "helmet",
+  "borer",
+  "coral",
   "whelk",
+  "dogwhelk",
+  "drupe",
+  "cowrie",
   "limpet",
+  "opihi",
   "chiton",
   "periwinkle",
+  "smooth",
   "turban",
+  "nerite",
   "anemone",
   "cluster",
   "shrimp",
+  "crumb",
   "mussel",
   "barnacle",
+  "kelp",
+  "moss",
   "weed",
   "grass",
+  "limu",
   "husk",
   "shell",
 ];
 /** Of these there are many, and one is as good as another. */
-const ALIKE = ["mussel", "barnacle", "cluster", "weed", "grass", "shell", "husk", "shrimp"];
+const ALIKE = [
+  "mussel",
+  "barnacle",
+  "cluster",
+  "crumb",
+  "kelp",
+  "moss",
+  "weed",
+  "grass",
+  "limu",
+  "coral",
+  "borer",
+  "nerite",
+  "shell",
+  "husk",
+  "shrimp",
+];
+
+/** What is large, and lies over or under the rest. */
+const COVER = ["weed", "grass", "limu", "coral", "kelp", "moss", "crumb"];
 
 /** Whether an animal is off the screen or under a box. */
 const isCovered = (animal) =>
@@ -781,7 +838,7 @@ function animalAt(px, py) {
     const far = Math.hypot(animal.x - x, animal.y - y);
     if (far > reach) continue;
     // Something small on top of something large is what was meant.
-    const score = far / reach + reach / 100 + (["weed", "grass"].includes(animal.kind) ? 5 : 0);
+    const score = far / reach + reach / 100 + (COVER.includes(animal.kind) ? 5 : 0);
     if (!best || score < best.score) best = { animal, score };
   }
   return best?.animal;
@@ -1027,7 +1084,7 @@ function begin(time) {
   opened.clear();
   cardStory = "";
   choose(0);
-  water.setRock(sim.rock(), (pool.number % 50) * 3.7, place.open);
+  water.setRock(sim.rock(), (pool.number % 50) * 3.7, place.ground);
   drawTide();
   showReplay();
   lookAt(HEIGHT / 2);

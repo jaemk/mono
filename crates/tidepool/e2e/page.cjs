@@ -24,8 +24,14 @@ const readings = Array.from({ length: 40 }, (_, i) => {
   return { from, needs: 1, ...at, sky: "Clear", cloud: 0, air: -11, wind: 112, windFrom: 45, water: 89, surge: 50 };
 });
 
-/** Monterey has waves too. */
-const theirs = readings.map((row) => ({ ...row, needs: 2, air: 128, water: 151, waves: 210, wavesFrom: 296, wavesAt: row.from - 1500 }));
+/** The open coasts have waves too. */
+const theirs = (more) => readings.map((row) => ({ ...row, waves: 210, wavesAt: row.from - 1500, ...more }));
+const READINGS = {
+  quonnie: readings,
+  monterey: theirs({ needs: 2, air: 128, water: 151, wavesFrom: 296 }),
+  oahu: theirs({ needs: 3, air: 242, water: 239, wavesFrom: 68 }),
+  "bar-harbor": theirs({ needs: 4, air: -62, water: 51, sky: "Snow", cloud: 100, wavesFrom: 117 }),
+};
 
 let server;
 let browser;
@@ -36,7 +42,7 @@ before(async () => {
     if (path === "/api/inputs") {
       const place = new URL(request.url, "http://x").searchParams.get("place");
       response.writeHead(200, { "content-type": "application/json" });
-      return response.end(JSON.stringify({ rules: [], readings: place === "monterey" ? theirs : readings }));
+      return response.end(JSON.stringify({ rules: [], readings: READINGS[place ?? "quonnie"] }));
     }
     const file = join(WEB, path.endsWith("/") ? `${path}index.html` : path);
     const body = await readFile(file).catch(() => null);
@@ -105,6 +111,9 @@ const BUTTONS = "header button, header a, #zoom button, #clock button, #card .to
 for (const [place, sizes] of [
   ["", [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]]],
   ["monterey/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
+  ["oahu/", [[1280, 720], [390, 844], [667, 375]]],
+  // It has the longest name.
+  ["bar-harbor/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
 ])
 for (const size of sizes)
   test(`every button of /${place} can be pressed at ${size.join("x")}`, () =>
@@ -129,7 +138,7 @@ for (const size of sizes)
       assert.ok(!crowded, "the title touches what is beside it");
     }, place));
 
-test("each pool leads to the other, and has its own clock and sources", () =>
+test("each pool leads to the others, and has its own clock and sources", () =>
   visit([1280, 720], async (page) => {
     // By the clock there, three hours behind the pond.
     await page.waitForFunction(() => /^December 27, 6:0/.test(document.getElementById("when").textContent));
@@ -138,11 +147,21 @@ test("each pool leads to the other, and has its own clock and sources", () =>
     for (const words of ["7 feet from the northwest", "Monterey Canyon buoy", "Monterey airport", "59"])
       assert.ok(said.includes(words), `${words} in ${said}`);
     await page.locator("#conditions .close").click();
-    await page.locator("#elsewhere").click();
+    // Two hours behind that, and still in the night.
+    await page.locator("#elsewhere a", { hasText: "Oahu" }).click();
+    await page.waitForFunction(() => document.title === "Oahu tide pool");
+    await page.locator("#meet").waitFor();
+    await page.waitForFunction(() => /^December 27, 4:0/.test(document.getElementById("when").textContent));
+    await page.locator("#elsewhere a", { hasText: "Bar Harbor" }).click();
+    await page.waitForFunction(() => document.title === "Bar Harbor tide pool");
+    await page.locator("#meet").waitFor();
+    await page.locator("#weather", { hasText: "Snow, 21" }).waitFor();
+    await page.locator("#elsewhere a", { hasText: "Quonnie" }).click();
     await page.waitForFunction(() => document.title === "Quonnie tide pool");
     await page.locator("#meet").waitFor();
     await page.waitForFunction(() => /^December 27, 9:0/.test(document.getElementById("when").textContent));
-    assert.match(await page.locator("#elsewhere").getAttribute("href"), /^monterey\/$/);
+    const links = await page.locator("#elsewhere a").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
+    assert.deepEqual(links, ["monterey/", "oahu/", "bar-harbor/"]);
   }, "monterey/"));
 
 /** Waits until the chosen animal is in the open, not under a box. */
