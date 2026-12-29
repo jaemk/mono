@@ -11,6 +11,8 @@ const STEP = 600;
 const at = (ms) => `${new Date(ms).toISOString().slice(0, 16)}Z`;
 
 const ofDb = (name, more = "") => `${name}{app="${DB_APP}"${more}}`;
+const took = (part, more = "") =>
+  `sum by (region) (increase(fly_app_http_response_time_seconds_${part}{app="${APP}"${more}}[10m]))`;
 const SERIES = [
   [`share of memory free on ${APP}`, `fly_instance_memory_mem_available{app="${APP}"} / fly_instance_memory_mem_total{app="${APP}"}`],
   [`percent of the time spent waiting on memory on ${APP}`, `fly_instance_memory_pressure_some{app="${APP}",pressure_duration="avg60"}`],
@@ -19,6 +21,8 @@ const SERIES = [
   ["replicas that follow", ofDb("pg_downstream_count", ',state="streaming"')],
   ["bytes that the replica is behind", `max by (instance) (${ofDb("pg_repl_replay_diff")})`],
   ["open connections, by who has them", `sum by (instance, datname) (${ofDb("pg_db_numbackends")}) > 0`],
+  ["connections at work, as an average of ten minutes", `sum by (instance) (rate(${ofDb("pg_db_active_time")}[10m]))`],
+  ["connections that wait for a lock", `sum by (instance, datname) (${ofDb("pg_wait_count", ',event="Lock"')})`],
   ["seconds that the oldest transaction is open", `max by (instance) (${ofDb("pg_activity_max_tx_duration")})`],
   ["transactions a second", `sum by (instance) (rate(${ofDb("pg_db_xact_total")}[10m]))`],
   ["deadlocks in ten minutes", `sum by (instance) (increase(${ofDb("pg_db_deadlocks")}[10m]))`],
@@ -26,7 +30,9 @@ const SERIES = [
   ["seconds since the log was last put in the backup", `time() - ${ofDb("pg_archiver_finish_time")}`],
   ["failed tries to put the log in the backup, all together", ofDb("pg_archiver_failed_count")],
   ["when postgres started, in seconds since 1970", ofDb("pg_boot_time")],
-  ["answers of 5xx in ten minutes", `sum(increase(fly_edge_http_responses_count{app="${APP}",status=~"5.."}[10m]))`],
+  ["answers of 5xx in ten minutes, by status", `sum by (status) (increase(fly_edge_http_responses_count{app="${APP}",status=~"5.."}[10m])) > 0`],
+  ["answers that took over a second in ten minutes, by region", `${took("count")} - ${took("bucket", ',le="1"')}`],
+  ["seconds of ten minutes that Fly kept a machine from its cpu", `increase(fly_instance_cpu_throttle{app="${APP}"}[10m]) / 100`],
   ["all answers in ten minutes", `sum(increase(fly_edge_http_responses_count{app="${APP}"}[10m]))`],
 ];
 
@@ -43,7 +49,7 @@ export function line({ metric, values }) {
   }
   const end = values.at(-1);
   if (end) parts.push(`(until ${new Date(end[0]).toISOString().slice(11, 16)})`);
-  const who = [metric.instance, metric.datname].filter(Boolean).join(" ");
+  const who = [metric.instance ?? metric.region, metric.datname, metric.status].filter(Boolean).join(" ");
   return `${who || "all"}: ${parts.join(" ")}`;
 }
 

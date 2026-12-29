@@ -12,8 +12,9 @@ databases nothing. A site that isn't open yet (`spec/database.md`, DB-7) is `fal
 them: it only says that the program runs.
 
 ### WATCH-2
-These are looked at every minute. The limits are in `watch/checks.mjs`; those of memory are from the
-outages of December 2026. Fly doesn't show the memory of `kom-pg`'s machines, nor their logs.
+These are looked at every minute. The limits are in `watch/checks.mjs`; those of memory, errors, and speed
+are from the outages of December 2026 and the days around them. Fly doesn't show the memory or the cpu of
+`kom-pg`'s machines, nor their logs.
 
 | What | Wrong when | Minutes |
 |------|------------|---------|
@@ -23,10 +24,16 @@ outages of December 2026. Fly doesn't show the memory of `kom-pg`'s machines, no
 | its primary | there isn't exactly one | 10 |
 | its replica | postgres is down on a machine, the replica doesn't follow, or it is over 256 MB behind | 10 |
 | its connections | over 80% of those that postgres takes are open | 5 |
+| its work | over ten minutes, more than one connection was at work all the time | 5 |
+| its transactions | one is open for over 5 minutes | 5 |
+| its locks | 3 connections or more wait for one | 5 |
 | its disk | it keeps over 7.5 GB, of the 10 GB it began with | 5 |
 | the log's way into the backup | the last try failed, or nothing for two hours (a quiet hour has nothing to put there) | 5 |
 | the last good backup | it is over 26 hours old, or there is none | 3 |
 | memory of `kom-mono` | under 15% free, or over 40% of a minute spent waiting on it | 5 |
+| errors of `kom-mono` | 5 answers or more of 500 or 504 in ten minutes | 2 |
+| speed of `kom-mono` | 10 answers or more took over a second in ten minutes | 3 |
+| cpu of `kom-mono` | Fly kept a machine from it for over 120 seconds of ten minutes | 5 |
 | `kom-mono`'s machines | a check fails | 5 |
 | the last release of `kom-mono` | it failed | 2 |
 | versions on `kom-mono`'s machines | they differ, for longer than a deployment takes | 30 |

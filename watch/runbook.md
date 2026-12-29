@@ -34,6 +34,26 @@ but its owner looked after.
 - After two of those the old primary could not join again, and the new one kept its log for it: 5.6 GB in a
   day.
 
+## When it is slow
+
+What was measured on 2026-12-29, to compare with:
+
+- A page that asks its database took 8 ms longer than one that doesn't on the machine in iad, and 160 ms
+  longer on the one in sjc, which is about 60 ms away from the database and asks it more than once.
+- Small lookups take 0.2 ms in `kom-pg`. Heavy ones take up to twice as long as they did in `kom-db`.
+- `kom-pg` is at work for 1% of the time. The most in ten minutes was 7%.
+- The machine in sjc takes 13 seconds to start, as it looks at each site's migrations from there. A request
+  that is sent to it meanwhile waits for that long.
+
+Where to look:
+
+- A statement that takes over a second is in mono's log as `slow statement`, with how it begins. komino's
+  cleanup of quiet players took 2.4 seconds once, just after a release, and nobody waits for it.
+- A machine of the sites gets 6% of a cpu, and saves up what it doesn't use for bursts. After a release it has
+  little saved. When that is gone Fly holds it back, and everything it serves is slow.
+- Many connections that wait for a lock, or a transaction that stays open: something holds rows that others
+  need. `fly mpg queries active` has what it runs.
+
 ## Commands
 
 `fly mpg connect` and `fly mpg proxy` need Fly's tunnel, which some networks block. The others here don't.

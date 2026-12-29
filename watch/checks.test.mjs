@@ -19,6 +19,7 @@ const machine = (id, more) => ({
 });
 const metric = (__name__, value, more) => ({ metric: { __name__, app: APP, instance: "d", ...more }, value });
 const ofDb = (__name__, value, more) => metric(__name__, value, { app: DB_APP, instance: "a", ...more });
+const count = (what, value, more) => ({ metric: { what, ...more }, value });
 /** What the sources give when all is well. */
 const well = () => ({
   pages: { value: Object.fromEntries(PAGES.map((url) => [url, 200])) },
@@ -34,8 +35,22 @@ const well = () => ({
       metric("fly_instance_memory_pressure_some", 50_239, { pressure_duration: "total" }),
     ],
   },
+  traffic: {
+    value: [
+      count("answers", 416),
+      count("slow", 5),
+      count("errors", 1),
+      count("held back", 67, { instance: "d" }),
+      count("held back", 0, { instance: "e" }),
+    ],
+  },
   dbMetrics: {
     value: [
+      count("busy", 0.07, { instance: "a" }),
+      count("busy", 0.004, { instance: "b" }),
+      ofDb("pg_activity_max_tx_duration", 8.2, { datname: "komino" }),
+      ofDb("pg_wait_count", 7, { datname: "nod", event: "Client" }),
+      ofDb("pg_wait_count", 1, { datname: "nod", event: "Lock" }),
       ofDb("patroni_postgres_running", 1),
       ofDb("patroni_postgres_running", 1, { instance: "b" }),
       ofDb("patroni_primary", 1),
@@ -134,6 +149,45 @@ test("connections of all databases together that come near to what postgres take
   assert.deepEqual(open(45, 45), { "db connections": "kom-pg a has 90 of its 112 connections open" });
 });
 
+test("a database that works all the time", () => {
+  const busy = (...some) => wrong({ dbMetrics: { value: [...well().dbMetrics.value.filter((s) => !s.metric.what), ...some] } });
+  assert.deepEqual(busy(count("busy", 1, { instance: "a" })), {});
+  assert.deepEqual(busy(count("busy", 1.84, { instance: "a" })), {
+    "db busy": "kom-pg a has 1.8 connections at work all the time",
+  });
+  // with no transaction counted yet
+  assert.deepEqual(busy(), {});
+});
+
+test("a transaction that stays open", () => {
+  const open = (nod, komino, on = "a") =>
+    wrong(
+      db(
+        ofDb("pg_activity_max_tx_duration", nod, { datname: "nod" }),
+        ofDb("pg_activity_max_tx_duration", 310, { datname: "komino", state: "active" }),
+        ofDb("pg_activity_max_tx_duration", komino, { datname: "komino", instance: on }),
+      ),
+    );
+  // the longest of each database
+  assert.deepEqual(open(300, 660, "b"), { "db transactions": "a transaction in komino is open for 11 minutes" });
+  assert.deepEqual(open(420, 0), {
+    "db transactions": "a transaction in nod is open for 7 minutes; a transaction in komino is open for 5 minutes",
+  });
+});
+
+test("connections of all databases together that wait for a lock", () => {
+  const waiting = (nod, komino) =>
+    wrong(
+      db(
+        ofDb("pg_wait_count", nod, { datname: "nod", event: "Lock" }),
+        ofDb("pg_wait_count", komino, { datname: "komino", event: "Lock" }),
+        ofDb("pg_wait_count", 40, { datname: "komino", event: "Client" }),
+      ),
+    );
+  assert.deepEqual(waiting(1, 1), {});
+  assert.deepEqual(waiting(1, 2), { "db locks": "3 connections of kom-pg a wait for a lock" });
+});
+
 test("a disk that fills up, with the log that is kept", () => {
   const size = [ofDb("pg_size_bytes", 1e9, { datname: "komino" }), ofDb("pg_size_bytes", 7.5e9, { datname: "wal" })];
   assert.deepEqual(wrong(db(...size)), { "db disk": "kom-pg a keeps 7.9 GB" });
@@ -185,6 +239,34 @@ test("too little memory, and too long waits for it", () => {
   assert.deepEqual(wrong(metrics(waits)), { "app memory": "kom-mono d spends 88% of its time waiting on memory" });
 });
 
+/** The problems with some of what the sites did changed. */
+const traffic = (what, value, more) =>
+  wrong({ traffic: { value: [...well().traffic.value.filter((s) => s.metric.what !== what), count(what, value, more)] } });
+
+test("answers that are errors", () => {
+  // each ten minutes of the outages of 2026-12-28 and 23 had 5 and 13, and no other time of that week over 1
+  assert.deepEqual(traffic("errors", 4), {});
+  assert.deepEqual(traffic("errors", 5), { "app errors": "kom-mono answered 5 requests with an error in ten minutes" });
+  assert.deepEqual(traffic("errors", 13), { "app errors": "kom-mono answered 13 requests with an error in ten minutes" });
+  // Fly has no count of what there never was
+  const none = well().traffic.value.filter((s) => s.metric.what === "answers");
+  assert.deepEqual(wrong({ traffic: { value: none } }), {});
+});
+
+test("answers that are slow", () => {
+  assert.deepEqual(traffic("slow", 9), {});
+  assert.deepEqual(traffic("slow", 11), {
+    "app speed": "kom-mono took over a second for 11 of 416 requests in ten minutes",
+  });
+});
+
+test("a machine that is kept from its cpu", () => {
+  assert.deepEqual(traffic("held back", 120, { instance: "d" }), {});
+  assert.deepEqual(traffic("held back", 312.4, { instance: "d" }), {
+    "app cpu": "Fly kept kom-mono d from its cpu for 312 seconds of ten minutes",
+  });
+});
+
 test("a release that failed, and machines with different versions", () => {
   assert.deepEqual(wrong({ releases: { value: [{ version: 289, status: "failed" }] } }), {
     "app release": "release v289 of kom-mono ended as failed",
@@ -197,7 +279,18 @@ test("a release that failed, and machines with different versions", () => {
 test("what can't be read is unknown, and a problem of its own that needs no session", () => {
   const all = results({ ...well(), dbMetrics: { why: "Fly answered 500" } }, NOW);
   const of = (id) => all.find((r) => r.id === id);
-  for (const id of ["db primary", "db replicas", "db connections", "db disk", "db archive"]) assert.equal(of(id).ok, null, id);
+  for (const id of [
+    "db primary",
+    "db replicas",
+    "db connections",
+    "db busy",
+    "db transactions",
+    "db locks",
+    "db disk",
+    "db archive",
+  ]) {
+    assert.equal(of(id).ok, null, id);
+  }
   assert.equal(of("app memory").ok, true);
   assert.deepEqual(of("sight dbMetrics"), {
     id: "sight dbMetrics",
@@ -293,6 +386,12 @@ test("the pages and the page about the databases are asked as a visitor would", 
   assert.equal(asked.length, PAGES.length + 1);
   const gone = sources({ fetcher: async () => new Response("<html>", { status: 502 }), fly: {} });
   await assert.rejects(gone.databases(), /the page about the databases answered 502/);
+});
+
+test("what the sites did can't be read without the count of all answers", async () => {
+  const from = (...some) => sources({ fly: { latest: async () => some.map((what) => count(what, 0)) } }).traffic();
+  assert.equal((await from("answers", "slow")).length, 2);
+  await assert.rejects(from("slow", "errors"), /the count of answers is missing/);
 });
 
 test("metrics of the cluster that lack who the primary is can't be read", async () => {

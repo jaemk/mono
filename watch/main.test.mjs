@@ -35,6 +35,12 @@ const METRICS = [
   metric("patroni_postgres_running", 1, { instance: "b" }),
   metric("pg_downstream_count", 1, { state: "streaming" }),
 ];
+/** Ten minutes of the sites, with so many answers that are errors. */
+const traffic = (errors) =>
+  Object.entries({ answers: 400, slow: 0, errors }).map(([what, value]) => ({
+    metric: { what },
+    value: [NOW / 1000, String(value)],
+  }));
 
 /** Everything that the watcher asks, with `world` to change what it answers. */
 function outside(world) {
@@ -68,7 +74,10 @@ function outside(world) {
     if (pathname === "/graphql") {
       return Response.json({ data: { app: { releases: { nodes: [{ version: 1, status: "complete", createdAt: "x" }] } } } });
     }
-    if (pathname.endsWith("/query")) return Response.json({ data: { result: METRICS } });
+    if (pathname.endsWith("/query")) {
+      const ofSites = new URL(url).searchParams.get("query").includes('"answers"');
+      return Response.json({ data: { result: ofSites ? traffic(world.errors ?? 0) : METRICS } });
+    }
     if (pathname.endsWith("/query_range")) {
       const values = [[NOW / 1000 - 600, "0.5"], [NOW / 1000, "0.03"]];
       return Response.json({ data: { result: [{ metric: { instance: "a" }, values }] } });
@@ -132,6 +141,21 @@ test("an outage: one session, one email, and another email when it is over", asy
   assert.equal(sent.emails.length, 2);
   assert.match(sent.emails[1].subject, /^Over: no answer/);
   assert.ok(sent.emails[1].text.includes(`What Claude found: ${LINK}`));
+});
+
+test("a metric over its limit starts a session too, while every page answers", async (t) => {
+  const { make, rounds, sent, world } = setUp(t, { errors: 40 });
+  const watcher = make();
+  await rounds(watcher, 10);
+  assert.equal(sent.sessions.length, 1);
+  assert.match(sent.sessions[0], /- kom-mono answered 40 requests with an error in ten minutes \(since /);
+  assert.equal(sent.emails.length, 1);
+  assert.match(sent.emails[0].subject, /^Wrong: kom-mono answered 40 requests with an error/);
+  assert.ok(sent.emails[0].text.includes(LINK));
+  world.errors = 0;
+  await rounds(watcher, 10);
+  assert.equal(sent.sessions.length, 1);
+  assert.match(sent.emails[1].subject, /^Over: kom-mono answered/);
 });
 
 test("the session gets what it can't look up, and no key or address", async (t) => {
@@ -222,5 +246,7 @@ test("a series is short where nothing changes", () => {
   const values = [0.5, 0.5, 0.501, 0.03, 0.03].map((v, i) => [NOW + i * 10 * MINUTE, v]);
   assert.equal(line({ metric: { instance: "a" }, values }), "a: 10:00=0.50 10:30=0.03 (until 10:40)");
   assert.equal(line({ metric: { instance: "a", datname: "nod" }, values: [[NOW, 4]] }), "a nod: 10:00=4 (until 10:00)");
+  assert.equal(line({ metric: { region: "sjc" }, values: [[NOW, 4]] }), "sjc: 10:00=4 (until 10:00)");
+  assert.equal(line({ metric: { status: "502" }, values: [[NOW, 4]] }), "502: 10:00=4 (until 10:00)");
   assert.equal(line({ metric: {}, values: [[NOW, 4]] }), "all: 10:00=4 (until 10:00)");
 });
