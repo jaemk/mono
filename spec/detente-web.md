@@ -455,7 +455,7 @@ a pull request is not asked for while the limit is used up.
 
 ### DWEB-48
 With `DETENTE_OAUTH_CLIENT_ID` and `DETENTE_OAUTH_CLIENT_SECRET` set, `/login?with=oauth`
-signs in through a GitHub OAuth app with the `repo` scope, which acts wherever the user can
+signs in through a GitHub OAuth app with the `repo` and `read:user` scopes (the second for DWEB-155), which acts wherever the user can
 without the GitHub App being installed. The session records which it holds: such a token is
 not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
 sign out. GitHub refuses it any query that asks for a team's name, which takes the `read:org` scope: a pull request is
@@ -794,6 +794,8 @@ A failed check says what it noted (its annotations, the failures first, 50 at mo
 request and on the page of its run; another app's check, which has no log here, says that and its title
 and summary. One noted on a line leads to the line among the changes, or to the file at that commit when
 they do not show it. What Actions notes on every failed job ("Process completed with exit code 1.") is left out.
+What it noted shows also when there is no log, as of a job that was cancelled as no machine took it, which on the
+page of its run says "It did not start." and is opened as one that failed is.
 
 ### DWEB-85
 `/code/OWNER/NAME?find=WORDS` lists the files of the default branch that hold the words, 30 at a time, each
@@ -1211,3 +1213,27 @@ with what is after the `#`. When the browser keeps comments or changes there tha
 instead, with a button that goes on and one that deletes them first, as a browser keeps them by host. `/sw.js` there is
 a worker that drops the app kept by the one before (DWEB-41), loads the open pages again, and removes itself. `/api/`
 there answers 410, saying where the site is now. The sign in does not move along.
+
+### DWEB-152
+"Run workflow" on the page of a repository's runs starts a workflow by hand. It is there for one with write access where
+a workflow file of the branch has `workflow_dispatch`, and asks for the workflow, the branch or tag, and the workflow's
+inputs as the file at that branch has them: a box to check, a list for a choice or an environment, or a text, with
+their defaults. The workflow and the branch whose runs are listed are chosen at first. What was filled in stays when
+another is looked at. Once started, the page of its run opens. An input that was left empty and has no default is not sent.
+
+### DWEB-153
+"Deployments" on a pull request lists the environments its last commit was deployed to, each as it stands last, and leads
+to where it is to be seen (an `http` or `https` address only). "Preview" at the top leads there at once when there is one
+such address, or says how many there are. One that is no longer active is left out.
+
+### DWEB-154
+Where the base commit of a pull request has a `CODEOWNERS` file (the first of `.github/`, the root, and `docs/`), the
+Files card lists the files of one owner of choice: the reader first ("You"), then the others by name, and those without
+an owner, each with how many. It is not offered when all files have the same owners. Patterns are matched without
+regular expressions, as the file is of the repository shown. A team's files are not said to be the reader's.
+
+### DWEB-155
+While something is written, the arrow beside the other aids (DWEB-108) lists the replies the reader saved on GitHub, the last
+changed first and 100 at most, and writes the one chosen where the cursor is, or in place of what is chosen. They are asked for
+once, when a box is first written in. It is not there without any, or where the sign in may not read them: that takes the
+`read:user` scope, so one signed in before it was asked for signs in again.
