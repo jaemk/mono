@@ -1,22 +1,19 @@
-// What the watcher reads from Fly. `read` is a read-only token of the organization, and `exec` one
-// that may run the two commands below on kom-db's machines and nothing else (bin/watch-setup.sh).
+// What the watcher reads from Fly, with a read-only token of the organization (bin/watch-setup.sh).
 
-const API = "https://api.machines.dev/v1/apps";
+const API = "https://api.machines.dev/v1";
 const LONGEST = 20_000;
 
-export const DMESG = ["dmesg"];
-
 /** The API with `fetcher`. What fails throws an error whose message holds nothing that Fly said. */
-export function fly({ fetcher = fetch, read, exec, org = "personal" }) {
+export function fly({ fetcher = fetch, read, org = "personal" }) {
   const metrics = `https://api.fly.io/prometheus/${org}/api/v1`;
 
-  async function ask(url, { token = read, body, longest = LONGEST } = {}) {
-    if (!token) throw new Error("there is no token for Fly");
+  async function ask(url, body) {
+    if (!read) throw new Error("there is no token for Fly");
     const res = await fetcher(url, {
       method: body ? "POST" : "GET",
-      headers: { authorization: token, "content-type": "application/json" },
+      headers: { authorization: read, "content-type": "application/json" },
       body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(longest),
+      signal: AbortSignal.timeout(LONGEST),
     });
     if (!res.ok) throw new Error(`Fly answered ${res.status}`);
     return res.json();
@@ -30,15 +27,27 @@ export function fly({ fetcher = fetch, read, exec, org = "personal" }) {
 
   return {
     machines: async (app) => {
-      const all = await ask(`${API}/${app}/machines`);
+      const all = await ask(`${API}/apps/${app}/machines`);
       if (!Array.isArray(all) || all.length === 0) throw new Error(`Fly lists no machine of ${app}`);
       return all;
+    },
+    /** What Fly says about a managed postgres cluster: `{ status, plan, region, replicas, ... }`. */
+    cluster: async (id) => {
+      const { data } = await ask(`${API}/postgres/${id}`);
+      if (!data?.status) throw new Error("Fly's answer about the cluster has another form");
+      return data;
+    },
+    /** A cluster's backups: `[{ id, type, status, started_at, finished_at }]`. */
+    backups: async (id) => {
+      const { data } = await ask(`${API}/postgres/${id}/backups`);
+      if (!Array.isArray(data)) throw new Error("Fly's list of backups has another form");
+      return data;
     },
     releases: async (app, first = 5) => {
       const query = `query($app: String!, $first: Int!) {
         app(name: $app) { releases(first: $first) { nodes { version status createdAt } } } }`;
       const body = { query, variables: { app, first } };
-      const nodes = (await ask("https://api.fly.io/graphql", { body })).data?.app?.releases?.nodes;
+      const nodes = (await ask("https://api.fly.io/graphql", body)).data?.app?.releases?.nodes;
       if (!nodes?.length) throw new Error(`Fly lists no release of ${app}`);
       return nodes;
     },
@@ -62,12 +71,6 @@ export function fly({ fetcher = fetch, read, exec, org = "personal" }) {
       const { data, meta } = await ask(`https://api.fly.io/api/v1/apps/${app}/logs${from}`);
       if (!Array.isArray(data)) throw new Error("Fly's logs have another form");
       return { lines: data.map((d) => d.attributes), next: meta?.next_token || next };
-    },
-    dmesg: async (app, id) => {
-      const body = { command: DMESG, timeout: 20 };
-      const ran = await ask(`${API}/${app}/machines/${id}/exec`, { token: exec, body, longest: 30_000 });
-      if (ran.exit_code) throw new Error(`dmesg ended with ${ran.exit_code}`);
-      return ran.stdout ?? "";
     },
   };
 }

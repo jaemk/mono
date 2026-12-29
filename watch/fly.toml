@@ -1,8 +1,8 @@
-# kom-watch, which looks after kom-mono and kom-db (spec/watch.md). Deployed by hand, from the
+# kom-watch, which looks after kom-mono and its database (spec/watch.md). Deployed by hand, from the
 # repository's root: bash bin/watch-setup.sh deploy
 app = "kom-watch"
-# not where the others are, so that it can tell of trouble there
-primary_region = "iad"
+# not where the database and the sites' first machine are, so that it can tell of trouble there
+primary_region = "sjc"
 
 [build]
   dockerfile = "Dockerfile"
@@ -41,6 +41,5 @@ primary_region = "iad"
 
 # Secrets, all set by bin/watch-setup.sh:
 #  - FLY_READ_TOKEN (reads the organization's apps, metrics, and logs)
-#  - FLY_EXEC_TOKEN (may run two commands on kom-db's machines)
 #  - RESEND_API_KEY (may only send), ALERT_TO
 #  - CLAUDE_FIRE_URL, CLAUDE_FIRE_TOKEN (start the scheduled task of watch/task.md)

@@ -5,10 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { LIST } from "../bin/backup-check.mjs";
-import { SITES, look } from "./checks.mjs";
-import { MOST, kernel, line } from "./evidence.mjs";
-import { DMESG } from "./fly.mjs";
+import { APP, CLUSTER, DB_APP, SITES, look } from "./checks.mjs";
+import { MOST, line } from "./evidence.mjs";
 import { Watcher } from "./main.mjs";
 
 const MINUTE = 60_000;
@@ -16,22 +14,27 @@ const NOW = Date.parse("2026-12-29T10:00:00Z");
 const LINK = "https://claude.ai/code/session_1";
 const FIRE = "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire";
 
-const machine = (id, role) => ({
+const machine = (id) => ({
   id,
   state: "started",
-  region: "ewr",
+  region: "iad",
   host_status: "ok",
   image_ref: { tag: "deployment-0123456789ab", digest: "sha256:1" },
   config: { guest: { cpus: 2, cpu_kind: "shared", memory_mb: 1024 }, env: { SECRET: "of the config" } },
-  checks: [{ name: "role", status: "passing", output: role, updated_at: "2026-12-29T01:00:00Z" }],
+  checks: [{ name: "status", status: "passing", updated_at: "2026-12-29T01:00:00Z" }],
   events: [{ type: "start", status: "started", source: "flyd", timestamp: NOW - 60 * MINUTE }],
 });
 const metric = (__name__, value, more) => ({
-  metric: { __name__, app: "kom-db", instance: "a", ...more },
+  metric: { __name__, app: DB_APP, instance: "a", ...more },
   value: [NOW / 1000, String(value)],
 });
-const streaming = (application_name) =>
-  metric("pg_stat_replication_pg_wal_lsn_diff", 0, { state: "streaming", application_name });
+const METRICS = [
+  metric("patroni_primary", 1),
+  metric("patroni_primary", 0, { instance: "b" }),
+  metric("patroni_postgres_running", 1),
+  metric("patroni_postgres_running", 1, { instance: "b" }),
+  metric("pg_downstream_count", 1, { state: "streaming" }),
+];
 
 /** Everything that the watcher asks, with `world` to change what it answers. */
 function outside(world) {
@@ -53,21 +56,19 @@ function outside(world) {
       return Response.json({ sites }, { status: world.down ? 503 : 200 });
     }
     if (host === "api.machines.dev") {
-      if (pathname.endsWith("/exec")) {
-        if (body.command.join() === DMESG.join()) return Response.json({ stdout: "[    1.0] boot\n[  900.5] Out of memory: Killed process 7" });
-        assert.deepEqual(body.command, LIST);
-        return Response.json({ stdout: JSON.stringify({ backups_list: [{ backup_id: "20261229T012949", status: "DONE" }] }) });
+      if (pathname === `/v1/apps/${APP}/machines`) return Response.json([machine("d")]);
+      if (pathname === `/v1/postgres/${CLUSTER}/backups`) {
+        return Response.json({ data: [{ type: "full", status: "completed", started_at: "2026-12-29T04:16:01Z" }] });
       }
-      return Response.json(
-        pathname.includes("kom-db")
-          ? [machine("a", "primary"), machine("b", "replica"), machine("c", "replica")]
-          : [machine("d")],
-      );
+      assert.equal(pathname, `/v1/postgres/${CLUSTER}`);
+      const size = { cpu_kind: "shared", cpus: 2, memory_mb: 1024, disk_size_gb: 10, pg_major_version: "18" };
+      const owner = { organization: { name: "of the owner" }, attached_apps: [] };
+      return Response.json({ data: { status: "ready", plan: "basic", region: "iad", replicas: 1, ...size, ...owner } });
     }
     if (pathname === "/graphql") {
       return Response.json({ data: { app: { releases: { nodes: [{ version: 1, status: "complete", createdAt: "x" }] } } } });
     }
-    if (pathname.endsWith("/query")) return Response.json({ data: { result: [metric("pg_up", 1), streaming("b"), streaming("c")] } });
+    if (pathname.endsWith("/query")) return Response.json({ data: { result: METRICS } });
     if (pathname.endsWith("/query_range")) {
       const values = [[NOW / 1000 - 600, "0.5"], [NOW / 1000, "0.03"]];
       return Response.json({ data: { result: [{ metric: { instance: "a" }, values }] } });
@@ -90,7 +91,6 @@ function setUp(t, world = {}, env = {}) {
   const all = {
     STATE_FILE: join(dir, "deeper", "state.json"),
     FLY_READ_TOKEN: "read-token",
-    FLY_EXEC_TOKEN: "exec-token",
     RESEND_API_KEY: "re_test",
     ALERT_FROM: "Watch <watch@example.com>",
     ALERT_TO: "me@example.com",
@@ -140,17 +140,17 @@ test("the session gets what it can't look up, and no key or address", async (t) 
   const [text] = sent.sessions;
   for (const part of [
     "- no answer, or no writes, from the database of",
-    "a ewr started, primary, host ok, shared 2 cpus 1024 MB, version 0123456789ab",
+    "ready, plan basic, iad, 1 replicas, shared 2 cpus 1024 MB, 10 GB disk, postgres 18",
+    "d iad started, host ok, shared 2 cpus 1024 MB, version 0123456789ab",
     "v1 complete",
-    "20261229T012949 DONE",
-    "share of memory free\na: 09:50=0.50 10:00=0.03 (until 10:00)",
-    "[  900.5] Out of memory: Killed process 7",
-    "Trouble in the log of kom-db, from 2026-12-29T10:00:00Z on\n",
+    "2026-12-29T04:16:01Z full completed",
+    "share of memory free on kom-mono\na: 09:50=0.50 10:00=0.03 (until 10:00)",
+    "Trouble in the log of kom-mono, from 2026-12-29T10:00:00Z on\n",
     "FATAL: from (address)",
   ]) {
     assert.ok(text.includes(part), part);
   }
-  for (const secret of ["read-token", "exec-token", "re_test", "sk-test", "me@example.com", "of the config", "203.0.113.9", "] boot"]) {
+  for (const secret of ["read-token", "re_test", "sk-test", "me@example.com", "of the config", "of the owner", "203.0.113.9"]) {
     assert.ok(!text.includes(secret), secret);
   }
   assert.ok(text.length <= MOST);
@@ -221,9 +221,6 @@ test("a trial tells once, says what it is, and leaves the file alone", async (t)
 test("a series is short where nothing changes", () => {
   const values = [0.5, 0.5, 0.501, 0.03, 0.03].map((v, i) => [NOW + i * 10 * MINUTE, v]);
   assert.equal(line({ metric: { instance: "a" }, values }), "a: 10:00=0.50 10:30=0.03 (until 10:40)");
-});
-
-test("of dmesg, only what came after the start", () => {
-  assert.deepEqual(kernel("[    0.2] boot\n[    9.9] boot\n"), ["nothing since it started"]);
-  assert.deepEqual(kernel("[    0.2] boot\n[12345.678901] oom-kill\nno time"), ["[12345.678901] oom-kill"]);
+  assert.equal(line({ metric: { instance: "a", datname: "nod" }, values: [[NOW, 4]] }), "a nod: 10:00=4 (until 10:00)");
+  assert.equal(line({ metric: {}, values: [[NOW, 4]] }), "all: 10:00=4 (until 10:00)");
 });

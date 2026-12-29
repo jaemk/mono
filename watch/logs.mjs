@@ -1,4 +1,4 @@
-// The lines of the apps' logs that say something is wrong, kept as they come, as Fly only gives the
+// The lines of mono's log that say something is wrong, kept as they come, as Fly only gives the
 // last few minutes of a log. Strangers choose parts of a log (paths, names), and it has the visitors'
 // addresses, so only what is listed here is kept (WATCH-6).
 
@@ -31,8 +31,8 @@ const shape = (path) =>
     .map((part) => (/^[a-z-]{0,20}$/.test(part) ? part : "*"))
     .join("/");
 
-/** What to keep of a line of mono's log, or null. */
-function ofApp(message) {
+/** What to keep of a line, or null. */
+function keep(message) {
   let line;
   try {
     line = JSON.parse(message);
@@ -52,14 +52,11 @@ function ofApp(message) {
   return `${level} ${target}: ${why}`;
 }
 
-const ofDatabase = (message) => (TROUBLE.test(message.replace(COLORS, "")) ? message : null);
-
 /** Follows the log of `app`: [`Follower.poll`] once a round, then [`Follower.text`]. */
 export class Follower {
-  /** @param keep "app" for mono's lines, "database" for kom-db's */
-  constructor(fly, app, keep) {
+  constructor(fly, app) {
     // `begins`: when the first line was written of all that were read
-    Object.assign(this, { fly, app, keep: keep === "app" ? ofApp : ofDatabase, next: null, begins: null });
+    Object.assign(this, { fly, app, next: null, begins: null });
     // by what they say: { count, first, last, machine }
     this.lines = new Map();
   }
@@ -79,7 +76,7 @@ export class Follower {
   add({ timestamp, instance, message }) {
     const at = String(timestamp).slice(0, 19);
     if (this.begins === null || at < this.begins) this.begins = at;
-    const kept = this.keep(String(message));
+    const kept = keep(String(message));
     if (kept === null) return;
     const says = scrub(kept).replace(/\s+/g, " ").trim().slice(0, LONGEST_LINE);
     // the same thing at another time is the same line

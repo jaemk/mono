@@ -1,6 +1,6 @@
 // What a session gets to go by: it has no way into Fly itself (WATCH-5).
 
-import { APP, DB, role } from "./checks.mjs";
+import { APP, DB, DB_APP } from "./checks.mjs";
 import { scrub } from "./logs.mjs";
 
 const HOUR = 60 * 60_000;
@@ -10,15 +10,22 @@ const STEP = 600;
 
 const at = (ms) => `${new Date(ms).toISOString().slice(0, 16)}Z`;
 
+const ofDb = (name, more = "") => `${name}{app="${DB_APP}"${more}}`;
 const SERIES = [
-  ["share of memory free", `fly_instance_memory_mem_available{app=~"${DB}|${APP}"} / fly_instance_memory_mem_total{app=~"${DB}|${APP}"}`],
-  ["percent of the time spent waiting on memory", `fly_instance_memory_pressure_some{app="${DB}",pressure_duration="avg60"}`],
-  ["share of disk free", `fly_instance_filesystem_blocks_avail{app="${DB}",mount="/data"} / fly_instance_filesystem_blocks{app="${DB}",mount="/data"}`],
-  ["load over 5 minutes", `fly_instance_load_average{app="${DB}",minutes="5"}`],
-  ["open connections", `sum by (instance) (pg_stat_activity_count{app="${DB}"})`],
-  ["bytes of log kept for a replica", `max by (instance) (pg_replication_slots_pg_wal_lsn_diff{app="${DB}"})`],
-  ["replicas that follow", `count by (instance) (pg_stat_replication_pg_wal_lsn_diff{app="${DB}",state="streaming"})`],
-  ["seconds since the log was last put in the backup", `pg_stat_archiver_last_archive_age{app="${DB}"}`],
+  [`share of memory free on ${APP}`, `fly_instance_memory_mem_available{app="${APP}"} / fly_instance_memory_mem_total{app="${APP}"}`],
+  [`percent of the time spent waiting on memory on ${APP}`, `fly_instance_memory_pressure_some{app="${APP}",pressure_duration="avg60"}`],
+  [`which machine of ${DB} is the primary`, ofDb("patroni_primary")],
+  ["whether postgres runs", ofDb("patroni_postgres_running")],
+  ["replicas that follow", ofDb("pg_downstream_count", ',state="streaming"')],
+  ["bytes that the replica is behind", `max by (instance) (${ofDb("pg_repl_replay_diff")})`],
+  ["open connections, by who has them", `sum by (instance, datname) (${ofDb("pg_db_numbackends")}) > 0`],
+  ["seconds that the oldest transaction is open", `max by (instance) (${ofDb("pg_activity_max_tx_duration")})`],
+  ["transactions a second", `sum by (instance) (rate(${ofDb("pg_db_xact_total")}[10m]))`],
+  ["deadlocks in ten minutes", `sum by (instance) (increase(${ofDb("pg_db_deadlocks")}[10m]))`],
+  ["bytes kept", `sum by (instance) (${ofDb("pg_size_bytes")})`],
+  ["seconds since the log was last put in the backup", `time() - ${ofDb("pg_archiver_finish_time")}`],
+  ["failed tries to put the log in the backup, all together", ofDb("pg_archiver_failed_count")],
+  ["when postgres started, in seconds since 1970", ofDb("pg_boot_time")],
   ["answers of 5xx in ten minutes", `sum(increase(fly_edge_http_responses_count{app="${APP}",status=~"5.."}[10m]))`],
   ["all answers in ten minutes", `sum(increase(fly_edge_http_responses_count{app="${APP}"}[10m]))`],
 ];
@@ -36,10 +43,11 @@ export function line({ metric, values }) {
   }
   const end = values.at(-1);
   if (end) parts.push(`(until ${new Date(end[0]).toISOString().slice(11, 16)})`);
-  return `${metric.instance ?? "all"}: ${parts.join(" ")}`;
+  const who = [metric.instance, metric.datname].filter(Boolean).join(" ");
+  return `${who || "all"}: ${parts.join(" ")}`;
 }
 
-function machines(app, all) {
+function machines(all) {
   return all.map((m) => {
     const events = (m.events ?? [])
       .slice(0, 5)
@@ -48,10 +56,9 @@ function machines(app, all) {
       const says = c.status === "passing" ? "" : ` since ${c.updated_at}: ${scrub(c.output ?? "").slice(0, 600)}`;
       return `  check ${c.name}: ${c.status}${says}`;
     });
-    const what = app === DB ? `, ${role(m).slice(0, 80)}` : "";
     const { cpus, cpu_kind: kind, memory_mb: mb } = m.config?.guest ?? {};
     return [
-      `${m.id} ${m.region} ${m.state}${what}, host ${m.host_status}, ${kind} ${cpus} cpus ${mb} MB, version ${(m.image_ref?.tag ?? "").slice(-12)}`,
+      `${m.id} ${m.region} ${m.state}, host ${m.host_status}, ${kind} ${cpus} cpus ${mb} MB, version ${(m.image_ref?.tag ?? "").slice(-12)}`,
       ...checks,
       `  events: ${events.join("; ")}`,
     ].join("\n");
@@ -72,11 +79,10 @@ const known = (seen, source, lines) => () => {
   return lines(seen[source].value);
 };
 
-/** The last lines of dmesg, but for what every start prints in its first seconds. */
-export function kernel(said) {
-  const later = said.split("\n").filter((l) => Number(/^\[\s*(\d+\.\d+)\]/.exec(l)?.[1]) > 10);
-  return later.length ? later.slice(-40) : ["nothing since it started"];
-}
+/** What Fly says about the cluster, without its addresses and who owns it. */
+const cluster = (c) => [
+  `${c.status}, plan ${c.plan}, ${c.region}, ${c.replicas} replicas, ${c.cpu_kind} ${c.cpus} cpus ${c.memory_mb} MB, ${c.disk_size_gb} GB disk, postgres ${c.pg_major_version}`,
+];
 
 /** The end of `text`, which has the latest, in `most` characters. */
 const ending = (text, most) =>
@@ -84,16 +90,6 @@ const ending = (text, most) =>
 
 /** The text that a session is started with. */
 export async function evidence({ told, state, seen, fly, followers, now }) {
-  const dmesg = async () => {
-    const up = seen.db.value?.filter((m) => m.state === "started") ?? [];
-    const parts = await Promise.all(
-      up.map(async (m) => {
-        const said = await settled(async () => kernel(await fly.dmesg(DB, m.id)));
-        return `${m.id}:\n${scrub(said)}`;
-      }),
-    );
-    return parts;
-  };
   const metrics = async () => {
     const parts = SERIES.map(async ([name, query]) => {
       const lines = async () => (await fly.range(query, now - 6 * HOUR, now, STEP)).map(line);
@@ -107,12 +103,16 @@ export async function evidence({ told, state, seen, fly, followers, now }) {
     ["What can't be read now", 2000, () => Object.entries(seen).flatMap(([name, { why }]) => (why === undefined ? [] : [`${name}: ${why}`]))],
     ["Pages, and what they answer", 1500, known(seen, "pages", (v) => Object.entries(v).map(([url, said]) => `${url} ${said}`))],
     ["Whether each site's database answers and takes writes", 1000, known(seen, "databases", (v) => Object.entries(v).map(([name, ok]) => `${name} ${ok}`))],
-    [`Machines of ${DB}`, 6000, known(seen, "db", (v) => machines(DB, v))],
-    [`Machines of ${APP}`, 4000, known(seen, "app", (v) => machines(APP, v))],
+    [`The database cluster ${DB}`, 1000, known(seen, "db", cluster)],
+    [`Machines of ${APP}`, 4000, known(seen, "app", machines)],
     [`Releases of ${APP}, the last one first`, 1000, known(seen, "releases", (v) => v.map((r) => `v${r.version} ${r.status} ${r.createdAt}`))],
-    [`Backups of ${DB}, by when they started`, 1500, known(seen, "backups", (v) => v.slice(-12).map((b) => `${b.backup_id} ${b.status}`))],
-    ["Metrics of the last 6 hours, every 10 minutes, by machine", 14_000, metrics],
-    [`The end of dmesg on ${DB}`, 8000, dmesg],
+    [`Backups of ${DB}, by when they started`, 1500, known(seen, "backups", (v) =>
+      v
+        .map((b) => `${b.started_at} ${b.type} ${b.status}`)
+        .sort()
+        .slice(-12),
+    )],
+    ["Metrics of the last 6 hours, every 10 minutes, by machine", 20_000, metrics],
     ...followers.map((f) => [`Trouble in the log of ${f.app}, ${f.reach(now - 6 * HOUR)}`, 7000, () => f.text(now - 6 * HOUR)]),
   ];
   const parts = await Promise.all(
