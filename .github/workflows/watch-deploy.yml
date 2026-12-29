@@ -1,0 +1,49 @@
+name: watch deploy
+
+# Deploys kom-watch when a merge changes what runs there (spec/watch.md, WATCH-10). Fly's own
+# integration deploys only kom-mono. The token is from `bash bin/watch-setup.sh github`.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "watch/*.mjs"
+      - "!watch/*.test.mjs"
+      - "watch/Dockerfile*"
+      - "watch/fly.toml"
+      - ".github/workflows/watch-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one at a time, and one that has begun is finished
+concurrency:
+  group: watch-deploy
+  cancel-in-progress: false
+
+jobs:
+  watcher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # its secrets are only for runs on main
+    environment: kom-watch
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: test
+        run: node --test 'watch/*.test.mjs'
+      # by commit, as what it installs is given the token (this is 1.6)
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
+      - name: deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.KOM_WATCH_DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "::error::no token for Fly: run bash bin/watch-setup.sh github"
+            exit 1
+          fi
+          bash bin/watch-setup.sh deploy
+      - name: the watcher is watching
+        run: node bin/watch-check.mjs --again

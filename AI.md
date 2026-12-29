@@ -59,8 +59,8 @@ the watcher is gone.
 Fly deploys every push to main (the app's GitHub integration), so merging a PR is the release.
 
 `watch/` is another Fly app, `kom-watch`, which emails and starts a Claude session when a site or the
-database is in trouble (`spec/watch.md`). A push does not deploy it: run `bash bin/watch-setup.sh deploy`
-after a change. A new site with a database goes in `SITES` in `watch/checks.mjs`, and one with its own host
+database is in trouble (`spec/watch.md`). `.github/workflows/watch-deploy.yml` deploys it when a merge
+changes what runs there. A new site with a database goes in `SITES` in `watch/checks.mjs`, and one with its own host
 in `PAGES`.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs

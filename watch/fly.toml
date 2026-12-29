@@ -1,5 +1,5 @@
-# kom-watch, which looks after kom-mono and its database (spec/watch.md). Deployed by hand, from the
-# repository's root: bash bin/watch-setup.sh deploy
+# kom-watch, which looks after kom-mono and its database (spec/watch.md). A merge that changes it
+# deploys it (.github/workflows/watch-deploy.yml). By hand: bash bin/watch-setup.sh deploy
 app = "kom-watch"
 # not where the database and the sites' first machine are, so that it can tell of trouble there
 primary_region = "sjc"
