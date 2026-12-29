@@ -18,6 +18,13 @@ timeouts belong to a session. Postgres takes 112 connections and needs about 20 
 pools and dedicated connections are at most 34. A pool replaces a connection after 10 minutes and
 closes one that nothing used for 5, before Fly's proxy does.
 
+## Backups
+
+### DB-6
+Fly backs `kom-pg` up by itself, archives its log as it goes, and keeps both for 10 days. `fly mpg restore`
+makes a new cluster from a backup or as of a moment (`watch/runbook.md`). The watcher tells when the last
+good backup is over 26 hours old and when the log isn't archived (`spec/watch.md`, WATCH-2).
+
 ## Backups of `kom-db`
 
 ### DB-1

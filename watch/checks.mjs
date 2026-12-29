@@ -1,12 +1,12 @@
 // What the watcher looks at each round, and when that is a problem (spec/watch.md, WATCH-2). The limits
-// are from the week of kom-db's outages, December 2026; checks.test.mjs has the readings.
+// of memory are from the outages of December 2026; checks.test.mjs has the readings.
 
-import { setTimeout as sleep } from "node:timers/promises";
-import { judge as judgeBackups, listBackups } from "../bin/backup-check.mjs";
-
-const MINUTE = 60_000;
+const HOUR = 60 * 60_000;
 const LONGEST = 15_000;
-export const DB = "kom-db";
+/** The postgres cluster that Fly manages, and what its metrics call it. */
+export const CLUSTER = "kyzl60x3ekl0pj9g";
+export const DB = "kom-pg";
+export const DB_APP = "fly-mpg-rdwappz52iqgljej";
 export const APP = "kom-mono";
 const DATABASES = "https://kominick.com/status/databases";
 
@@ -19,32 +19,42 @@ export const PAGES = [
 ];
 /** The sites that keep something. */
 export const SITES = ["komino", "nod", "paste", "spot", "threeway", "tidepool"];
-export const DB_MACHINES = 3;
+/** A primary and a replica. */
+export const DB_MACHINES = 2;
 
 /** The least share of memory free. Healthy machines had 0.19 or more, the ailing ones 0.02 to 0.11. */
 export const LEAST_MEMORY = 0.15;
 /** The most percent of a minute spent waiting on memory. Healthy: up to 24, ailing: 40 to 100. */
 export const MOST_PRESSURE = 40;
-export const LEAST_DISK = 0.25;
-/** The most log that the primary keeps for a replica, in bytes. Healthy: up to 8 MB, cut off: 5.6 GB. */
-export const MOST_KEPT_LOG = 256 * 2 ** 20;
-/** The most seconds since a piece of the log was last put in the backup. Healthy: up to 60. */
+/** The most bytes that the cluster keeps on a machine, of the 10 GB that it began with. */
+export const MOST_STORED = 7.5 * 2 ** 30;
+/** The most bytes that a replica is behind. */
+export const MOST_BEHIND = 256 * 2 ** 20;
+/** The most connections, as a share of those that postgres takes. */
+export const MOST_CONNECTIONS = 0.8;
+/** The most seconds since a piece of the log was last put in the backup. Up to 330 when nothing is written. */
 export const MOST_ARCHIVE_AGE = 15 * 60;
+/** The most hours since the last good backup began. */
+export const MOST_BACKUP_AGE = 26;
 
-const BACKUPS_KEPT = 30 * MINUTE;
-const BACKUPS_AGAIN = 5 * MINUTE;
-
-export const METRICS = `{app=~"${DB}|${APP}",__name__=~"${[
+const named = (app, ...names) => `{app="${app}",__name__=~"${names.join("|")}"}`;
+export const METRICS = named(
+  APP,
   "fly_instance_memory_mem_available",
   "fly_instance_memory_mem_total",
   "fly_instance_memory_pressure_some",
-  "fly_instance_filesystem_blocks",
-  "fly_instance_filesystem_blocks_avail",
-  "pg_up",
-  "pg_stat_replication_pg_wal_lsn_diff",
-  "pg_replication_slots_pg_wal_lsn_diff",
-  "pg_stat_archiver_last_archive_age",
-].join("|")}"}`;
+);
+export const DB_METRICS = named(
+  DB_APP,
+  "patroni_postgres_running",
+  "patroni_primary",
+  "pg_archiver_finish_time",
+  "pg_db_numbackends",
+  "pg_downstream_count",
+  "pg_repl_replay_diff",
+  "pg_setting_max_connections",
+  "pg_size_bytes",
+);
 
 const percent = (share) => `${Math.round(share * 100)}%`;
 const list = (parts) => (parts.length ? parts.join("; ") : null);
@@ -70,33 +80,24 @@ async function databases(fetcher) {
 }
 
 /** The sources, by name: each gives what its checks need, or throws when it can't be told. */
-export function sources({ fetcher = fetch, fly, exec, now = Date.now }) {
-  // Listing the backups starts a program on one of kom-db's machines, so not every round. It can
-  // take minutes when they are in trouble, so the rounds go on meanwhile with what was listed before.
-  let backups = { err: new Error("they aren't listed yet"), until: 0 };
-  let listing = null;
-  const listed = async () => {
-    const first = backups.until === 0;
-    if (now() >= backups.until && !listing) {
-      listing = listBackups(fetcher, exec).then(
-        (value) => (backups = { value, until: now() + BACKUPS_KEPT }),
-        (err) => (backups = { err, until: now() + BACKUPS_AGAIN }),
-      );
-      listing.finally(() => (listing = null));
-    }
-    if (first) await Promise.race([listing, sleep(LONGEST * 2, null, { ref: false })]);
-    if (backups.err) throw backups.err;
-    return backups.value;
-  };
+export function sources({ fetcher = fetch, fly }) {
   return {
     pages: async () =>
       Object.fromEntries(await Promise.all(PAGES.map(async (url) => [url, await page(fetcher, url)]))),
     databases: () => databases(fetcher),
-    db: () => fly.machines(DB),
+    db: () => fly.cluster(CLUSTER),
     app: () => fly.machines(APP),
     releases: () => fly.releases(APP),
     metrics: () => fly.latest(METRICS),
-    backups: listed,
+    dbMetrics: async () => {
+      const found = await fly.latest(DB_METRICS);
+      // without these a check would find no primary where there is one
+      for (const name of ["patroni_primary", "patroni_postgres_running"]) {
+        if (!found.some((s) => s.metric.__name__ === name)) throw new Error(`${name} is missing`);
+      }
+      return found;
+    },
+    backups: () => fly.backups(CLUSTER),
   };
 }
 
@@ -116,39 +117,48 @@ export async function look(from) {
 
 // --- what is a problem ---
 
-/** The values of one metric, with the share it is of another when `of` is given. */
-function values(metrics, app, name, of) {
-  const named = (n) => metrics.filter(({ metric: m }) => m.app === app && m.__name__ === n);
-  const key = ({ metric: m }) => `${m.instance} ${m.mount ?? ""}`;
-  const whole = of && new Map(named(of).map((s) => [key(s), s.value]));
-  return named(name)
-    .map((s) => ({ ...s.metric, value: of ? s.value / whole.get(key(s)) : s.value }))
-    .filter((s) => Number.isFinite(s.value));
-}
+/** The values of one metric, each with its labels. */
+const values = (metrics, name) =>
+  metrics
+    .filter((s) => s.metric.__name__ === name && Number.isFinite(s.value))
+    .map((s) => ({ ...s.metric, value: s.value }));
 
-const memory = (app) => (metrics) => {
-  const free = values(metrics, app, "fly_instance_memory_mem_available", "fly_instance_memory_mem_total")
-    .filter((s) => s.value < LEAST_MEMORY)
-    .map((s) => `${app} ${s.instance} has ${percent(s.value)} of its memory free`);
-  const waits = values(metrics, app, "fly_instance_memory_pressure_some")
+const memory = (metrics) => {
+  const total = new Map(values(metrics, "fly_instance_memory_mem_total").map((s) => [s.instance, s.value]));
+  const free = values(metrics, "fly_instance_memory_mem_available")
+    .map((s) => ({ ...s, share: s.value / total.get(s.instance) }))
+    .filter((s) => s.share < LEAST_MEMORY)
+    .map((s) => `${APP} ${s.instance} has ${percent(s.share)} of its memory free`);
+  const waits = values(metrics, "fly_instance_memory_pressure_some")
     .filter((s) => s.pressure_duration === "avg60" && s.value > MOST_PRESSURE)
-    .map((s) => `${app} ${s.instance} spends ${Math.round(s.value)}% of its time waiting on memory`);
+    .map((s) => `${APP} ${s.instance} spends ${Math.round(s.value)}% of its time waiting on memory`);
   return list([...free, ...waits]);
 };
 
-const failing = (app) => (machines) =>
+const failing = (machines) =>
   list(
     machines
       .filter((m) => m.state === "started")
       .flatMap((m) => {
-        const checks = (m.checks ?? []).filter((c) => c.status === "critical").map((c) => c.name);
-        return checks.length ? [`${app} ${m.id} fails its checks: ${checks.join(", ")}`] : [];
+        const failed = (m.checks ?? []).filter((c) => c.status === "critical").map((c) => c.name);
+        return failed.length ? [`${APP} ${m.id} fails its checks: ${failed.join(", ")}`] : [];
       }),
   );
 
-/** Which of a kom-db machine's roles its check says: primary, replica, or something worse. */
-export const role = (machine) =>
-  (machine.checks ?? []).find((c) => c.name === "role")?.output?.trim() ?? "unknown";
+/** The sum of one of the cluster's metrics on each of its machines. */
+function byMachine(metrics, name, which = () => true) {
+  const sums = new Map();
+  for (const s of values(metrics, name).filter(which)) sums.set(s.instance, (sums.get(s.instance) ?? 0) + s.value);
+  return sums;
+}
+
+/** The machines that say they are the primary. */
+const primaries = (metrics) =>
+  values(metrics, "patroni_primary")
+    .filter((s) => s.value === 1)
+    .map((s) => s.instance);
+
+const gigabytes = (bytes) => `${(bytes / 2 ** 30).toFixed(1)} GB`;
 
 const CHECKS = [
   ...PAGES.map((url) => ({
@@ -167,90 +177,92 @@ const CHECKS = [
     },
   },
   {
-    id: "db machines",
+    id: "db cluster",
     source: "db",
     rounds: 5,
-    judge: (machines) => {
-      const up = machines.filter((m) => m.state === "started").length;
-      const lost = machines.filter((m) => (m.host_status ?? "ok") !== "ok").map((m) => m.id);
-      return list([
-        ...(up < DB_MACHINES ? [`${DB} has ${up} of ${DB_MACHINES} machines running`] : []),
-        ...(lost.length ? [`Fly can't reach the host of ${DB} ${lost.join(", ")}`] : []),
-      ]);
-    },
+    judge: ({ status }) => (status === "ready" ? null : `Fly says that ${DB} is ${status}`),
   },
-  { id: "db checks", source: "db", rounds: 5, judge: failing(DB) },
   {
     id: "db primary",
-    source: "db",
-    rounds: 5,
-    judge: (machines) => {
-      const up = machines.filter((m) => m.state === "started");
-      const odd = up.filter((m) => !["primary", "replica"].includes(role(m)));
-      const primaries = up.filter((m) => role(m) === "primary").length;
-      return list([
-        ...(primaries === 1 ? [] : [`${DB} has ${primaries} primaries`]),
-        // what a check says there can be anything
-        ...(odd.length ? [`${DB} ${odd.map((m) => m.id).join(", ")} is neither primary nor replica`] : []),
-      ]);
-    },
-  },
-  { id: "db memory", source: "metrics", rounds: 5, judge: memory(DB) },
-  {
-    id: "db disk",
-    source: "metrics",
-    rounds: 5,
-    judge: (metrics) =>
-      list(
-        values(metrics, DB, "fly_instance_filesystem_blocks_avail", "fly_instance_filesystem_blocks")
-          .filter((s) => s.mount === "/data" && s.value < LEAST_DISK)
-          .map((s) => `${DB} ${s.instance} has ${percent(s.value)} of its disk free`),
-      ),
-  },
-  {
-    id: "db replicas",
-    source: "metrics",
+    source: "dbMetrics",
     // a machine's last values stay for five minutes after it is gone
     rounds: 10,
     judge: (metrics) => {
-      const up = values(metrics, DB, "pg_up").filter((s) => s.value !== 1);
-      const following = new Set(
-        values(metrics, DB, "pg_stat_replication_pg_wal_lsn_diff")
-          .filter((s) => s.state === "streaming")
-          .map((s) => s.application_name),
-      ).size;
-      const kept = values(metrics, DB, "pg_replication_slots_pg_wal_lsn_diff").filter(
-        (s) => s.value > MOST_KEPT_LOG,
-      );
+      const count = primaries(metrics).length;
+      return count === 1 ? null : `${DB} has ${count} primaries`;
+    },
+  },
+  {
+    id: "db replicas",
+    source: "dbMetrics",
+    rounds: 10,
+    judge: (metrics) => {
+      const running = values(metrics, "patroni_postgres_running").filter((s) => s.value === 1).length;
+      const following = [...byMachine(metrics, "pg_downstream_count", (s) => s.state === "streaming").values()];
+      const most = Math.max(0, ...following);
       return list([
-        ...up.map((s) => `postgres doesn't answer on ${DB} ${s.instance}`),
-        ...(following < DB_MACHINES - 1 ? [`${following} of ${DB_MACHINES - 1} replicas follow ${DB}'s primary`] : []),
-        ...kept.map((s) => `${DB} ${s.instance} keeps ${(s.value / 2 ** 30).toFixed(1)} GB of log for a replica`),
+        ...(running < DB_MACHINES ? [`postgres runs on ${running} of ${DB_MACHINES} machines of ${DB}`] : []),
+        ...(most < DB_MACHINES - 1 ? [`${most} of ${DB_MACHINES - 1} replicas follow ${DB}'s primary`] : []),
+        ...values(metrics, "pg_repl_replay_diff")
+          .filter((s) => s.value > MOST_BEHIND)
+          .map((s) => `${DB}'s replica ${s.appname} is ${gigabytes(s.value)} behind`),
       ]);
     },
   },
   {
-    id: "db archive",
-    source: "metrics",
+    id: "db connections",
+    source: "dbMetrics",
+    rounds: 5,
+    judge: (metrics) => {
+      const most = new Map(values(metrics, "pg_setting_max_connections").map((s) => [s.instance, s.value]));
+      return list(
+        [...byMachine(metrics, "pg_db_numbackends")]
+          .filter(([id, count]) => count > most.get(id) * MOST_CONNECTIONS)
+          .map(([id, count]) => `${DB} ${id} has ${count} of its ${most.get(id)} connections open`),
+      );
+    },
+  },
+  {
+    id: "db disk",
+    source: "dbMetrics",
     rounds: 5,
     judge: (metrics) =>
       list(
-        values(metrics, DB, "pg_stat_archiver_last_archive_age")
-          .filter((s) => s.value > MOST_ARCHIVE_AGE)
-          .map((s) => `${DB} ${s.instance} last put its log in the backup ${Math.round(s.value / 60)} minutes ago`),
+        [...byMachine(metrics, "pg_size_bytes")]
+          .filter(([, size]) => size > MOST_STORED)
+          .map(([id, size]) => `${DB} ${id} keeps ${gigabytes(size)}`),
       ),
+  },
+  {
+    id: "db archive",
+    source: "dbMetrics",
+    rounds: 5,
+    judge: (metrics, now) => {
+      // a replica still has the time from when it was the primary
+      const archives = primaries(metrics);
+      return list(
+        values(metrics, "pg_archiver_finish_time")
+          .filter((s) => archives.includes(s.instance))
+          .map((s) => ({ ...s, age: now / 1000 - s.value }))
+          .filter((s) => s.age > MOST_ARCHIVE_AGE)
+          .map((s) => `${DB} ${s.instance} last put its log in the backup ${Math.round(s.age / 60)} minutes ago`),
+      );
+    },
   },
   {
     id: "db backup",
     source: "backups",
     rounds: 3,
     judge: (backups, now) => {
-      const { ok, says } = judgeBackups(backups, now);
-      return ok ? null : says;
+      const good = backups.filter((b) => b.status === "completed").map((b) => Date.parse(b.started_at));
+      if (good.length === 0) return `${DB} has no good backup`;
+      const hours = (now - Math.max(...good)) / HOUR;
+      if (Number.isNaN(hours)) throw new Error("a backup doesn't say when it began");
+      return hours > MOST_BACKUP_AGE ? `${DB}'s last good backup is ${hours.toFixed(1)} hours old` : null;
     },
   },
-  { id: "app checks", source: "app", rounds: 5, judge: failing(APP) },
-  { id: "app memory", source: "metrics", rounds: 5, judge: memory(APP) },
+  { id: "app checks", source: "app", rounds: 5, judge: failing },
+  { id: "app memory", source: "metrics", rounds: 5, judge: memory },
   {
     id: "app release",
     source: "releases",
@@ -274,10 +286,11 @@ const CHECKS = [
 const NAMES = {
   pages: "the pages",
   databases: "whether the databases answer",
-  db: `the machines of ${DB}`,
+  db: `the state of ${DB}`,
   app: `the machines of ${APP}`,
   releases: `the releases of ${APP}`,
-  metrics: "Fly's metrics",
+  metrics: `the metrics of ${APP}`,
+  dbMetrics: `the metrics of ${DB}`,
   backups: `the backups of ${DB}`,
 };
 

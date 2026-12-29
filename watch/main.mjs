@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { APP, DB, look, results, sources } from "./checks.mjs";
+import { APP, look, results, sources } from "./checks.mjs";
 import { evidence } from "./evidence.mjs";
 import { fly as flyApi } from "./fly.mjs";
 import { fresh, news, sent, step, wantsSession } from "./incidents.mjs";
@@ -26,9 +26,9 @@ export class Watcher {
     Object.assign(this, { env, fetcher, now, log, looked: now() });
     this.file = env.STATE_FILE ?? "/data/state.json";
     this.state = this.load();
-    this.fly = flyApi({ fetcher, read: env.FLY_READ_TOKEN, exec: env.FLY_EXEC_TOKEN });
-    this.sources = sources({ fetcher, fly: this.fly, exec: env.FLY_EXEC_TOKEN, now });
-    this.followers = [new Follower(this.fly, DB, "database"), new Follower(this.fly, APP, "app")];
+    this.fly = flyApi({ fetcher, read: env.FLY_READ_TOKEN });
+    this.sources = sources({ fetcher, fly: this.fly });
+    this.followers = [new Follower(this.fly, APP)];
   }
 
   load() {

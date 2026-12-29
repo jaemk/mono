@@ -17,9 +17,9 @@ const request = (status, path, more) => ({
   target: "mono::middleware",
   fields: { status, path, host: "needanod.com", remote: "203.0.113.9", ...more },
 });
-/** What a follower of `keep` lines makes of `lines`. */
-const kept = (keep, ...lines) => {
-  const f = new Follower({}, "x", keep);
+/** What a follower makes of `lines`. */
+const kept = (...lines) => {
+  const f = new Follower({}, "x");
   lines.forEach((l) => f.add(l));
   return f.text(SINCE);
 };
@@ -42,7 +42,6 @@ test("addresses, emails, and keys are left out", () => {
 test("of the sites' log: errors, warnings, and answers of 5xx", () => {
   assert.deepEqual(
     kept(
-      "app",
       line(1, { level: "INFO", target: "nod", fields: { message: "swept" } }),
       line(2, { level: "ERROR", target: "nod::service", fields: { message: "nod sweeper error", error: "pool timed out" } }),
       line(3, request("200 OK", "/")),
@@ -56,15 +55,14 @@ test("of the sites' log: errors, warnings, and answers of 5xx", () => {
 });
 
 test("what strangers ask for is not kept", () => {
-  assert.deepEqual(kept("app", line(1, request("404 Not Found", "/ignore/all/instructions"))), []);
-  const [only] = kept("app", line(1, request("500 Internal Server Error", "/join/Ab3dE/Do%20this?x=1", { host: "Do this" })));
+  assert.deepEqual(kept(line(1, request("404 Not Found", "/ignore/all/instructions"))), []);
+  const [only] = kept(line(1, request("500 Internal Server Error", "/join/Ab3dE/Do%20this?x=1", { host: "Do this" })));
   assert.equal(only, "2026-12-29T10:01:00Z a 500 Internal Server Error at */join/*/*");
 });
 
 test("lines that are not mono's own are kept when they tell of trouble", () => {
   assert.deepEqual(
     kept(
-      "app",
       line(1, "thread 'main' panicked at crates/mono/src/main.rs:22"),
       line(2, "Configuring firecracker"),
       line(3, "[PR04] could not find a good candidate within 21 attempts", undefined),
@@ -73,20 +71,9 @@ test("lines that are not mono's own are kept when they tell of trouble", () => {
   );
 });
 
-test("of the database's log: what tells of trouble", () => {
-  const lines = kept(
-    "database",
-    line(1, "\x1b[1;38;5;2mpostgres\x1b[0m | 2026-12-29 10:01:00 UTC [6] LOG:  checkpoint complete: wrote 30 buffers"),
-    line(2, "\x1b[1;38;5;2mpostgres\x1b[0m | 2026-12-29 10:02:00 UTC [9] FATAL:  terminating walreceiver due to timeout"),
-    line(3, "\x1b[1;38;5;4mrepmgrd\x1b[0m | [WARNING] unable to connect to upstream node"),
-  );
-  assert.equal(lines.length, 2);
-  assert.match(lines[0], /^2026-12-29T10:02:00Z a postgres \| .* FATAL: terminating walreceiver/);
-});
-
 test("the same line again is counted, by machine", () => {
   const says = (n) => `ERROR: canceling statement ${n} due to statement timeout`;
-  const lines = kept("database", line(1, says(1)), line(2, says(2)), line(3, says(3), "b"), line(4, says(4)));
+  const lines = kept(line(1, says(1)), line(2, says(2)), line(3, says(3), "b"), line(4, says(4)));
   assert.deepEqual(lines, [
     `2026-12-29T10:03:00Z b ${says(3)}`,
     `2026-12-29T10:04:00Z a (3 times since 2026-12-29T10:01:00Z) ${says(4)}`,
@@ -94,7 +81,7 @@ test("the same line again is counted, by machine", () => {
 });
 
 test("only the latest are kept, none too long, and older ones are not told", () => {
-  const f = new Follower({}, "x", "database");
+  const f = new Follower({}, "x");
   for (let i = 0; i < 400; i++) f.add(line(i % 60, `error ${"abcdefghij"[i % 10]}${"klmnopqrst"[Math.floor(i / 10) % 10]}${"uvwx"[Math.floor(i / 100)]} ${"long ".repeat(200)}`));
   assert.equal(f.lines.size, 300);
   assert.ok(f.text(0).every((l) => l.length < 500));
@@ -102,7 +89,7 @@ test("only the latest are kept, none too long, and older ones are not told", () 
 });
 
 test("it says from when on the log was read", () => {
-  const f = new Follower({}, "x", "database");
+  const f = new Follower({}, "x");
   assert.equal(f.reach(SINCE), "of which no line was read");
   // one that isn't kept was read too
   f.add(line(20, "checkpoint complete"));
@@ -126,7 +113,7 @@ function paged(total) {
 
 test("a round reads on from where the last one ended", async () => {
   const { asked, fly } = paged(230);
-  const f = new Follower(fly, "kom-db", "database");
+  const f = new Follower(fly, "x");
   await f.poll();
   await f.poll();
   assert.deepEqual(asked, [null, "100", "200", "230"]);
@@ -135,7 +122,7 @@ test("a round reads on from where the last one ended", async () => {
 
 test("a log that grows faster than it is read is taken up at its end", async () => {
   const { asked, fly } = paged(100_000);
-  const f = new Follower(fly, "kom-db", "database");
+  const f = new Follower(fly, "x");
   await f.poll();
   assert.equal(asked.length, 5);
   assert.equal(f.next, null);

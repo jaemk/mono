@@ -3,50 +3,65 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DB_MACHINES, PAGES, SITES, look, results, sources } from "./checks.mjs";
+import { APP, DB_APP, PAGES, SITES, look, results, sources } from "./checks.mjs";
 import { fresh, open, step } from "./incidents.mjs";
 
 const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-29T10:00:00Z");
 
-const machine = (id, role, more) => ({
+const machine = (id, more) => ({
   id,
   state: "started",
   host_status: "ok",
   image_ref: { tag: "deployment-1", digest: "sha256:1" },
-  checks: [{ name: "role", status: "passing", output: role }],
+  checks: [{ name: "status", status: "passing" }],
   ...more,
 });
-const metric = (__name__, value, more) => ({
-  metric: { __name__, app: "kom-db", instance: "a", ...more },
-  value,
-});
+const metric = (__name__, value, more) => ({ metric: { __name__, app: APP, instance: "d", ...more }, value });
+const ofDb = (__name__, value, more) => metric(__name__, value, { app: DB_APP, instance: "a", ...more });
 /** What the sources give when all is well. */
 const well = () => ({
   pages: { value: Object.fromEntries(PAGES.map((url) => [url, 200])) },
   databases: { value: Object.fromEntries(SITES.map((name) => [name, true])) },
-  db: { value: [machine("a", "primary"), machine("b", "replica"), machine("c", "replica")] },
-  app: { value: [machine("d"), machine("e", undefined, { state: "stopped" })] },
+  db: { value: { status: "ready", plan: "basic" } },
+  app: { value: [machine("d"), machine("e", { state: "stopped" })] },
   releases: { value: [{ version: 288, status: "complete" }, { version: 287, status: "failed" }] },
   metrics: {
     value: [
-      metric("fly_instance_memory_mem_available", 600),
-      metric("fly_instance_memory_mem_total", 1000),
-      metric("fly_instance_memory_mem_available", 180, { app: "kom-mono", instance: "d" }),
-      metric("fly_instance_memory_mem_total", 250, { app: "kom-mono", instance: "d" }),
+      metric("fly_instance_memory_mem_available", 180),
+      metric("fly_instance_memory_mem_total", 250),
       metric("fly_instance_memory_pressure_some", 3, { pressure_duration: "avg60" }),
       metric("fly_instance_memory_pressure_some", 50_239, { pressure_duration: "total" }),
-      metric("fly_instance_filesystem_blocks_avail", 90, { mount: "/data" }),
-      metric("fly_instance_filesystem_blocks", 100, { mount: "/data" }),
-      metric("pg_up", 1),
-      metric("pg_up", 1, { instance: "b" }),
-      metric("pg_stat_replication_pg_wal_lsn_diff", 0, { state: "streaming", application_name: "b" }),
-      metric("pg_stat_replication_pg_wal_lsn_diff", 0, { state: "streaming", application_name: "c" }),
-      metric("pg_replication_slots_pg_wal_lsn_diff", 8_000_000),
-      metric("pg_stat_archiver_last_archive_age", 60),
     ],
   },
-  backups: { value: [{ backup_id: "20261229T012949", status: "DONE" }] },
+  dbMetrics: {
+    value: [
+      ofDb("patroni_postgres_running", 1),
+      ofDb("patroni_postgres_running", 1, { instance: "b" }),
+      ofDb("patroni_primary", 1),
+      ofDb("patroni_primary", 0, { instance: "b" }),
+      ofDb("pg_archiver_finish_time", NOW / 1000 - 320),
+      // from when it was the primary
+      ofDb("pg_archiver_finish_time", NOW / 1000 - 90_000, { instance: "b" }),
+      ofDb("pg_db_numbackends", 11, { datname: "nod" }),
+      ofDb("pg_db_numbackends", 9, { datname: "komino" }),
+      ofDb("pg_db_numbackends", 10, { datname: "postgres", instance: "b" }),
+      ofDb("pg_downstream_count", 1, { state: "streaming" }),
+      ofDb("pg_downstream_count", 0, { state: "catchup" }),
+      ofDb("pg_downstream_count", 0, { state: "streaming", instance: "b" }),
+      ofDb("pg_repl_replay_diff", 0, { appname: "b" }),
+      ofDb("pg_setting_max_connections", 112),
+      ofDb("pg_setting_max_connections", 112, { instance: "b" }),
+      ofDb("pg_size_bytes", 49_059_519, { datname: "komino" }),
+      ofDb("pg_size_bytes", 2_301_990_259, { datname: "wal" }),
+    ],
+  },
+  backups: {
+    value: [
+      { id: "20261229-041601F", type: "full", status: "completed", started_at: "2026-12-29T04:16:01Z" },
+      { id: "20261228-041601F", type: "full", status: "completed", started_at: "2026-12-28T04:16:01Z" },
+    ],
+  },
 });
 /** The problems when some sources give something else: what each says, by id. */
 const wrong = (change, now = NOW) =>
@@ -56,6 +71,11 @@ const wrong = (change, now = NOW) =>
       .map((r) => [r.id, r.says]),
   );
 const metrics = (...changed) => ({ metrics: { value: [...well().metrics.value, ...changed] } });
+/** The metrics of the cluster, with those that `changed` has instead of the ones of the same name. */
+const db = (...changed) => {
+  const names = new Set(changed.map((s) => s.metric.__name__));
+  return { dbMetrics: { value: [...well().dbMetrics.value.filter((s) => !names.has(s.metric.__name__)), ...changed] } };
+};
 
 test("nothing is wrong when all is well", () => {
   assert.deepEqual(wrong({}), {});
@@ -78,71 +98,76 @@ test("a database that doesn't answer, and one whose site is missing", () => {
   });
 });
 
-test("the database's machines: stopped, on a lost host, failing checks", () => {
-  const db = (...value) => wrong({ db: { value } });
-  const [a, b, c] = well().db.value;
-  assert.deepEqual(db(a, b, { ...c, state: "stopped" }), { "db machines": "kom-db has 2 of 3 machines running" });
-  assert.deepEqual(db(a, b), { "db machines": "kom-db has 2 of 3 machines running" });
-  assert.deepEqual(db(a, b, { ...c, host_status: "unreachable" }), {
-    "db machines": "Fly can't reach the host of kom-db c",
-  });
-  const ill = { ...a, checks: [...a.checks, { name: "vm", status: "critical" }, { name: "pg", status: "critical" }] };
-  assert.deepEqual(db(ill, b, c), { "db checks": "kom-db a fails its checks: vm, pg" });
-  // a stopped one has no checks to pass
-  assert.equal(db({ ...ill, state: "stopped" }, b, c)["db checks"], undefined);
+test("a cluster that Fly calls anything but ready", () => {
+  assert.deepEqual(wrong({ db: { value: { status: "failed" } } }), { "db cluster": "Fly says that kom-pg is failed" });
 });
 
-test("one primary, and nothing but primaries and replicas", () => {
-  const db = (...roles) => wrong({ db: { value: roles.map((role, i) => machine("abc"[i], role)) } });
-  assert.deepEqual(db("replica", "replica", "replica"), { "db primary": "kom-db has 0 primaries" });
-  assert.deepEqual(db("primary", "primary", "replica"), { "db primary": "kom-db has 2 primaries" });
-  // what it says is not repeated
-  assert.deepEqual(db("primary", "replica", "zombie lock detected"), {
-    "db primary": "kom-db c is neither primary nor replica",
+test("one primary", () => {
+  const primary = (a, b) => wrong(db(ofDb("patroni_primary", a), ofDb("patroni_primary", b, { instance: "b" })));
+  assert.deepEqual(primary(0, 0), { "db primary": "kom-pg has 0 primaries" });
+  assert.equal(primary(1, 1)["db primary"], "kom-pg has 2 primaries");
+  // the other one took over, and has put nothing in the backup for a day
+  assert.deepEqual(primary(0, 1), { "db archive": "kom-pg b last put its log in the backup 1500 minutes ago" });
+});
+
+test("a replica that is down, that doesn't follow, or that is far behind", () => {
+  const running = (...up) => ofDb("patroni_postgres_running", up[0], { instance: up[1] });
+  assert.deepEqual(wrong(db(running(1, "a"), running(0, "b"))), {
+    "db replicas": "postgres runs on 1 of 2 machines of kom-pg",
   });
+  assert.deepEqual(wrong(db(ofDb("pg_downstream_count", 0, { state: "streaming" }))), {
+    "db replicas": "0 of 1 replicas follow kom-pg's primary",
+  });
+  assert.deepEqual(wrong(db(ofDb("pg_repl_replay_diff", 5_637_134_392, { appname: "b" }))), {
+    "db replicas": "kom-pg's replica b is 5.2 GB behind",
+  });
+  // with nobody following there is nothing to say how far behind
+  const { value } = db().dbMetrics;
+  const none = value.filter((s) => s.metric.__name__ !== "pg_repl_replay_diff");
+  assert.deepEqual(wrong({ dbMetrics: { value: none } }), {});
+});
+
+test("connections of all databases together that come near to what postgres takes", () => {
+  const open = (nod, komino) =>
+    wrong(db(ofDb("pg_db_numbackends", nod, { datname: "nod" }), ofDb("pg_db_numbackends", komino, { datname: "komino" })));
+  assert.deepEqual(open(44, 45), {});
+  assert.deepEqual(open(45, 45), { "db connections": "kom-pg a has 90 of its 112 connections open" });
+});
+
+test("a disk that fills up, with the log that is kept", () => {
+  const size = [ofDb("pg_size_bytes", 1e9, { datname: "komino" }), ofDb("pg_size_bytes", 7.5e9, { datname: "wal" })];
+  assert.deepEqual(wrong(db(...size)), { "db disk": "kom-pg a keeps 7.9 GB" });
+});
+
+test("a log that no longer reaches the backup", () => {
+  assert.deepEqual(wrong(db(ofDb("pg_archiver_finish_time", NOW / 1000 - 3000))), {
+    "db archive": "kom-pg a last put its log in the backup 50 minutes ago",
+  });
+});
+
+test("a backup that is old, that failed, or that there isn't", () => {
+  const { backups } = well();
+  assert.equal(wrong({}, NOW + 24 * 60 * MINUTE)["db backup"], "kom-pg's last good backup is 29.7 hours old");
+  const failed = { value: backups.value.map((b, i) => (i ? b : { ...b, status: "failed" })) };
+  assert.deepEqual(wrong({ backups: failed }), { "db backup": "kom-pg's last good backup is 29.7 hours old" });
+  assert.deepEqual(wrong({ backups: { value: [] } }), { "db backup": "kom-pg has no good backup" });
+});
+
+test("machines of the sites that fail their checks", () => {
+  const ill = machine("d", { checks: [{ name: "status", status: "critical" }, { name: "other", status: "passing" }] });
+  assert.deepEqual(wrong({ app: { value: [ill] } }), { "app checks": "kom-mono d fails its checks: status" });
+  // a stopped one has no checks to pass
+  assert.deepEqual(wrong({ app: { value: [{ ...ill, state: "stopped" }] } }), {});
 });
 
 test("too little memory, and too long waits for it", () => {
-  const ill = (value, more) => [
-    metric("fly_instance_memory_mem_available", value, more),
-    metric("fly_instance_memory_mem_total", 1000, more),
+  const ill = [
+    metric("fly_instance_memory_mem_available", 100, { instance: "e" }),
+    metric("fly_instance_memory_mem_total", 1000, { instance: "e" }),
   ];
-  assert.deepEqual(wrong(metrics(...ill(60, { instance: "b" }))), {
-    "db memory": "kom-db b has 6% of its memory free",
-  });
-  assert.deepEqual(wrong(metrics(...ill(100, { app: "kom-mono", instance: "e" }))), {
-    "app memory": "kom-mono e has 10% of its memory free",
-  });
-  const waits = metric("fly_instance_memory_pressure_some", 87.6, { instance: "b", pressure_duration: "avg60" });
-  assert.deepEqual(wrong(metrics(waits)), { "db memory": "kom-db b spends 88% of its time waiting on memory" });
-});
-
-test("a disk that fills up", () => {
-  const full = [
-    metric("fly_instance_filesystem_blocks_avail", 20, { instance: "b", mount: "/data" }),
-    metric("fly_instance_filesystem_blocks", 100, { instance: "b", mount: "/data" }),
-  ];
-  assert.deepEqual(wrong(metrics(...full)), { "db disk": "kom-db b has 20% of its disk free" });
-});
-
-test("replicas that don't follow, and the log that is kept for them", () => {
-  const some = well().metrics.value.filter((s) => s.metric.application_name !== "c");
-  assert.deepEqual(wrong({ metrics: { value: some } }), {
-    "db replicas": "1 of 2 replicas follow kom-db's primary",
-  });
-  assert.deepEqual(wrong(metrics(metric("pg_replication_slots_pg_wal_lsn_diff", 5_637_134_392))), {
-    "db replicas": "kom-db a keeps 5.2 GB of log for a replica",
-  });
-  assert.deepEqual(wrong(metrics(metric("pg_up", 0, { instance: "c" }))), {
-    "db replicas": "postgres doesn't answer on kom-db c",
-  });
-});
-
-test("a log that no longer reaches the backup, and a backup that is old", () => {
-  assert.deepEqual(wrong(metrics(metric("pg_stat_archiver_last_archive_age", 3000))), {
-    "db archive": "kom-db a last put its log in the backup 50 minutes ago",
-  });
-  assert.match(wrong({}, NOW + 24 * 60 * MINUTE)["db backup"], /last good backup is 32\.5 hours old/);
+  assert.deepEqual(wrong(metrics(...ill)), { "app memory": "kom-mono e has 10% of its memory free" });
+  const waits = metric("fly_instance_memory_pressure_some", 87.6, { pressure_duration: "avg60" });
+  assert.deepEqual(wrong(metrics(waits)), { "app memory": "kom-mono d spends 88% of its time waiting on memory" });
 });
 
 test("a release that failed, and machines with different versions", () => {
@@ -150,18 +175,19 @@ test("a release that failed, and machines with different versions", () => {
     "app release": "release v289 of kom-mono ended as failed",
   });
   assert.deepEqual(wrong({ releases: { value: [{ version: 289, status: "running" }] } }), {});
-  const app = { value: [machine("d"), machine("e", undefined, { image_ref: { digest: "sha256:2" } })] };
+  const app = { value: [machine("d"), machine("e", { image_ref: { digest: "sha256:2" } })] };
   assert.deepEqual(wrong({ app }), { "app versions": "the machines of kom-mono run 2 different versions" });
 });
 
 test("what can't be read is unknown, and a problem of its own that needs no session", () => {
-  const all = results({ ...well(), metrics: { why: "Fly answered 500" } }, NOW);
+  const all = results({ ...well(), dbMetrics: { why: "Fly answered 500" } }, NOW);
   const of = (id) => all.find((r) => r.id === id);
-  for (const id of ["db memory", "db disk", "db replicas", "db archive", "app memory"]) assert.equal(of(id).ok, null, id);
-  assert.deepEqual(of("sight metrics"), {
-    id: "sight metrics",
+  for (const id of ["db primary", "db replicas", "db connections", "db disk", "db archive"]) assert.equal(of(id).ok, null, id);
+  assert.equal(of("app memory").ok, true);
+  assert.deepEqual(of("sight dbMetrics"), {
+    id: "sight dbMetrics",
     ok: false,
-    says: "the watcher can't read Fly's metrics: Fly answered 500",
+    says: "the watcher can't read the metrics of kom-pg: Fly answered 500",
     rounds: 15,
     session: false,
   });
@@ -169,12 +195,13 @@ test("what can't be read is unknown, and a problem of its own that needs no sess
 
 test("an answer of another form is unknown, not an error", (t) => {
   t.mock.method(console, "error", () => {});
-  const all = results({ ...well(), releases: { value: [] }, db: { value: {} } }, NOW);
-  assert.equal(all.find((r) => r.id === "app release").ok, null);
-  assert.equal(all.find((r) => r.id === "db machines").ok, null);
+  const undated = { value: [{ status: "completed" }] };
+  const all = results({ ...well(), releases: { value: [] }, app: { value: {} }, backups: undated }, NOW);
+  for (const id of ["app release", "app checks", "db backup"]) assert.equal(all.find((r) => r.id === id).ok, null, id);
 });
 
-// --- the outages of December 2026, a value a minute ---
+// --- the outages of December 2026, a value a minute. They were on the machines of the database that the
+// sites had then, and the limits of memory come from them. ---
 
 function replay(name) {
   const { from, series } = JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), "utf8"));
@@ -184,7 +211,7 @@ function replay(name) {
     const now = Date.parse(from) + i * MINUTE;
     const value = series
       .filter((s) => s.values[i] !== null)
-      .map((s) => ({ metric: s.metric, value: s.values[i] }));
+      .map((s) => ({ metric: { ...s.metric, app: APP }, value: s.values[i] }));
     step(state, results({ ...well(), metrics: { value } }, now), now);
     for (const p of open(state)) opened[p.id] ??= { at: new Date(now).toISOString().slice(11, 16), says: p.says };
   }
@@ -194,20 +221,20 @@ function replay(name) {
 test("the outage of 2026-12-28 is noticed within minutes", () => {
   const { opened, state } = replay("outage-2026-12-28");
   // the backup began at 18:59, and the kernel first killed it at 19:09
-  assert.equal(opened["db memory"].at, "19:05");
-  assert.match(opened["db memory"].says, /^kom-db 78414e5f91d9e8 has \d+% of its memory free/);
+  assert.equal(opened["app memory"].at, "19:05");
+  assert.match(opened["app memory"].says, /^kom-mono 78414e5f91d9e8 has \d+% of its memory free/);
   // over by 20:30, with at most a few emails' worth of problems on the way
-  assert.equal(state.problems["db memory"], undefined);
-  assert.ok(state.past.filter((p) => p.id === "db memory").length <= 3);
+  assert.equal(state.problems["app memory"], undefined);
+  assert.ok(state.past.filter((p) => p.id === "app memory").length <= 3);
 });
 
 test("so is that of 2026-12-23", () => {
   const { opened } = replay("outage-2026-12-23");
-  assert.match(opened["db memory"].says, /^kom-db 68352d4a752718 /);
+  assert.match(opened["app memory"].says, /^kom-mono 68352d4a752718 /);
 });
 
 test("a day whose backup fit is no problem of memory", () => {
-  assert.equal(replay("fine-2026-12-26").opened["db memory"], undefined);
+  assert.equal(replay("fine-2026-12-26").opened["app memory"], undefined);
 });
 
 // --- reading ---
@@ -253,36 +280,10 @@ test("the pages and the page about the databases are asked as a visitor would", 
   await assert.rejects(gone.databases(), /the page about the databases answered 502/);
 });
 
-test("the backups are listed every half hour, and no round waits for them but the first", async () => {
-  let now = NOW;
-  let listed = 0;
-  let answer = () => Response.json({ stdout: JSON.stringify({ backups_list: [{ backup_id: String(listed) }] }) });
-  const fetcher = async (url) => {
-    if (url.endsWith("/machines")) return Response.json([{ id: "a", state: "started" }]);
-    listed++;
-    return answer();
-  };
-  const { backups } = sources({ fetcher, fly: {}, exec: "token", now: () => now });
-  assert.deepEqual(await backups(), [{ backup_id: "1" }]);
-  now += 29 * MINUTE;
-  await backups();
-  assert.equal(listed, 1);
-  now += MINUTE;
-  // the older list, while it is asked for again
-  assert.deepEqual(await backups(), [{ backup_id: "1" }]);
-  await new Promise((done) => setTimeout(done, 20));
-  assert.deepEqual(await backups(), [{ backup_id: "2" }]);
-  answer = () => new Response("", { status: 500 });
-  now += 30 * MINUTE;
-  await backups();
-  await new Promise((done) => setTimeout(done, 20));
-  await assert.rejects(backups(), /Fly answered 500/);
-  now += 5 * MINUTE;
-  await assert.rejects(backups());
-  await new Promise((done) => setTimeout(done, 20));
-  assert.equal(listed, 4);
-});
-
-test("the number of machines is the one that the check expects", () => {
-  assert.equal(DB_MACHINES, well().db.value.length);
+test("metrics of the cluster that lack who the primary is can't be read", async () => {
+  const names = ["patroni_primary", "patroni_postgres_running", "pg_size_bytes"];
+  const from = (...some) => sources({ fly: { latest: async () => some.map((name) => ofDb(name, 1)) } }).dbMetrics();
+  assert.equal((await from(...names)).length, 3);
+  await assert.rejects(from("patroni_postgres_running", "pg_size_bytes"), /patroni_primary is missing/);
+  await assert.rejects(from("patroni_primary"), /patroni_postgres_running is missing/);
 });

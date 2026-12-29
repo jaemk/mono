@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set up kom-watch, which looks after the sites and their database (spec/watch.md). In order:
-#   1. bash bin/watch-setup.sh app      # the Fly app, its volume, and its two tokens for Fly
+#   1. bash bin/watch-setup.sh app      # the Fly app, its volume, and its token for Fly
 #   2. bash bin/watch-setup.sh deploy   # build it and start it; again after each change to watch/
 #   3. bash bin/watch-setup.sh alerts   # who it tells: asks for the four values below
 #   4. bash bin/watch-setup.sh try      # one trial alert: a Claude session and an email
@@ -13,18 +13,17 @@
 #   CLAUDE_FIRE_URL     https://claude.ai/code/routines, the task of watch/task.md, Edit, add an API
 #   CLAUDE_FIRE_TOKEN   trigger: its URL, and the token that it generates (shown once)
 #
-# The tokens for Fly are made here and last two years: one reads the organization, the other may only
-# list kom-db's backups and read the kernel's messages there. Running `app` again replaces them; the
-# older ones stay valid until they are revoked (fly tokens list, fly tokens revoke ID).
+# The token for Fly is made here and lasts two years. It reads the organization, which includes what
+# is in the managed databases. Running `app` again replaces it; the older one stays valid until it is
+# revoked (fly tokens list, fly tokens revoke ID).
 # Secrets are never printed or passed as arguments.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP=kom-watch
-DB_APP=kom-db
 ORG=personal
-REGION=iad
+REGION=sjc
 TWO_YEARS=17520h
 MODE="${1:-}"
 
@@ -44,7 +43,7 @@ sure() {
 case "$MODE" in
 app)
     need fly jq
-    sure "Create the Fly app $APP if there is none, and give it two new tokens that read from Fly?"
+    sure "Create the Fly app $APP if there is none, and give it a new token that reads from Fly?"
     if ! fly apps list --json | jq -e --arg app "$APP" 'any(.[]; .Name == $app)' >/dev/null; then
         fly apps create "$APP" --org "$ORG"
     fi
@@ -52,13 +51,11 @@ app)
         # what is in it can be lost: only what was told already
         fly volumes create state -a "$APP" --region "$REGION" --size 1 --scheduled-snapshots=false --yes
     fi
-    # in variables first: a token that could not be made must not empty a secret
+    # in a variable first: a token that could not be made must not empty the secret
     READ="$(fly tokens create readonly --org "$ORG" --name "$APP reads" --expiry "$TWO_YEARS" --json \
         | jq -er .token)"
-    EXEC="$(fly tokens create machine-exec -a "$DB_APP" --name "$APP commands" --expiry "$TWO_YEARS" --json \
-        --command "flexctl backup list --json" --command "dmesg" | jq -er .token)"
-    printf '%s=%s\n' FLY_READ_TOKEN "$READ" FLY_EXEC_TOKEN "$EXEC" | fly secrets import --stage -a "$APP"
-    unset READ EXEC
+    printf 'FLY_READ_TOKEN=%s\n' "$READ" | fly secrets import --stage -a "$APP"
+    unset READ
     echo "==> next: bash bin/watch-setup.sh deploy"
     ;;
 deploy)

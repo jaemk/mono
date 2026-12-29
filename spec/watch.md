@@ -11,19 +11,21 @@ uses each site's own connections. An answer is given again for ten seconds, so a
 databases nothing. `/status` doesn't ask them: it only says that the program runs.
 
 ### WATCH-2
-These are looked at every minute. The limits are in `watch/checks.mjs`, chosen from the week of
-`kom-db`'s outages in December 2026.
+These are looked at every minute. The limits are in `watch/checks.mjs`; those of memory are from the
+outages of December 2026. Fly doesn't show the memory of `kom-pg`'s machines, nor their logs.
 
 | What | Wrong when | Minutes |
 |------|------------|---------|
 | a page of each host: kominick.com, needanod.com, detente.sh, strata.kominick.com | it answers anything but 200 | 3 |
 | the sites' databases (WATCH-1) | one doesn't answer, takes no writes, or is missing | 3 |
-| `kom-db`'s machines | fewer than 3 run, a host is lost, a check fails, or there isn't one primary | 5 |
-| memory, on both apps | under 15% free, or over 40% of a minute spent waiting on it | 5 |
-| disk of `kom-db` | under 25% free | 5 |
-| replicas | postgres is down on a machine, fewer than 2 follow, or the primary keeps over 256 MB of log for one | 10 |
+| `kom-pg` (`spec/database.md`) | Fly calls it anything but ready | 5 |
+| its primary | there isn't exactly one | 10 |
+| its replica | postgres is down on a machine, the replica doesn't follow, or it is over 256 MB behind | 10 |
+| its connections | over 80% of those that postgres takes are open | 5 |
+| its disk | it keeps over 7.5 GB, of the 10 GB it began with | 5 |
 | the log's way into the backup | nothing for 15 minutes | 5 |
-| the last good backup (`spec/database.md`, DB-2) | it is over 26 hours old; listed every half hour | 3 |
+| the last good backup | it is over 26 hours old, or there is none | 3 |
+| memory of `kom-mono` | under 15% free, or over 40% of a minute spent waiting on it | 5 |
 | `kom-mono`'s machines | a check fails | 5 |
 | the last release of `kom-mono` | it failed | 2 |
 | versions on `kom-mono`'s machines | they differ, for longer than a deployment takes | 30 |
@@ -44,11 +46,11 @@ tried again each minute.
 When a problem begins, the watcher first starts a Claude scheduled task through its API trigger, and
 puts the session's link in the email. That is at most one session an hour and 5 in 24 hours, and none
 when all that is wrong is that something can't be read. The session has no way into Fly. The watcher
-gives it what it needs: the problems, the machines with their checks and events, releases, backups, six
-hours of metrics, the kernel's messages on `kom-db`, and what the logs say of trouble. The task's prompt
-is `watch/task.md`. The session gets that first and what the watcher gave as a second message, once it ends
-its turn, so the prompt has it wait. It diagnoses and reports, and changes nothing. `watch/runbook.md` has
-what is known about earlier outages.
+gives it what it needs: the problems, the state of the database cluster, the sites' machines with their
+checks and events, releases, backups, six hours of metrics, and what the sites' log says of trouble. The
+task's prompt is `watch/task.md`. The session gets that first and what the watcher gave as a second message,
+once it ends its turn, so the prompt has it wait. It diagnoses and reports, and changes nothing.
+`watch/runbook.md` has what is known about earlier outages.
 
 ### WATCH-6
 A log has parts that strangers choose, and visitors' addresses. Of requests, only answers of 5xx are kept,
@@ -57,16 +59,16 @@ addresses, email addresses, and what looks like a key are taken out of all of th
 minutes of a log, so what is kept begins when the watcher last started, and the evidence says from when on.
 
 ### WATCH-7
-The watcher runs in another region than what it watches. What it told is in a file on its volume, so
-starting again tells nothing twice. It ends itself when a round hangs for ten minutes, and Fly starts it
-again. `https://kom-watch.fly.dev/` says when it last looked and nothing else. The daily workflow of DB-2
-fails when that is more than ten minutes ago, so GitHub mails when the watcher is gone.
+The watcher runs in sjc: the database and the sites' first machine are in iad. What it told is in a file on
+its volume, so starting again tells nothing twice. It ends itself when a round hangs for ten minutes, and
+Fly starts it again. `https://kom-watch.fly.dev/` says when it last looked and nothing else. The daily
+workflow of DB-2 fails when that is more than ten minutes ago, so GitHub mails when the watcher is gone.
 
 ### WATCH-8
-Its token for reading covers the Fly organization and changes nothing. The other may run two commands on
-`kom-db`'s machines, `flexctl backup list --json` and `dmesg`. Both end after two years, and before that
-the watcher tells that it can't read Fly. The Resend key may only send, and the task's token may only start
-that task. All of them, and the address that is emailed, are secrets of the app.
+Its token for Fly reads the organization and changes nothing. That includes what is in the managed
+databases, which Fly lets such a token query, so it is as private as they are. It ends after two years, and
+before that the watcher tells that it can't read Fly. The Resend key may only send, and the task's token may
+only start that task. All of them, and the address that is emailed, are secrets of the app.
 
 ### WATCH-9
 `bash bin/watch-setup.sh try` sends one alert the whole way, with a session and an email that say it is a
