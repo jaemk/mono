@@ -86,7 +86,10 @@ export async function load(bytes, place = "quonnie") {
   const at = PLACES.indexOf(place);
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const wasm = instance.exports;
-  if (wasm.fields() !== FIELDS.length) throw new Error("tidepool.wasm is of another version");
+  // One from before there were places takes only a time, and would open the pond's pool for any. A page can
+  // get it while a deploy is under way.
+  if (wasm.fields() !== FIELDS.length || wasm.open.length !== 2)
+    throw new Error("tidepool.wasm is of another version");
   const json = (length) =>
     JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.text(), length)));
   wasm.open(0, at);

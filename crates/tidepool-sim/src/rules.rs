@@ -45,7 +45,7 @@ pub const TRAITS: [&str; 11] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum General {
-    /// Below this many degrees sea slugs come and lumpfish leave.
+    /// Below this many degrees sea slugs come to the pond, and lumpfish and roses leave.
     Cold,
     /// From this many degrees horseshoe crabs lay eggs.
     Courting,

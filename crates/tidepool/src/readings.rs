@@ -193,8 +193,8 @@ impl Resources {
     }
 }
 
-/// Keeps a reading of each site for every hour, for as long as the machine runs. Two machines can do so at
-/// once: the first row of an hour stays.
+/// Keeps a reading of each site for every hour, for as long as the machine runs. Two machines can
+/// do so at once: the first row of an hour stays.
 pub fn init(state: State) {
     for site in SITES {
         let state = state.clone();

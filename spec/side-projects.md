@@ -2,8 +2,8 @@
 
 Simulated tide pools in Quonochontaug Pond, Rhode Island, and Monterey, California, the same for
 everyone who looks. Their tides are worked out from NOAA's for the sea there, and they have the weather
-and the water that were measured nearby. The page (`static/tidepool`) works all of it out by itself, with the simulation in
-`crates/tidepool-sim` as wasm. `crates/tidepool` serves it and what it goes by,
+and the water that were measured nearby. The page (`static/tidepool`) works all of it out by itself,
+with the simulation in `crates/tidepool-sim` as wasm. `crates/tidepool` serves it and what it goes by,
 which is in its own database (`TIDEPOOL_DATABASE_URL`, migrations in `migrations/tidepool`), used only
 when `TIDEPOOL_ENABLED=true`. Without it the page shows the pools in average weather.
 
@@ -16,10 +16,11 @@ Removed: the server kept nothing of it until SIDE-3. (Threeway was here too, see
 [threeway.md](threeway.md).)
 
 ### SIDE-3
-There is a reading of each place (SIDE-9) for each hour, kept for good. For Quonnie Pond: the weather at Westerly airport (KWST, from
-api.weather.gov), and the temperature and height of the water at Montauk with the predicted tide (NOAA
-station 8510560). For Monterey: the same from Monterey airport (KMRY) and the gauge in its harbor
-(9413450), and the height and direction of the waves at a buoy (NDBC station 46236). It is taken in the 8 minutes before its hour, and written once, at least 90 seconds
+There is a reading of each place (SIDE-9) for each hour, kept for good. For Quonnie Pond: the weather
+at Westerly airport (KWST, from api.weather.gov), and the temperature and height of the water at
+Montauk with the predicted tide (NOAA station 8510560). For Monterey: the same from Monterey airport
+(KMRY) and the gauge in its harbor (9413450), and the height and direction of the waves at a buoy (NDBC
+station 46236). It is taken in the 8 minutes before its hour, and written once, at least 90 seconds
 before the hour. It never changes after that, so everyone who asks gets the same. A source that does
 not answer is tried again until 3 minutes before the hour, and then left out. An hour that nothing was
 measured for has no row and is not filled in later.

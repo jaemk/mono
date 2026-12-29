@@ -116,6 +116,13 @@ test("every place has a page, and they are the same but for the words", async ()
   }
 });
 
+test("a build from before there were places is refused", async (t) => {
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const older = { ...instance.exports, open: (time) => instance.exports.open(time, 0) };
+  t.mock.method(WebAssembly, "instantiate", async () => ({ instance: { exports: older } }));
+  await assert.rejects(load(bytes, "monterey"), /another version/);
+});
+
 test("the wasm does not say where it was built", () => {
   for (const place of [homedir(), at("../../..").pathname]) assert.ok(!bytes.includes(place), place);
 });

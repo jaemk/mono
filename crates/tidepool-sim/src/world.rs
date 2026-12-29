@@ -139,8 +139,8 @@ pub struct World {
     pub film: Vec<u8>,
     /// The minute a gull last came by, 0 for never.
     pub gull: u32,
-    /// The minute the last sandpiper landed, 0 for never.
-    sandpiper: u32,
+    /// The minute the last shorebird landed, 0 for never.
+    bird: u32,
     /// The minute the last horseshoe crabs came in, 0 for never.
     horseshoe: u32,
     rng: Rng,
@@ -180,7 +180,7 @@ impl World {
             animals: Vec::with_capacity(256),
             film: Vec::with_capacity(COLUMNS * ROWS),
             gull: 0,
-            sandpiper: 0,
+            bird: 0,
             horseshoe: 0,
             rng: Rng(seed ^ 0x7001),
             next_id: 1,
@@ -516,7 +516,7 @@ impl World {
         let bird = weather.place.bird;
         let here = weather.winter || bird != Sandpiper;
         let fit = here && weather.cut_off() && weather.sun > 3.0;
-        let rested = self.sandpiper == 0 || self.minute > self.sandpiper + 20 * HOUR;
+        let rested = self.bird == 0 || self.minute > self.bird + 20 * HOUR;
         if !fit || !rested || !self.rng.chance(weather.rules.of(bird, Trait::Come)) {
             return;
         }
@@ -525,7 +525,7 @@ impl World {
         if weather.depth(at) > wading(bird) {
             return;
         }
-        self.sandpiper = self.minute;
+        self.bird = self.minute;
         self.scare();
         let who = self.add(weather, bird, at);
         if let Some(a) = self.animals.last_mut() {
@@ -617,7 +617,7 @@ impl World {
             Limpet | Chiton => self.limpet(&mut a, weather, log),
             Lumpfish => self.lumpfish(&mut a, weather, log),
             ShoreCrab | Striped => self.crab(&mut a, weather, log),
-            Sandpiper | Oystercatcher => self.sandpiper(&mut a, weather, log),
+            Sandpiper | Oystercatcher => self.wader(&mut a, weather, log),
             Horseshoe if a.target != 0 => self.hold_on(&mut a),
             Horseshoe => self.horseshoe(&mut a, weather, log),
             Sculpin => self.sculpin(&mut a, weather, log),
@@ -1565,7 +1565,7 @@ impl World {
     }
 
     /// Either bird, as it walks around the pool.
-    fn sandpiper(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
+    fn wader(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
         if a.doing == Eat {
             self.finish_eating(a, weather, log);
             a.doing = Wander;
@@ -1695,9 +1695,9 @@ impl World {
             return self.leave(a, weather, 16.0, log);
         }
         let passable = weather.level > PASSABLE + 25.0 && !weather.ebbing;
-        let settled = self.minute < a.came + 2 * DAY;
+        let settled = self.minute >= a.came + 2 * DAY;
         if passable
-            && !settled
+            && settled
             && ((weather.cold && self.rng.chance(0.002)) || self.tires_of_it(a, weather))
         {
             a.doing = Leave;
