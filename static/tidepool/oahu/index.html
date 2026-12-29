@@ -9,11 +9,11 @@
     <meta property="og:title" content="Oahu tide pool" />
     <meta
       property="og:description"
-      content="A tide pool on the coast of Oahu, Hawaii, that is the same for everyone who looks."
+      content="A simulated tide pool that follows the actual tide, weather, and waves on Oahu, Hawaii. Everyone who visits sees the same pool."
     />
     <meta
       name="description"
-      content="A tide pool on the coast of Oahu, Hawaii, that is the same for everyone who looks."
+      content="A simulated tide pool that follows the actual tide, weather, and waves on Oahu, Hawaii. Everyone who visits sees the same pool."
     />
     <meta name="theme-color" content="#12302f" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath fill='%239b2a6b' stroke='%239b2a6b' stroke-width='3' stroke-linejoin='round' d='M0-8 2-2.6 7.6-2.5 3.2 1.1 4.7 6.5 0 3.3-4.7 6.5-3.2 1.1-7.6-2.5-2-2.6z'/%3E%3C/svg%3E" />
@@ -42,7 +42,8 @@
         <p id="sun"></p>
       </div>
       <p id="behind" role="status" hidden>
-        The latest readings did not load, so others may see the pool a little differently. Trying again.
+        The latest readings didn't load, so your pool may look a little different from what other people
+        see. Trying again.
       </p>
       <p id="hint"></p>
       <button id="news" hidden><time></time> <span></span> <b>Watch</b></button>
@@ -69,7 +70,7 @@
       </button>
       <button id="open-about" aria-expanded="false" aria-controls="about" aria-label="About this pool" title="About this pool">?</button>
       <svg id="north" viewBox="0 0 44 52" role="img">
-        <title>North is down, as the picture of the sky looks south</title>
+        <title>North is at the bottom, because the picture of the sky faces south</title>
         <path d="M22,33 L15,9 L22,13.5 L29,9 Z" />
         <text x="22" y="47">N</text>
       </svg>
@@ -85,7 +86,7 @@
     <aside id="log" class="paper" aria-label="Log" hidden>
       <button class="close" aria-label="Close the log">Close</button>
       <h2>Log</h2>
-      <p>What happened in this pool, the latest first. Pick anything to watch it happen.</p>
+      <p>Everything that has happened in this pool, newest first. Pick anything to go back and watch it.</p>
       <ol></ol>
     </aside>
 
@@ -93,12 +94,14 @@
       <button class="close" aria-label="Close the explanation">Close</button>
       <h2>About this pool</h2>
       <p>
-        This is a simulated tide pool in the lava of Makapuu, the eastern corner of Oahu in Hawaii. It
-        follows the real tide, sun, moon, weather, and waves there. Everyone who visits sees the same
-        one, and nobody can change it. At each new moon the sea washes it clean and a new pool begins.
+        This is a simulated tide pool on the lava rock at Makapuu, the eastern corner of Oahu, Hawaii.
+        It follows the actual tide, weather, waves, sun, and moon there. Everyone who visits sees the
+        same pool. You can look around and go back in time, but you can't change anything.
       </p>
       <p>
-        While the tide is out, the pool is cut off. When the sea comes in over it, animals come and go.
+        When the tide goes out, the pool is cut off from the sea. When it comes back in, animals come
+        and go with the water. The pool starts over at every new moon, when a big tide washes everything
+        out.
       </p>
       <h3>The timeline</h3>
       <dl>
@@ -108,25 +111,25 @@
             <path class="line" d="M0,14C6,14 6,4 12,4S18,14 24,14S30,4 36,4" />
           </svg>
         </dt>
-        <dd>The tide, from one new moon to the next. Drag along it to go back to any time.</dd>
+        <dd>The tide from one new moon to the next. Drag along it to go back in time.</dd>
         <dt>
           <svg viewBox="0 0 36 20" aria-hidden="true"><path class="rim" d="M0,10H36" /></svg>
         </dt>
-        <dd>The rim of the pool. The tide is out while it's below this.</dd>
+        <dd>The rim of the pool. The pool is cut off when the tide is below this line.</dd>
         <dt>
           <svg viewBox="0 0 36 20" aria-hidden="true"><circle class="dot" cx="18" cy="10" r="4.5" /></svg>
         </dt>
-        <dd>Something big happened, like a fight or a visit. The log has it in bold.</dd>
+        <dd>A big event, like a fight or a rare visitor. These are in bold in the log.</dd>
       </dl>
       <h3>The view</h3>
       <p>
-        You look straight down on about four feet of rock. South is at the top, as you would face to see
-        the sun go by. After dark a lamp follows your pointer or finger, and the sun button shows the
-        pool in daylight at any hour.
+        You're looking straight down at about four feet of rock. South is at the top, to match the
+        picture of the sky. After dark, a lamp follows your pointer or finger. Press the sun button to
+        see the pool in daylight instead.
       </p>
       <h3>Other pools</h3>
       <p>
-        There are other pools in <a href="./">Quonnie Pond, Rhode Island</a>;
+        There are also pools in <a href="./">Quonnie Pond, Rhode Island</a>;
         <a href="monterey/">Monterey, California</a>; and <a href="bar-harbor/">Bar Harbor, Maine</a>.
       </p>
     </aside>
@@ -138,14 +141,15 @@
       <dl></dl>
       <p id="conditions-none" hidden></p>
       <p>
-        The pool lives by these. Waves that the trade wind drives ashore sweep the limu along, and high
-        ones wash animals in and out. Clouds dim the light that algae grow by. The water is warm all
-        year, and the warmer it is, the faster the animals are.
+        These readings change what happens in the pool. The trade wind sends in waves that push the limu
+        around, and big ones wash animals in and out. Algae grow more slowly when it's cloudy. The water
+        is warm all year, and the animals move faster the warmer it gets.
       </p>
       <p>
-        They are measured every hour as near as anyone does: by the airfield and NOAA in Kaneohe Bay,
-        and by a buoy of the Pacific Islands Ocean Observing System, seven miles to the north. The waves
-        are those out at sea. They are lower by the time they reach the rocks.
+        The readings are updated every hour from the airfield and a NOAA station in Kaneohe Bay, and
+        from a buoy seven miles north of here that belongs to the Pacific Islands Ocean Observing
+        System. The waves are measured at the buoy, and they're smaller by the time they reach the
+        rocks.
       </p>
     </aside>
 
@@ -176,7 +180,7 @@
         <button id="play">Play the last day</button>
         <span id="key" aria-hidden="true">
           <svg viewBox="0 0 26 12"><path class="rim" d="M0,6H26" /></svg> Rim of the pool
-          <svg viewBox="0 0 12 12"><circle class="dot" cx="6" cy="6" r="4" /></svg> Something big happened
+          <svg viewBox="0 0 12 12"><circle class="dot" cx="6" cy="6" r="4" /></svg> Big event
         </span>
       </div>
       <div id="tide">

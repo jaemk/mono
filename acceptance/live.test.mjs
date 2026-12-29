@@ -478,7 +478,13 @@ test("threeway and tidepool serve their pages and files", async () => {
     expectRedirect(await c.get(path), `${path}/`, path);
     const other = await expectStatus(await c.get(`${path}/`), 200, place);
     assert.ok(other.includes(`<title>${name} tide pool</title>`), place);
+    assert.ok(other.includes("About this pool"), place);
   }
+  // Each script that the page asks for.
+  const app = await expectStatus(await c.get("/tidepool/app.js"), 200, "app.js");
+  const scripts = [...app.matchAll(/^import .* from "\.\/(.+)";$/gm)].map((m) => m[1]);
+  assert.ok(scripts.includes("kinds.js"), scripts.join());
+  for (const script of scripts) await expectStatus(await c.get(`/tidepool/${script}`), 200, script);
 });
 
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {

@@ -521,19 +521,19 @@ function status(time) {
   const sea = sim.sea(time);
   const rising = sim.sea(time + 60) > sea;
   const turns = crossing(time);
-  if (!turns) return sea > 0 ? "The sea stays over the pool for now." : "The sea stays out for now.";
+  if (!turns) return sea > 0 ? "The pool is staying underwater for now." : "The tide is staying out for now.";
   const when = turns - time > 20 * 3600 ? `${clockTime(turns)} on ${longDate(turns)}` : clockTime(turns);
   if (sea <= 0) return `The tide is out until ${when}.`;
   if (rising)
     return `The tide is coming in. High tide is at ${clockTime(sim.nextTide(time, true))}.`;
-  return `The tide is going out, and leaves the pool at ${when}.`;
+  return `The tide is going out. The pool will be cut off at ${when}.`;
 }
 
 function showConditions() {
   const short = inShort(readings, show.time, place);
   $("weather").textContent = short;
   $("weather").hidden = !readings.length;
-  if (!short && readings.length) $("weather").textContent = "Nothing measured yet";
+  if (!short && readings.length) $("weather").textContent = "No readings yet";
   if ($("conditions").hidden) return;
   $("conditions-when").textContent = show.live ? "Now" : `${longDate(show.time)}, ${clockTime(show.time)}`;
   const items = conditions(readings, show.time, place).flatMap(({ name, words, at, source: who }) => {
@@ -549,7 +549,7 @@ function showConditions() {
   $("conditions").querySelector("dl").replaceChildren(...items);
   $("conditions-none").hidden = items.length > 0;
   $("conditions-none").textContent = readings.length
-    ? `Measuring began on ${longDate(readings[0].from)} at ${clockTime(readings[0].from)}. The pool before that was made up, but for the tide, the sun, and the moon.`
+    ? `The readings start on ${longDate(readings[0].from)} at ${clockTime(readings[0].from)}. The weather before that is made up, but the tide, sun, and moon are accurate.`
     : "";
 }
 
@@ -569,7 +569,7 @@ function hint(time) {
   const mouse = matchMedia("(hover: hover)").matches;
   const meet = `${mouse ? "Click" : "Tap"} an animal to see what it's doing.`;
   if (daylight || sim.sun(time) > -4) return meet;
-  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}. The sun button shows daylight.`;
+  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}. Press the sun button for daylight.`;
 }
 
 function refreshLog() {
@@ -1088,7 +1088,7 @@ function outgrown(from) {
   }
   if (from > now()) return;
   stopped = true;
-  fail("The pool has something new in it that this page can't show yet. Reload it in a few minutes.");
+  fail("The pool was updated and this page is out of date. Try reloading it in a few minutes.");
 }
 
 async function ask() {
@@ -1114,7 +1114,7 @@ function begin(time) {
   ready = false;
   Object.assign(show, { opening: true, skip: false, live: true, paused: false, speed: 1, minute: -1, time: pool.start });
   $("story-text").textContent =
-    `This pool began on ${longDate(pool.start)}. Here is its life up to now, sped up.`;
+    `This pool began on ${longDate(pool.start)}. Here's everything that has happened since, sped up.`;
   $("story").hidden = $("skip").hidden = false;
   $("sky").hidden = $("zoom").hidden = $("meet").hidden = true;
   $("status").textContent = $("hint").textContent = "";
@@ -1318,8 +1318,8 @@ try {
       last = at;
       frame(at);
     });
-  } else fail("This browser cannot draw the pool: it has no WebGL 2.");
+  } else fail("This browser can't draw the pool because it doesn't support WebGL 2.");
 } catch (error) {
   console.error(error);
-  fail("The pool did not load. Reload the page to try again.");
+  fail("The pool didn't load. Try reloading the page.");
 }

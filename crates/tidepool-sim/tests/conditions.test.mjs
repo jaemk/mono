@@ -28,7 +28,7 @@ test("the conditions are said in words", () => {
   assert.deepEqual(all.map((c) => c.name), ["Water", "Air", "Wind", "Sky", "Sea"]);
   assert.deepEqual(all[4], {
     name: "Sea",
-    words: "3 inches below the predicted tide",
+    words: "3 inches lower than predicted",
     at: 39000,
     source: "Montauk",
   });
@@ -36,7 +36,7 @@ test("the conditions are said in words", () => {
   const gusty = [{ from: 0, wind: 320, gust: 560, windFrom: 350, weatherAt: 0 }];
   assert.equal(conditions(gusty, 1, quonnie)[0].words, "20 mph from the north, gusts of 35");
   assert.equal(wind(100), "6 mph");
-  assert.deepEqual([surge(5), surge(26)], ["As high as predicted", "1 inch above the predicted tide"]);
+  assert.deepEqual([surge(5), surge(26)], ["As predicted", "1 inch higher than predicted"]);
 });
 
 test("waves come from a buoy on the open coast, and from the wind in the pond", () => {

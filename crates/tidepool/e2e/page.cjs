@@ -253,7 +253,7 @@ test("on a phone the card and the panels make room for each other", () =>
     // This one is about no animal.
     await page.locator("#card .close").click();
     await page.locator("#open-log").click();
-    await page.locator("#log li button", { hasText: "washed the pool clean" }).click();
+    await page.locator("#log li button", { hasText: "washed everything out" }).click();
     assert.deepEqual(await open(), []);
   }));
 
@@ -272,7 +272,7 @@ async function brightness(page) {
 test("the pool can be seen in daylight at night, also the next time", () =>
   visit([800, 560], async (page) => {
     const dark = await brightness(page);
-    await page.locator("#hint", { hasText: "The sun button shows daylight." }).waitFor();
+    await page.locator("#hint", { hasText: "Press the sun button for daylight." }).waitFor();
     await page.locator("#daylight").click();
     await page.locator('#daylight[aria-pressed="true"]').waitFor();
     // It takes a frame.

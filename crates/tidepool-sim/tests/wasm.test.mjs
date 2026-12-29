@@ -170,7 +170,7 @@ test("what the page reads makes sense", async () => {
 
   const log = sim.log();
   assert.equal(log.length, sim.events());
-  assert.match(log[0].text, /washed the pool clean/);
+  assert.match(log[0].text, /washed everything out/);
   assert.deepEqual(sim.log(log.length - 2), log.slice(-2));
   // Who it was can be told from the log alone, also of those that are gone.
   assert.equal(log[0].whoIs, null);
