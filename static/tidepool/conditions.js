@@ -101,8 +101,8 @@ export function waves(cm, from) {
 /** Where the sea stands beside the predicted tide, from millimeters. */
 export function surge(mm) {
   const inches = Math.round(Math.abs(mm) / 25.4);
-  if (inches === 0) return "As high as predicted";
-  return `${inches} ${inches === 1 ? "inch" : "inches"} ${mm > 0 ? "above" : "below"} the predicted tide`;
+  if (inches === 0) return "As predicted";
+  return `${inches} ${inches === 1 ? "inch" : "inches"} ${mm > 0 ? "higher" : "lower"} than predicted`;
 }
 
 /** All of it at a time, as rows of a name, words, and when and where that was measured. */

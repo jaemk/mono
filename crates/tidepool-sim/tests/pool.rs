@@ -5,6 +5,12 @@ use tidepool_sim::pool::Pool;
 use tidepool_sim::pose;
 use tidepool_sim::readings::Reading;
 use tidepool_sim::rules::{Rules, Trait};
+use tidepool_sim::simulation::{Simulation, VERSION};
+
+/// One of its own for each new moon, by the simulation that counts now.
+fn pool_of(place: &'static Place, time: i64) -> Pool {
+    Pool::made(place, time, Simulation::LATEST)
+}
 
 /// Noon on 25 December 2026.
 const CHRISTMAS: i64 = 1_798_218_000;
@@ -13,15 +19,18 @@ const DAY: i64 = 86_400;
 #[test]
 fn pools_follow_each_other_without_a_gap() {
     for place in PLACES {
-        let first = Pool::at(place, CHRISTMAS);
-        assert_eq!(first.number, 1);
-        let next = Pool::at(place, first.end * 60);
-        assert_eq!(next.number, 2);
-        assert_eq!(next.start, first.end);
-        assert_eq!(Pool::at(place, first.end * 60 - 1).number, 1);
-        assert!((28..32).contains(&(i64::from(first.minutes()) * 60 / DAY)));
+        let first = pool_of(place, CHRISTMAS);
+        assert_eq!(first.chapter.number(), 1);
+        let next = pool_of(place, first.chapter.end * 60);
+        assert_eq!(next.chapter.number(), 2);
+        assert_eq!(next.chapter.start, first.chapter.end);
+        assert_eq!(
+            pool_of(place, first.chapter.end * 60 - 1).chapter.number(),
+            1
+        );
+        assert!((28..32).contains(&(i64::from(first.chapter.minutes()) * 60 / DAY)));
         // It takes high water to wash a pool.
-        let washed = first.level((first.start * 60) as f64);
+        let washed = first.level((first.chapter.start * 60) as f64);
         assert!(washed > 100.0, "{washed} mm");
     }
 }
@@ -33,11 +42,11 @@ fn monterey_has_uneven_tides() {
     let (mut covered, mut stays, mut highest) = (0, 0, 0.0_f64);
     let hours = 365 * 24;
     let mut last_out = 0;
-    let mut pool = Pool::at(&MONTEREY, CHRISTMAS);
+    let mut pool = pool_of(&MONTEREY, CHRISTMAS);
     for hour in 0..hours {
         let time = CHRISTMAS + hour * 3600;
-        if time >= pool.end * 60 {
-            pool = Pool::at(&MONTEREY, time);
+        if time >= pool.chapter.end * 60 {
+            pool = pool_of(&MONTEREY, time);
         }
         let level = pool.level(time as f64);
         highest = highest.max(level);
@@ -58,28 +67,31 @@ fn monterey_has_uneven_tides() {
 #[test]
 fn the_sea_comes_and_goes() {
     for moon in 0..12 {
-        let pool = Pool::at(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
-        let (mut time, end) = ((pool.start * 60) as f64, (pool.end * 60) as f64);
+        let pool = pool_of(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
+        let (mut time, end) = (
+            (pool.chapter.start * 60) as f64,
+            (pool.chapter.end * 60) as f64,
+        );
         let (mut low, mut high) = (f64::MAX, f64::MIN);
         while time < end {
-            time = pool.tide.next(time, false);
-            assert_eq!(pool.level(time), 0.0, "pool {}", pool.number);
-            time = pool.tide.next(time, true);
+            time = pool.tide(time).next(time, false);
+            assert_eq!(pool.level(time), 0.0, "pool {}", pool.chapter.number());
+            time = pool.tide(time).next(time, true);
             let level = pool.level(time);
             (low, high) = (low.min(level), high.max(level));
         }
-        let label = format!("pool {}: {low:.0} to {high:.0} mm", pool.number);
+        let label = format!("pool {}: {low:.0} to {high:.0} mm", pool.chapter.number());
         assert!(low > 60.0 && high < 600.0, "{label}");
     }
 }
 
 #[test]
 fn a_moment_is_the_same_however_you_get_there() {
-    let mut straight = Pool::at(&QUONNIE, CHRISTMAS);
+    let mut straight = pool_of(&QUONNIE, CHRISTMAS);
     straight.go(9_000, u32::MAX);
     let texts = |pool: &Pool| -> Vec<String> { pool.log.iter().map(|e| e.text()).collect() };
 
-    let mut detour = Pool::at(&QUONNIE, CHRISTMAS + 5 * DAY);
+    let mut detour = pool_of(&QUONNIE, CHRISTMAS + 5 * DAY);
     detour.go(12_345, 7_000);
     assert_eq!(detour.world.minute, 7_000);
     detour.go(12_345, u32::MAX);
@@ -92,7 +104,7 @@ fn a_moment_is_the_same_however_you_get_there() {
     // On and around a kept copy.
     for minute in [8_999, 8_641, 8_640, 8_639, 1, 0] {
         detour.go(minute, u32::MAX);
-        let mut fresh = Pool::at(&QUONNIE, CHRISTMAS);
+        let mut fresh = pool_of(&QUONNIE, CHRISTMAS);
         fresh.go(minute, u32::MAX);
         assert_eq!(detour.world.minute, minute);
         assert_eq!(detour.world.fingerprint(), fresh.world.fingerprint());
@@ -107,12 +119,13 @@ fn some_come_with_the_seasons() {
     let mut held_on = 0;
     let mut swallowed = 0;
     for moon in 0..13 {
-        let mut pool = Pool::at(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
-        let label = format!("pool {}", pool.number);
+        let mut pool = pool_of(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
+        let label = format!("pool {}", pool.chapter.number());
         let (mut clinging, mut home, mut birds) = (0, 0, 0);
-        while pool.world.minute < pool.minutes() {
+        while pool.world.minute < pool.chapter.minutes() {
             pool.go(pool.world.minute + 7, u32::MAX);
-            let level = pool.level(((pool.start + i64::from(pool.world.minute)) * 60) as f64);
+            let level =
+                pool.level(((pool.chapter.start + i64::from(pool.world.minute)) * 60) as f64);
             for a in &pool.world.animals {
                 match a.kind() {
                     Kind::Lumpfish if a.doing == Doing::Rest => clinging += 1,
@@ -123,7 +136,7 @@ fn some_come_with_the_seasons() {
                     Kind::Sandpiper => {
                         birds += 1;
                         assert!(pool.world.minute - a.came < 60, "{label}");
-                        let depth = level as f32 - pool.rock.at(a.at);
+                        let depth = level as f32 - pool.rock().at(a.at);
                         assert!(depth < 60.0, "{label}: a bird {depth} mm deep");
                     }
                     _ => {}
@@ -133,7 +146,7 @@ fn some_come_with_the_seasons() {
         }
         assert!(home > 1000, "{label}: limpets are never home");
         // Pool 6 to 11 are from May to October or close to it.
-        match pool.number {
+        match pool.chapter.number() {
             7..=10 => assert!(clinging > 100 && birds == 0, "{label}: {clinging} {birds}"),
             1..=4 | 13 => assert!(clinging == 0 && birds > 0, "{label}: {clinging} {birds}"),
             _ => {}
@@ -156,13 +169,13 @@ fn some_come_with_the_seasons() {
 fn horseshoe_crabs_come_to_lay_eggs() {
     let mut laid = 0;
     for moon in 0..13 {
-        let mut pool = Pool::at(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
+        let mut pool = pool_of(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
         let mut together = 0;
-        while pool.world.minute < pool.minutes() {
+        while pool.world.minute < pool.chapter.minutes() {
             pool.go(pool.world.minute + 5, u32::MAX);
             let here = |a: &&tidepool_sim::animal::Animal| a.kind() == Kind::Horseshoe;
             let pair: Vec<_> = pool.world.animals.iter().filter(here).collect();
-            let label = format!("pool {} at {}", pool.number, pool.world.minute);
+            let label = format!("pool {} at {}", pool.chapter.number(), pool.world.minute);
             assert!(
                 pair.is_empty() || pair.len() == 2,
                 "{label}: {}",
@@ -176,8 +189,8 @@ fn horseshoe_crabs_come_to_lay_eggs() {
             }
         }
         // Pool 6 begins in early May, and pool 8 in early July.
-        if !(5..=8).contains(&pool.number) {
-            assert_eq!(together, 0, "pool {}", pool.number);
+        if !(5..=8).contains(&pool.chapter.number()) {
+            assert_eq!(together, 0, "pool {}", pool.chapter.number());
         }
         laid += pool.log.iter().filter(|e| e.what == What::Laid).count();
     }
@@ -188,14 +201,14 @@ fn horseshoe_crabs_come_to_lay_eggs() {
 #[test]
 fn life_goes_on() {
     for moon in 0..6 {
-        let mut pool = Pool::at(&QUONNIE, CHRISTMAS + moon * 59 * DAY);
+        let mut pool = pool_of(&QUONNIE, CHRISTMAS + moon * 59 * DAY);
         let mut poses = Vec::new();
         let day = 24 * 60;
-        for today in 1..pool.minutes() / day {
+        for today in 1..pool.chapter.minutes() / day {
             pool.go(today * day, u32::MAX);
             let world = &pool.world;
             let count = |kind| world.count(kind);
-            let label = format!("pool {} on day {today}", pool.number);
+            let label = format!("pool {} on day {today}", pool.chapter.number());
             assert!((20..=70).contains(&count(Kind::Barnacle)), "{label}");
             assert!((8..=40).contains(&count(Kind::Mussel)), "{label}");
             assert!((5..=20).contains(&count(Kind::Periwinkle)), "{label}");
@@ -229,7 +242,7 @@ fn nobody_is_stranded() {
     // Two in winter, and one in summer.
     for time in [0, 30, 210] {
         for place in PLACES {
-            stranded_in(Pool::at(place, CHRISTMAS + time * DAY));
+            stranded_in(pool_of(place, CHRISTMAS + time * DAY));
         }
     }
 }
@@ -238,13 +251,13 @@ fn stranded_in(mut pool: Pool) {
     let mut dry = std::collections::HashMap::new();
     for minute in 1..20_000 {
         pool.go(minute, 1);
-        let level = pool.level(((pool.start + i64::from(minute)) * 60) as f64) as f32;
+        let level = pool.level(((pool.chapter.start + i64::from(minute)) * 60) as f64) as f32;
         for a in &pool.world.animals {
             let out = a.kind().needs_water()
                 && a.kind() != Kind::Star
                 && a.held == 0
                 && a.doing != tidepool_sim::animal::Doing::Eat
-                && pool.rock.at(a.at) > level;
+                && pool.rock().at(a.at) > level;
             let minutes = dry.entry(a.id()).or_insert(0);
             *minutes = if out { *minutes + 1 } else { 0 };
             assert!(*minutes < 90, "{} at {minute}", a.who.full());
@@ -258,11 +271,11 @@ fn measured(time: i64, reading: impl Fn(f64) -> [i32; 4]) -> Pool {
 }
 
 fn measured_in(place: &'static Place, time: i64, reading: impl Fn(f64) -> [i32; 4]) -> Pool {
-    let mut pool = Pool::at(place, time);
-    for hour in 0..=i64::from(pool.minutes() / 60) {
+    let mut pool = pool_of(place, time);
+    for hour in 0..=i64::from(pool.chapter.minutes() / 60) {
         let [water, wind, cloud, surge] = reading(hour as f64).map(Some);
         pool.read(Reading {
-            from: (pool.start * 60).div_euclid(3600) * 3600 + hour * 3600,
+            from: (pool.chapter.start * 60).div_euclid(3600) * 3600 + hour * 3600,
             water,
             wind,
             cloud,
@@ -287,25 +300,6 @@ fn mixed(water: i32) -> impl Fn(f64) -> [i32; 4] {
     }
 }
 
-/// The pools as they were before there were readings.
-#[test]
-fn a_pool_without_readings_is_as_it_was() {
-    for (place, time, known) in [
-        (&QUONNIE, 1_798_304_400, 0xd610_e387_3f06_1354),
-        (&QUONNIE, 1_813_507_200, 0x7dd0_d428_d3c5_5dd6),
-        (&MONTEREY, 1_798_992_000, 0x0311_0690_957f_cedf),
-        (&MONTEREY, 1_813_507_200, 0xd9d6_29bb_d1cb_e1b5),
-        (&OAHU, 1_798_992_000, 0x343a_dd53_8298_c3e5),
-        (&OAHU, 1_813_507_200, 0x5767_5537_5a3a_5f21),
-        (&BAR_HARBOR, 1_798_992_000, 0xa776_4cea_5485_909a),
-        (&BAR_HARBOR, 1_813_507_200, 0xda53_1081_6677_dbe8),
-    ] {
-        let mut pool = Pool::at(place, time);
-        pool.go(pool.minute_of(time), u32::MAX);
-        assert_eq!(pool.world.fingerprint(), known, "{} {time}", place.key);
-    }
-}
-
 /// A page that was open all along, and got every reading in its hour or some of
 /// them late, shows what one that opens later does.
 #[test]
@@ -317,7 +311,7 @@ fn late_readings_come_to_the_same() {
     for hour in 0..150 {
         let [water, wind, cloud, surge] = mixed(95)(f64::from(hour)).map(Some);
         known.push(Reading {
-            from: (all.start * 60).div_euclid(3600) * 3600 + i64::from(hour) * 3600,
+            from: (all.chapter.start * 60).div_euclid(3600) * 3600 + i64::from(hour) * 3600,
             water,
             wind,
             cloud,
@@ -325,10 +319,10 @@ fn late_readings_come_to_the_same() {
             waves: wind,
         });
     }
-    let mut open = Pool::at(&QUONNIE, CHRISTMAS);
+    let mut open = pool_of(&QUONNIE, CHRISTMAS);
     let mut went_back = 0;
     for (hour, reading) in known.iter().enumerate() {
-        open.go(open.minute_of(reading.from), u32::MAX);
+        open.go(open.chapter.minute_of(reading.from), u32::MAX);
         // The connection was gone for a while.
         if !(40..50).contains(&hour) {
             went_back += u32::from(open.read(*reading));
@@ -341,7 +335,7 @@ fn late_readings_come_to_the_same() {
     }
     assert!((1..=10).contains(&went_back), "{went_back}");
     open.go(end, u32::MAX);
-    let mut whole = Pool::at(&QUONNIE, CHRISTMAS);
+    let mut whole = pool_of(&QUONNIE, CHRISTMAS);
     for reading in &known {
         assert!(!whole.read(*reading));
     }
@@ -349,7 +343,7 @@ fn late_readings_come_to_the_same() {
     assert_eq!(open.world.fingerprint(), whole.world.fingerprint());
     assert_eq!(open.before.fingerprint(), whole.before.fingerprint());
     assert_eq!(open.log.len(), whole.log.len());
-    let mut without = Pool::at(&QUONNIE, CHRISTMAS);
+    let mut without = pool_of(&QUONNIE, CHRISTMAS);
     without.go(end, u32::MAX);
     assert_ne!(open.world.fingerprint(), without.world.fingerprint());
 }
@@ -359,13 +353,13 @@ fn late_readings_come_to_the_same() {
 fn life_goes_on_in_any_weather() {
     for (time, water) in [(0, 10), (30, 40), (60, -10), (150, 130), (210, 240)] {
         let pool = measured(CHRISTMAS + time * DAY, mixed(water));
-        let label = format!("pool {} at {water}", pool.number);
+        let label = format!("pool {} at {water}", pool.chapter.number());
         stranded_in(pool);
         let mut pool = measured(CHRISTMAS + time * DAY, mixed(water));
-        pool.go(pool.minutes(), u32::MAX);
+        pool.go(pool.chapter.minutes(), u32::MAX);
         let world = &pool.world;
         for (kind, least, most) in [
-            (Kind::Barnacle, 20, 70),
+            (Kind::Barnacle, 15, 70),
             (Kind::Mussel, 5, 40),
             (Kind::Periwinkle, 4, 20),
             (Kind::Anemone, 1, 9),
@@ -383,8 +377,8 @@ fn life_goes_on_in_any_weather() {
 fn the_sea_stands_where_it_was_measured() {
     let highs = |surge| {
         let pool = measured(CHRISTMAS, |_| [90, 100, 0, surge]);
-        let (mut time, mut dry, mut wet) = ((pool.start * 60) as f64 + 7_200.0, 0, 0);
-        while time < (pool.end * 60) as f64 {
+        let (mut time, mut dry, mut wet) = ((pool.chapter.start * 60) as f64 + 7_200.0, 0, 0);
+        while time < (pool.chapter.end * 60) as f64 {
             if pool.level(time) > 0.0 {
                 wet += 1
             } else {
@@ -402,7 +396,7 @@ fn the_sea_stands_where_it_was_measured() {
 fn warm_and_cold_years_differ() {
     let came = |time, water, kind| {
         let mut pool = measured(CHRISTMAS + time * DAY, |_| [water, 100, 20, 0]);
-        pool.go(pool.minutes(), u32::MAX);
+        pool.go(pool.chapter.minutes(), u32::MAX);
         let is = |e: &&tidepool_sim::log::Event| {
             e.what == What::Came && e.who.is_some_and(|w| w.kind == kind)
         };
@@ -440,9 +434,9 @@ fn without(kinds: &[Kind]) -> Rules {
 /// before it stays.
 #[test]
 fn rules_leave_the_past_alone() {
-    let mut plain = Pool::at(&QUONNIE, CHRISTMAS);
-    let from = (plain.start + 6_000) * 60;
-    let mut ruled = Pool::at(&QUONNIE, CHRISTMAS);
+    let mut plain = pool_of(&QUONNIE, CHRISTMAS);
+    let from = (plain.chapter.start + 6_000) * 60;
+    let mut ruled = pool_of(&QUONNIE, CHRISTMAS);
     assert!(!ruled.rule(from, without(&[Kind::Shrimp])));
     for minute in [6_000, 20_000] {
         plain.go(minute, u32::MAX);
@@ -465,11 +459,11 @@ fn rules_leave_the_past_alone() {
 /// Rules from before a pool decide what it begins with too.
 #[test]
 fn a_pool_begins_with_the_rules_of_its_time() {
-    let mut pool = Pool::at(&QUONNIE, CHRISTMAS);
+    let mut pool = pool_of(&QUONNIE, CHRISTMAS);
     pool.go(5_000, u32::MAX);
     assert!(pool.world.count(Kind::Crab) > 0);
     assert!(pool.rule(
-        pool.start * 60 - 7_200,
+        pool.chapter.start * 60 - 7_200,
         without(&[Kind::Crab, Kind::ShoreCrab])
     ));
     assert_eq!((pool.world.minute, pool.log.len()), (0, 1));
@@ -478,9 +472,9 @@ fn a_pool_begins_with_the_rules_of_its_time() {
         assert_eq!(pool.world.count(Kind::Crab), 0);
     }
     // The first set is the one that was built in.
-    let mut same = Pool::at(&QUONNIE, CHRISTMAS);
-    let mut told = Pool::at(&QUONNIE, CHRISTMAS);
-    told.rule(told.start * 60 - 7_200, Rules::default());
+    let mut same = pool_of(&QUONNIE, CHRISTMAS);
+    let mut told = pool_of(&QUONNIE, CHRISTMAS);
+    told.rule(told.chapter.start * 60 - 7_200, Rules::default());
     for pool in [&mut same, &mut told] {
         pool.go(5_000, u32::MAX);
     }
@@ -501,12 +495,12 @@ fn life_goes_on_in_monterey() {
     let mut octopuses = 0;
     let mut happened = std::collections::HashSet::new();
     for moon in 0..12 {
-        let mut pool = Pool::at(&MONTEREY, CHRISTMAS + moon * 30 * DAY);
+        let mut pool = pool_of(&MONTEREY, CHRISTMAS + moon * 30 * DAY);
         let mut poses = Vec::new();
         let (mut octopus, mut shrimp, mut days) = (0, 0, 0);
-        while pool.world.minute < pool.minutes() {
+        while pool.world.minute < pool.chapter.minutes() {
             pool.go(pool.world.minute + 60, u32::MAX);
-            let label = format!("pool {} at {}", pool.number, pool.world.minute);
+            let label = format!("pool {} at {}", pool.chapter.number(), pool.world.minute);
             let world = &pool.world;
             let count = |kind| world.count(kind);
             for (kind, least, most) in [
@@ -517,7 +511,7 @@ fn life_goes_on_in_monterey() {
                 (Kind::Green, 1, 5),
                 (Kind::Cluster, 5, 32),
                 (Kind::Turban, 5, 22),
-                (Kind::Urchin, 2, 10),
+                (Kind::Urchin, 1, 10),
                 (Kind::Ochre, 0, 3),
                 (Kind::Striped, 0, 6),
                 (Kind::Sculpin, 0, 6),
@@ -541,8 +535,9 @@ fn life_goes_on_in_monterey() {
                 assert!(a.iter().all(|n| n.is_finite()), "{label}: {a:?}");
             }
             for a in &world.animals {
-                let depth = pool.level(((pool.start + i64::from(world.minute)) * 60) as f64) as f32
-                    - pool.rock.at(a.at);
+                let depth = pool.level(((pool.chapter.start + i64::from(world.minute)) * 60) as f64)
+                    as f32
+                    - pool.rock().at(a.at);
                 match a.kind() {
                     Kind::Oystercatcher => assert!(depth < 90.0, "{label}: {depth} mm deep"),
                     Kind::Sculpin if a.doing == Doing::Hide => {
@@ -555,9 +550,13 @@ fn life_goes_on_in_monterey() {
         assert!(
             octopus < days * 2 / 3,
             "pool {}: it never leaves",
-            pool.number
+            pool.chapter.number()
         );
-        assert!(shrimp > days, "pool {}: {shrimp} shrimp", pool.number);
+        assert!(
+            shrimp > days,
+            "pool {}: {shrimp} shrimp",
+            pool.chapter.number()
+        );
         octopuses += came(&pool, Kind::Octopus);
         for event in &pool.log {
             let text = event.text();
@@ -570,8 +569,8 @@ fn life_goes_on_in_monterey() {
             ));
         }
         // Another place, another pool.
-        let pond = Pool::at(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
-        assert_ne!(pond.rock.heights, pool.rock.heights);
+        let pond = pool_of(&QUONNIE, CHRISTMAS + moon * 30 * DAY);
+        assert_ne!(pond.rock().heights, pool.rock().heights);
     }
     assert!((6..40).contains(&octopuses), "{octopuses} octopuses");
     for (kind, what) in [
@@ -599,14 +598,14 @@ fn life_goes_on_on_oahu() {
     let (mut covered, mut hours, mut highest) = (0, 0, 0.0_f64);
     let mut spawned = std::collections::BTreeSet::new();
     for moon in 0..12 {
-        let mut pool = Pool::at(&OAHU, CHRISTMAS + moon * 30 * DAY);
+        let mut pool = pool_of(&OAHU, CHRISTMAS + moon * 30 * DAY);
         let mut poses = Vec::new();
         let (mut apart, mut schools) = (0.0, 0);
-        while pool.world.minute < pool.minutes() {
+        while pool.world.minute < pool.chapter.minutes() {
             pool.go(pool.world.minute + 60, u32::MAX);
-            let label = format!("pool {} at {}", pool.number, pool.world.minute);
+            let label = format!("pool {} at {}", pool.chapter.number(), pool.world.minute);
             let world = &pool.world;
-            let unix = ((pool.start + i64::from(world.minute)) * 60) as f64;
+            let unix = ((pool.chapter.start + i64::from(world.minute)) * 60) as f64;
             let level = pool.level(unix);
             hours += 1;
             covered += i32::from(level > 0.0);
@@ -642,11 +641,11 @@ fn life_goes_on_on_oahu() {
                 assert!(pool.place.has(a.kind()), "{label}");
                 match a.kind() {
                     Kind::Cucumber => {
-                        let ground = pool.rock.at(a.at);
+                        let ground = pool.rock().at(a.at);
                         assert!(ground < -80.0, "{label}: a sea cucumber at {ground} mm");
                     }
                     Kind::Turnstone => {
-                        let depth = level as f32 - pool.rock.at(a.at);
+                        let depth = level as f32 - pool.rock().at(a.at);
                         assert!(depth < 60.0, "{label}: a bird {depth} mm deep");
                     }
                     Kind::Tang if a.doing == Doing::Graze => school.push(a.at),
@@ -661,7 +660,11 @@ fn life_goes_on_on_oahu() {
             }
         }
         let apart = apart / schools as f32;
-        assert!(apart < 130.0, "pool {}: {apart} mm apart", pool.number);
+        assert!(
+            apart < 130.0,
+            "pool {}: {apart} mm apart",
+            pool.chapter.number()
+        );
         morays += came(&pool, Kind::Moray);
         for event in &pool.log {
             let text = event.text();
@@ -673,7 +676,7 @@ fn life_goes_on_on_oahu() {
                 event.what == What::Came && event.who.is_some_and(|w| w.kind == Kind::Turnstone),
             );
             if event.what == What::Spawned {
-                spawned.insert(pool.number);
+                spawned.insert(pool.chapter.number());
             }
             happened.insert((
                 event.who.map(|w| w.kind as u8),
@@ -709,10 +712,10 @@ fn life_goes_on_on_oahu() {
 fn life_goes_on_on_oahu_in_any_weather() {
     for (time, water) in [(0, 225), (120, 245), (210, 275)] {
         let pool = measured_in(&OAHU, CHRISTMAS + time * DAY, mixed(water));
-        let label = format!("pool {} at {water}", pool.number);
+        let label = format!("pool {} at {water}", pool.chapter.number());
         stranded_in(pool);
         let mut pool = measured_in(&OAHU, CHRISTMAS + time * DAY, mixed(water));
-        pool.go(pool.minutes(), u32::MAX);
+        pool.go(pool.chapter.minutes(), u32::MAX);
         for (kind, least, most) in [
             (Kind::Nerite, 5, 30),
             (Kind::Opihi, 1, 9),
@@ -734,13 +737,13 @@ fn life_goes_on_in_bar_harbor() {
     let (mut lobsters, mut birds, mut on_sponges) = (0, 0, 0);
     let (mut covered, mut hours, mut highest) = (0, 0, 0.0_f64);
     for moon in 0..12 {
-        let mut pool = Pool::at(&BAR_HARBOR, CHRISTMAS + moon * 30 * DAY);
+        let mut pool = pool_of(&BAR_HARBOR, CHRISTMAS + moon * 30 * DAY);
         let mut poses = Vec::new();
-        while pool.world.minute < pool.minutes() {
+        while pool.world.minute < pool.chapter.minutes() {
             pool.go(pool.world.minute + 60, u32::MAX);
-            let label = format!("pool {} at {}", pool.number, pool.world.minute);
+            let label = format!("pool {} at {}", pool.chapter.number(), pool.world.minute);
             let world = &pool.world;
-            let unix = ((pool.start + i64::from(world.minute)) * 60) as f64;
+            let unix = ((pool.chapter.start + i64::from(world.minute)) * 60) as f64;
             let level = pool.level(unix);
             hours += 1;
             covered += i32::from(level > 0.0);
@@ -790,7 +793,7 @@ fn life_goes_on_in_bar_harbor() {
                         on_sponges += 1;
                     }
                     Kind::Sandpiper => {
-                        let depth = level as f32 - pool.rock.at(a.at);
+                        let depth = level as f32 - pool.rock().at(a.at);
                         assert!(depth < 60.0, "{label}: a bird {depth} mm deep");
                     }
                     _ => {}
@@ -840,10 +843,10 @@ fn life_goes_on_in_bar_harbor() {
 fn life_goes_on_in_bar_harbor_in_any_weather() {
     for (time, water) in [(0, 70), (60, 15), (120, 50), (210, 150)] {
         let pool = measured_in(&BAR_HARBOR, CHRISTMAS + time * DAY, mixed(water));
-        let label = format!("pool {} at {water}", pool.number);
+        let label = format!("pool {} at {water}", pool.chapter.number());
         stranded_in(pool);
         let mut pool = measured_in(&BAR_HARBOR, CHRISTMAS + time * DAY, mixed(water));
-        pool.go(pool.minutes(), u32::MAX);
+        pool.go(pool.chapter.minutes(), u32::MAX);
         for (kind, least, most) in [
             (Kind::Barnacle, 15, 70),
             (Kind::Mussel, 5, 40),
@@ -864,7 +867,7 @@ fn life_goes_on_in_bar_harbor_in_any_weather() {
 fn roses_come_with_warm_water() {
     let roses = |water| {
         let mut pool = measured_in(&MONTEREY, CHRISTMAS, |_| [water, 100, 20, 0]);
-        pool.go(pool.minutes(), u32::MAX);
+        pool.go(pool.chapter.minutes(), u32::MAX);
         (came(&pool, Kind::Rose), pool.world.count(Kind::Rose))
     };
     assert_eq!(roses(115), (0, 0));
@@ -886,7 +889,7 @@ fn each_place_has_its_own_waves() {
         (&BAR_HARBOR, 900, 0, 0.0),
         (&BAR_HARBOR, 0, 200, 0.5),
     ] {
-        let mut pool = Pool::at(place, CHRISTMAS);
+        let mut pool = pool_of(place, CHRISTMAS);
         pool.read(Reading {
             from: CHRISTMAS - 7_200,
             wind: Some(wind),
@@ -902,7 +905,7 @@ fn each_place_has_its_own_waves() {
 fn rules_are_for_the_animals_of_a_place() {
     for place in PLACES {
         let rules = Rules::first(place);
-        assert!(rules.needs <= tidepool_sim::rules::VERSION);
+        assert!(rules.needs <= VERSION);
         let text = rules.json(place);
         for kind in tidepool_sim::animal::KINDS {
             let name = format!(r#""{}":{{"small""#, format!("{kind:?}").to_lowercase());

@@ -51,8 +51,8 @@ precision highp float;
 in vec2 at;
 out vec4 color;
 uniform sampler2D heights;
-uniform float seed;
 uniform float ledge, lava, blocks; // 1 where the rock is that. Boulders where it is none of them
+const float seed = 3.7; // The rocks stay the same, so this does too
 ${NOISE}
 // The pebble at p: how far inside, a number of its own, and how round it is there.
 vec3 pebbles(vec2 p, float share) {
@@ -525,7 +525,7 @@ export function createWater(canvas) {
 
   return {
     /** Paints the rock of a pool, once: boulders, a ledge, lava, or blocks, by the number of its ground. */
-    setRock(values, seed, ground) {
+    setRock(values, ground) {
       gl.bindTexture(gl.TEXTURE_2D, heights);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, COLUMNS, ROWS, 0, gl.RED, gl.FLOAT, values);
       const [w, h] = [WIDTH * BAKED, HEIGHT * BAKED];
@@ -539,7 +539,6 @@ export function createWater(canvas) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, heights);
       gl.uniform1i(rockProgram.places.heights, 0);
-      gl.uniform1f(rockProgram.places.seed, seed);
       gl.uniform1f(rockProgram.places.ledge, ground === 1 ? 1 : 0);
       gl.uniform1f(rockProgram.places.lava, ground === 2 ? 1 : 0);
       gl.uniform1f(rockProgram.places.blocks, ground === 3 ? 1 : 0);

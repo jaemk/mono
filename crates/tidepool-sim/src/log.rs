@@ -32,7 +32,8 @@ pub enum What {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
-    pub minute: u32,
+    /// Unix minutes.
+    pub minute: i64,
     pub what: What,
     pub who: Option<Who>,
     pub other: Option<Who>,
@@ -87,23 +88,23 @@ impl Event {
         let kind = self.who.map(|w| w.kind);
         let small = |who: Option<Who>, kind| who.is_some_and(|w| w.kind == kind);
         let text = match self.what {
-            What::Began => "The new moon tide washed the pool clean, and life started over.".into(),
+            What::Began => "A new pool started.".into(),
             What::Came if kind.is_some_and(Kind::settles) => format!("{who} settled here."),
             What::Came if kind.is_some_and(Kind::is_bird) => {
                 format!("{who} landed beside the pool.")
             }
             What::Came if kind == Some(Kind::Horseshoe) => {
                 let male = self.other.and_then(Who::name).unwrap_or("a male");
-                format!("{who} came in with the tide, and {male} was holding on to her.")
+                format!("{who} came in with the tide, towing {male} behind her.")
             }
             What::Came if matches!(kind, Some(Kind::Octopus | Kind::Moray | Kind::Lobster)) => {
-                format!("{who} came in with the tide, in the dark.")
+                format!("{who} came in with the tide after dark.")
             }
             What::Laid if kind == Some(Kind::Rose) => format!("{who} laid a pink ribbon of eggs."),
             What::Laid => format!("{who} laid eggs in the sand."),
             What::Left if kind.is_some_and(Kind::is_bird) => format!("{who} flew off."),
             What::Came => format!("{who} came in with the tide."),
-            What::Left => format!("{who} left with the tide."),
+            What::Left => format!("{who} went out with the tide."),
             What::Ate => match kind {
                 Some(Kind::Whelk | Kind::Drupe | Kind::Dogwhelk) => {
                     format!("{who} drilled into {other} and ate it.")
@@ -178,12 +179,11 @@ impl Event {
             }
             What::Nibbled => format!("{who} nibbled the arms of {other}."),
             What::HeldOn => {
-                format!("{who} tried to pry {other} off the rock, but it held on.")
+                format!("{who} tried to pry {other} off the rock but couldn't.")
             }
-            What::Leapt => format!("{who} leapt over the rock into another hollow."),
+            What::Leapt => format!("{who} jumped over the rock into another hollow."),
             What::Spawned => {
-                "The cauliflower corals all let go of their eggs at once, soon after sunrise."
-                    .into()
+                "All the cauliflower corals released their eggs at once, soon after sunrise.".into()
             }
             What::Starved => format!("{who} starved."),
             What::Swept(1) => "Rough water tore a mussel off the rock.".into(),

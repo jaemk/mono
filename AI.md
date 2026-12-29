@@ -6,7 +6,7 @@
 ## Project
 - Rust workspace with fourteen crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`, `crates/threeway`, `crates/tidepool`, `crates/tidepool-sim`
 - `static/threeway` is a copy of a page built and tested in its own repository; change it there, then run `bin/side-projects.sh`
-- `static/tidepool` is the source of tidepool's page, but for `tidepool.wasm`, which is built from `crates/tidepool-sim`: run `make tidepool-wasm` after a change to the simulation, or CI fails. See `crates/tidepool-sim/README.md` for what a change may not do
+- `static/tidepool` is the source of tidepool's page, but for `tidepool.wasm`, which is built from `crates/tidepool-sim`: run `make tidepool-wasm` after a change to the simulation, or CI fails. What an earlier simulation comes to may never change: a change is a new simulation, with a checkpoint that it starts at (`crates/tidepool-sim/README.md`, `spec/tidepool-checkpoints.md`)
 - threeway's puzzles are in its database. Never commit one here whose day has not started: this repository is public, and a puzzle has its answer in it. They are written, checked, and added from threeway's own repository (`node refill.mjs`)
 - What tidepool's animals go by is in its database, table `rules`, by place. Change it with a migration that adds a row (`spec/side-projects.md`, SIDE-5), never by updating one: everyone's pool is worked out from them again on each visit
 - strata's page is the `@jaemk/strata` npm package, built in its own repository. `crates/strata/web/package.json` names the version, `make test-rust` installs it, and `bin/strata-page.sh TARBALL` tries an unpublished build
@@ -46,7 +46,7 @@ run it after changing one.
 (`crates/detente/web/e2e`), without a database. It needs a chromium (`CHROME` names one).
 `bin/strata-e2e.sh` does the same for strata (`crates/strata/e2e`), with git answering for GitHub, and
 `bin/threeway-e2e.sh` for threeway (`crates/threeway/e2e`), on a throwaway database.
-`bin/tidepool-e2e.sh` uses tidepool's page in a browser (`crates/tidepool/e2e`), with made up readings and no server.
+`bin/tidepool-e2e.sh` uses tidepool's page in a browser (`crates/tidepool/e2e`), with made up answers and no server.
 
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit

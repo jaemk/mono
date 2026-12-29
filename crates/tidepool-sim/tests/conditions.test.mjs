@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { conditions, inShort, latest, nextAsk, rain, rainOf, snow, snowOf, surge, waves, wavesFrom, wind, windFrom } from "../../../static/tidepool/conditions.js";
 import { PLACES } from "../../../static/tidepool/places.js";
-import { load } from "../../../static/tidepool/sim.js";
+import { VERSION, load } from "../../../static/tidepool/sim.js";
 
 const HOUR = 3600;
 const { quonnie, monterey, oahu } = PLACES;
@@ -28,7 +28,7 @@ test("the conditions are said in words", () => {
   assert.deepEqual(all.map((c) => c.name), ["Water", "Air", "Wind", "Sky", "Sea"]);
   assert.deepEqual(all[4], {
     name: "Sea",
-    words: "3 inches below the predicted tide",
+    words: "3 inches lower than predicted",
     at: 39000,
     source: "Montauk",
   });
@@ -36,7 +36,7 @@ test("the conditions are said in words", () => {
   const gusty = [{ from: 0, wind: 320, gust: 560, windFrom: 350, weatherAt: 0 }];
   assert.equal(conditions(gusty, 1, quonnie)[0].words, "20 mph from the north, gusts of 35");
   assert.equal(wind(100), "6 mph");
-  assert.deepEqual([surge(5), surge(26)], ["As high as predicted", "1 inch above the predicted tide"]);
+  assert.deepEqual([surge(5), surge(26)], ["As predicted", "1 inch higher than predicted"]);
 });
 
 test("waves come from a buoy on the open coast, and from the wind in the pond", () => {
@@ -91,7 +91,7 @@ test("rules go to the simulation whole, or not at all", async () => {
   };
   assert.ok(sim.knows(change(() => {})));
   for (const strange of [
-    (r) => (r.needs = sim.version + 1),
+    (r) => (r.needs = VERSION + 1),
     (r) => (r.kinds.seal = r.kinds.fish),
     (r) => (r.kinds.fish.jumps = 1),
     (r) => delete r.kinds.crab.room,
@@ -101,8 +101,8 @@ test("rules go to the simulation whole, or not at all", async () => {
     assert.ok(!sim.knows(change(strange)), String(strange));
 
   // Readings say what they need too.
-  assert.ok(sim.follows({ from: start, needs: sim.version }) && sim.follows({ from: start }));
-  assert.ok(!sim.follows({ from: start, needs: sim.version + 1 }));
+  assert.ok(sim.follows({ from: start, needs: VERSION }) && sim.follows({ from: start }));
+  assert.ok(!sim.follows({ from: start, needs: VERSION + 1 }));
 
   // The numbers that are built in change nothing, in whatever order they come.
   sim.go(20_000);

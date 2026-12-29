@@ -136,6 +136,11 @@ pub const KINDS: [Kind; 57] = [
 ];
 
 impl Kind {
+    /// What it is called in rules, in lowercase.
+    pub fn key(self) -> String {
+        format!("{self:?}").to_lowercase()
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Weed => "rockweed",

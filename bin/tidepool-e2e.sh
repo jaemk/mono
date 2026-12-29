@@ -8,7 +8,8 @@
 #   bash bin/tidepool-e2e.sh
 #
 # Installs playwright-core under local/ the first time. The browser is playwright's own
-# (npx playwright install chromium), or the one CHROME names.
+# (npx playwright install chromium), or the one CHROME names. It draws without a graphics card, which
+# takes most of the cpu. ANGLE=gl-egl uses the card.
 
 set -euo pipefail
 

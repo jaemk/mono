@@ -6,11 +6,6 @@ use crate::animal::{KINDS, Kind};
 use crate::place::{BAR_HARBOR, MONTEREY, OAHU, Place, QUONNIE};
 use Kind::*;
 
-/// What this build can do. It goes up with every kind, number, or habit that an
-/// older one does not have, and rules that use it say so in `needs`. A habit
-/// that changes has to ask for `Rules::needs`, so that the past stays the past.
-pub const VERSION: u32 = 4;
-
 /// Numbers of a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -91,7 +86,7 @@ impl Rules {
             .kinds
             .iter()
             .map(|kind| {
-                let name = format!("{kind:?}").to_lowercase();
+                let name = kind.key();
                 let numbers = &self.kinds[*kind as usize];
                 format!(r#""{name}":{}"#, object(&TRAITS, numbers))
             })

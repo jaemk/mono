@@ -478,7 +478,13 @@ test("threeway and tidepool serve their pages and files", async () => {
     expectRedirect(await c.get(path), `${path}/`, path);
     const other = await expectStatus(await c.get(`${path}/`), 200, place);
     assert.ok(other.includes(`<title>${name} tide pool</title>`), place);
+    assert.ok(other.includes("About this pool"), place);
   }
+  // Each script that the page asks for.
+  const app = await expectStatus(await c.get("/tidepool/app.js"), 200, "app.js");
+  const scripts = [...app.matchAll(/^import .* from "\.\/(.+)";$/gm)].map((m) => m[1]);
+  assert.ok(scripts.includes("kinds.js"), scripts.join());
+  for (const script of scripts) await expectStatus(await c.get(`/tidepool/${script}`), 200, script);
 });
 
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {
@@ -503,6 +509,33 @@ test("tidepool has a reading for this hour, and rules for its animals", async (t
     const span = `from=${hour - 6 * 3600}&to=${hour + 3 * 3600}`;
     const there = await c.json("GET", `/tidepool/api/inputs?place=${place}&${span}`);
     for (const { from, needs } of there.readings) assert.ok(from % 3600 === 0 && needs >= least, place);
+  }
+});
+
+test("each pool of tidepool goes on from the last new moon", async (t) => {
+  const c = new Client();
+  const { load } = await import("../static/tidepool/sim.js");
+  const wasm = await (await c.get("/tidepool/tidepool.wasm")).arrayBuffer();
+  const now = Math.floor(Date.now() / 1000);
+  for (const place of ["quonnie", "monterey", "oahu", "bar-harbor"]) {
+    const sim = await load(wasm, place);
+    const { number, start } = sim.open(now);
+    const answer = await c.get(`/tidepool/api/pool?place=${place}&from=${start}&to=${now + 7200}`);
+    if (answer.status === 404 && !HOSTS) {
+      await answer.text();
+      return t.skip("TIDEPOOL_ENABLED is not set");
+    }
+    const { base, checkpoints, rules, readings } = JSON.parse(await expectStatus(answer, 200, place));
+    for (const row of [base, ...checkpoints, ...readings]) assert.ok(!row || sim.follows(row), JSON.stringify(row));
+    for (const set of rules) assert.ok(sim.knows(set), `the rules of ${place} at ${set.from}`);
+    // The state is worked out within the hour.
+    if (number > 1 && now - start > 7200) assert.ok(base?.from >= start, `${place} has no state at ${start}`);
+    if (!base || base.how === "fresh") continue;
+    const saved = await c.get(`/tidepool/api/checkpoints/${place}/${base.from}`);
+    assert.equal(saved.status, 200, place);
+    assert.match(saved.headers.get("cache-control"), /immutable/);
+    sim.open(start, { ...base, state: new Uint8Array(await saved.arrayBuffer()) });
+    assert.ok(sim.animals(1, true).length > 50, place);
   }
 });
 

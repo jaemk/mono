@@ -1,192 +1,242 @@
-//! One pool, from the new moon it began with to the next.
+//! The pool of a place in a chapter, worked out minute by minute from the checkpoint before it.
 
-use crate::animal::Kind;
+use crate::chapter::Chapter;
+use crate::checkpoint::{Checkpoint, Start, moon_seed, rocks};
 use crate::log::{Event, What};
-use crate::math::{V2, hash, noise};
+use crate::math::V2;
 use crate::place::Place;
-use crate::readings::{Reading, Readings};
+use crate::readings::Reading;
 use crate::rock::{HEIGHT, Rock, WIDTH};
-use crate::rules::{General, Rulebook, Rules};
-use crate::sky;
+use crate::rules::Rules;
+use crate::simulation::{Logic, Simulation};
+use crate::surroundings::Surroundings;
 use crate::tide::Tide;
-use crate::world::{Weather, World};
+use crate::world::World;
 
-/// The new moon of 9 December 2026 made the first pools.
-const FIRST_MOON: i64 = 333;
 /// A copy of the world is kept for every this many minutes, to go back to.
-const KEEP_EVERY: u32 = 360;
+const KEEP_EVERY: i64 = 360;
 
 pub struct Pool {
     pub place: &'static Place,
-    /// Counted from the first pool, which is number 1.
-    pub number: i64,
-    /// Unix minutes.
-    pub start: i64,
-    pub end: i64,
-    pub seed: u64,
-    pub rock: Rock,
-    pub tide: Tide,
-    readings: Readings,
-    rules: Rulebook,
+    pub chapter: Chapter,
+    around: Surroundings,
+    /// In the order of their times. The first is what the pool was worked out from.
+    checkpoints: Vec<Checkpoint>,
     /// The world at some minute, and what it was a minute before.
     pub world: World,
     pub before: World,
+    /// What happened in the chapter.
     pub log: Vec<Event>,
+    /// From the first checkpoint on.
     kept: Vec<World>,
 }
 
-/// The first high water after a new moon, which washes the pool.
-fn wash(place: &Place, moon: i64) -> i64 {
-    let new = sky::new_moon(moon);
-    (Tide::around(place, new).next(new, true) / 60.0) as i64
-}
-
 impl Pool {
-    /// The pool there is at a time, in its first minute.
+    /// The pool there is at a time when nothing is known of any checkpoint, at the start of its
+    /// chapter.
     pub fn at(place: &'static Place, unix: i64) -> Self {
-        let mut moon = sky::moon_before(unix as f64);
-        if wash(place, moon) * 60 > unix {
-            moon -= 1;
-        }
-        Self::of(place, moon)
+        let chapter = Chapter::at(place, unix);
+        Self::new(
+            place,
+            chapter,
+            rocks(place),
+            Checkpoint::first(place, &chapter),
+        )
     }
 
-    fn of(place: &'static Place, moon: i64) -> Self {
-        let (start, end) = (wash(place, moon), wash(place, moon + 1));
-        let seed = hash(place.seed, moon as u64, 0);
-        let rock = Rock::new(place.ground, seed);
-        let tide = Tide::around(place, ((start + end) * 30) as f64);
-        let readings = Readings::default();
-        let rules = Rulebook::new(place);
-        let world = World::new(
-            seed,
-            &weather(place, &rock, &tide, &readings, &rules, seed, start),
-        );
-        Self {
+    /// The pool there is at a time when it is known that no checkpoint has a state yet, worked out
+    /// from the first chapter on.
+    pub fn from_the_first(place: &'static Place, unix: i64) -> Self {
+        let first = Checkpoint::first(place, &Chapter::first(place));
+        Self::new(place, Chapter::at(place, unix), rocks(place), first)
+    }
+
+    /// The pool of a chapter from a checkpoint that is not after its start. None for one without a
+    /// state to start from.
+    pub fn from(place: &'static Place, chapter: Chapter, first: Checkpoint) -> Option<Self> {
+        let starts = !matches!(first.start, Start::Carried(None)) && first.at <= chapter.start;
+        starts.then(|| Self::new(place, chapter, rocks(place), first))
+    }
+
+    /// A pool with rocks and animals of its own at the start of the chapter that a time is in, as
+    /// every new moon made one until pools went on.
+    pub fn made(place: &'static Place, unix: i64, simulation: Simulation) -> Self {
+        let chapter = Chapter::at(place, unix);
+        Self::new(
             place,
-            number: moon - FIRST_MOON + 1,
-            start,
-            end,
-            seed,
-            rock,
-            tide,
-            readings,
-            rules,
+            chapter,
+            moon_seed(place, chapter.moon),
+            Checkpoint::made(place, &chapter, simulation),
+        )
+    }
+
+    fn new(place: &'static Place, chapter: Chapter, rocks: u64, first: Checkpoint) -> Self {
+        let around = Surroundings::new(place, rocks, first.at, &chapter);
+        let world = begin(&around, &first).expect("a first checkpoint has a state");
+        let mut pool = Self {
+            place,
+            chapter,
+            around,
+            checkpoints: vec![first],
             before: world.clone(),
             kept: vec![world.clone()],
             world,
-            log: vec![Event {
-                minute: 0,
-                what: What::Began,
-                who: None,
-                other: None,
-                at: V2::new(WIDTH / 2.0, HEIGHT / 2.0),
-            }],
-        }
+            log: Vec::new(),
+        };
+        pool.note_beginning(0);
+        pool
     }
 
-    pub fn minutes(&self) -> u32 {
-        (self.end - self.start) as u32
+    /// The unix minute that the pool is at.
+    pub fn minute(&self) -> i64 {
+        self.world.unix_minute()
     }
 
-    /// The minute of a time, no earlier than the first and no later than the last.
-    pub fn minute_of(&self, unix: i64) -> u32 {
-        (unix.div_euclid(60) - self.start).clamp(0, self.end - self.start) as u32
+    /// Where the pool was worked out from, a unix minute.
+    fn first(&self) -> i64 {
+        self.checkpoints[0].at
     }
 
     /// Takes in what was measured. Goes back to before it when the pool is past
     /// that already, so `go` has to follow. True when it did.
     pub fn read(&mut self, reading: Reading) -> bool {
-        if !self.readings.put(reading) {
-            return false;
-        }
-        self.go_before(reading.from)
+        self.around.readings.put(reading) && self.forget(reading.from.div_euclid(60) + 1)
     }
 
     /// Takes in the rules from a time in unix seconds on, as `read` does.
     pub fn rule(&mut self, from: i64, rules: Rules) -> bool {
-        if !self.rules.put(from, rules) {
+        if !self.around.rules.put(from, rules) {
             return false;
         }
-        if from >= self.start * 60 {
-            return self.go_before(from);
+        if from >= self.first() * 60 {
+            return self.forget(from.div_euclid(60) + 1);
         }
         // Those that were there from the start may be others.
-        let started = self.world.minute > 0;
-        self.world = World::new(self.seed, &self.weather(self.start));
+        let started = self.minute() > self.first();
+        self.world = begin(&self.around, &self.checkpoints[0]).expect("it did before");
         self.kept = vec![self.world.clone()];
-        self.go_back(0);
+        self.go_back(self.first());
         started
     }
 
-    /// Forgets what came after a time in unix seconds. False when it is not
-    /// there yet.
-    fn go_before(&mut self, unix: i64) -> bool {
-        let from = (unix.div_euclid(60) - self.start).max(0);
-        if from >= i64::from(self.world.minute) {
+    /// Takes in a later checkpoint, as `read` does. One that is known, or that is not after the first,
+    /// changes nothing.
+    pub fn plan(&mut self, checkpoint: Checkpoint) -> bool {
+        let at = checkpoint.at;
+        let carried = matches!(checkpoint.start, Start::Carried(_));
+        match self.checkpoints.binary_search_by_key(&at, |c| c.at) {
+            Err(i) if i > 0 => self.checkpoints.insert(i, checkpoint),
+            _ => return false,
+        }
+        self.forget(at + i64::from(carried))
+    }
+
+    /// Forgets how the pool was from a unix minute on. False when it is not there yet.
+    fn forget(&mut self, from: i64) -> bool {
+        // The first state is never forgotten.
+        let from = from.max(self.first() + 1);
+        if from > self.minute() {
             return false;
         }
-        // One earlier, as in `go`.
-        let good = (from - 1).max(0) as u32 / KEEP_EVERY;
-        self.kept.truncate(good as usize + 1);
-        self.go_back(good);
+        // `before` has to be right too in the last minute that stays.
+        let good = self.kept_at(from - 2);
+        self.kept.truncate(good + 1);
+        self.go_back(from - 2);
         true
     }
 
-    fn weather(&self, minute: i64) -> Weather<'_> {
-        weather(
-            self.place,
-            &self.rock,
-            &self.tide,
-            &self.readings,
-            &self.rules,
-            self.seed,
-            minute,
-        )
+    /// The latest kept copy that is not after a unix minute.
+    fn kept_at(&self, minute: i64) -> usize {
+        ((minute - self.first()).max(0) / KEEP_EVERY) as usize
     }
 
-    /// To a kept copy of the world.
-    fn go_back(&mut self, kept: u32) {
-        self.world.clone_from(&self.kept[kept as usize]);
+    /// To that copy.
+    fn go_back(&mut self, minute: i64) {
+        self.world.clone_from(&self.kept[self.kept_at(minute)]);
         self.before.clone_from(&self.world);
-        let now = self.world.minute;
+        let now = self.minute();
         self.log.retain(|event| event.minute <= now);
+        if now == self.first() {
+            self.log.clear();
+            self.note_beginning(0);
+        }
+    }
+
+    /// A pool that begins in the chapter is the first thing that happens in it.
+    fn note_beginning(&mut self, checkpoint: usize) {
+        let Checkpoint { at, start, .. } = &self.checkpoints[checkpoint];
+        if matches!(start, Start::Fresh { .. }) && *at >= self.chapter.start {
+            self.log.push(Event {
+                minute: *at,
+                what: What::Began,
+                who: None,
+                other: None,
+                at: V2::new(WIDTH / 2.0, HEIGHT / 2.0),
+            });
+        }
+    }
+
+    /// What a unix minute is worked out by.
+    fn logic(&self, minute: i64) -> &'static Logic {
+        let next = self.checkpoints.partition_point(|c| c.at < minute);
+        self.checkpoints[next.max(1) - 1].simulation.logic()
+    }
+
+    fn logic_at(&self, unix: f64) -> &'static Logic {
+        self.logic((unix / 60.0).ceil() as i64)
     }
 
     fn step(&mut self) {
-        let minute = self.start + i64::from(self.world.minute) + 1;
-        let weather = weather(
-            self.place,
-            &self.rock,
-            &self.tide,
-            &self.readings,
-            &self.rules,
-            self.seed,
-            minute,
-        );
+        let minute = self.minute() + 1;
+        let weather = self
+            .around
+            .weather(self.logic(minute), self.world.seed, minute);
         self.before.clone_from(&self.world);
+        let known = self.log.len();
         self.world.step(&weather, &mut self.log);
-        let kept = self.kept.len() as u32;
-        if self.world.minute == kept * KEEP_EVERY {
+        if minute > self.chapter.start {
+            for event in &mut self.log[known..] {
+                event.minute = minute;
+            }
+        } else {
+            self.log.truncate(known);
+        }
+        if let Ok(i) = self.checkpoints.binary_search_by_key(&minute, |c| c.at)
+            && let Some(world) = begin(&self.around, &self.checkpoints[i])
+            && !matches!(self.checkpoints[i].start, Start::Carried(_))
+        {
+            self.before.clone_from(&world);
+            self.world = world;
+            self.note_beginning(i);
+        }
+        if minute == self.first() + self.kept.len() as i64 * KEEP_EVERY {
             self.kept.push(self.world.clone());
         }
     }
 
-    /// Goes to a minute of the pool, back or forth, in at most `steps` steps.
-    /// Returns the minute it got to.
-    pub fn go(&mut self, minute: u32, steps: u32) -> u32 {
-        let minute = minute.min(self.minutes());
-        if minute < self.world.minute {
+    /// Goes to a minute of the chapter, back or forth, in at most `steps` steps. Returns the minute it
+    /// got to, less than 0 on the way from an earlier checkpoint.
+    pub fn go(&mut self, minute: u32, steps: u32) -> i64 {
+        let goal = self.chapter.start + i64::from(minute.min(self.chapter.minutes()));
+        if goal < self.minute() {
             // One earlier, so that `before` is right too.
-            self.go_back(minute.saturating_sub(1) / KEEP_EVERY);
+            self.go_back(goal - 1);
         }
         for _ in 0..steps {
-            if self.world.minute >= minute {
+            if self.minute() >= goal {
                 break;
             }
             self.step();
         }
-        self.world.minute
+        self.minute() - self.chapter.start
+    }
+
+    pub fn rock(&self) -> &Rock {
+        &self.around.rock
+    }
+
+    pub fn tide(&self, unix: f64) -> &Tide {
+        self.around.tide(unix)
     }
 
     /// Millimeters of water above the rim at a time in unix seconds.
@@ -196,108 +246,34 @@ impl Pool {
 
     /// The same, and less than 0 when the sea is below the rim.
     pub fn sea(&self, unix: f64) -> f64 {
-        sea(self.place, &self.tide, &self.readings, unix)
+        self.around.sea(self.logic_at(unix), unix)
     }
 
+    /// How rough the water is, from 0 to 1.
     pub fn swell(&self, unix: f64) -> f32 {
-        swell(
-            self.place,
-            &self.readings,
-            self.rules.at(unix),
-            self.seed,
-            unix,
-        )
+        self.around
+            .swell(self.logic_at(unix), self.world.seed, unix)
     }
 
     /// How much of the sky is covered, from 0 to 1.
     pub fn cloud(&self, unix: f64) -> f64 {
-        self.readings.cloud(unix)
+        self.around.cloud(self.logic_at(unix), unix)
     }
 }
 
-/// The predicted tide, and how far the wind and the air pressure push the sea
-/// above or below it. That takes hours, so a pond follows the sea in it.
-fn sea(place: &Place, tide: &Tide, readings: &Readings, unix: f64) -> f64 {
-    (tide.at(unix) - place.rim + readings.surge(unix)) * 1000.0
-}
-
-/// How rough the water is, from 0 to 1. A barrier beach keeps the swell of the sea out
-/// of the pond, so there it is the wind that makes the waves.
-fn swell(place: &Place, readings: &Readings, rules: &Rules, seed: u64, unix: f64) -> f32 {
-    let storm = rules.all(General::Storm);
-    let made_up = made_up_swell(seed, unix);
-    let before = f64::from(made_up) * storm;
-    let measured = if place.open {
-        readings.waves(unix, before)
-    } else {
-        readings.wind(unix, before)
-    };
-    measured.map_or(made_up, |force| (force / storm).clamp(0.0, 1.0) as f32)
-}
-
-/// For the time before the first reading.
-fn made_up_swell(seed: u64, unix: f64) -> f32 {
-    // Counted from a day in 2026, for the sake of f32.
-    let hours = ((unix - 1_790_000_000.0) / 3600.0) as f32;
-    noise(seed ^ 31, hours / 20.0, 0.5)
-}
-
-fn weather<'a>(
-    place: &'static Place,
-    rock: &'a Rock,
-    tide: &Tide,
-    readings: &Readings,
-    rules: &'a Rulebook,
-    seed: u64,
-    minute: i64,
-) -> Weather<'a> {
-    let unix = (minute * 60) as f64;
-    let rules = rules.at(unix);
-    let level = sea(place, tide, readings, unix);
-    // The tide can be told a minute ahead, but not what will be measured then.
-    let pushed = readings.surge(unix) - readings.surge(unix - 60.0);
-    let water = readings.water(unix).map(|degrees| degrees as f32);
-    // The day of the year, near enough to tell summer from winter.
-    let day = (unix / 86_400.0) % 365.2425;
-    let winter = !(120.0..304.0).contains(&day);
-    let cold = place.is_cold(day);
-    let lit = sky::moon_lit(unix);
-    let sun = sky::sun_altitude(place, unix);
-    // From April to June, soon after sunrise on the second and third day after a full moon.
-    let spawning = place.has(Kind::Coral)
-        && (95.0..165.0).contains(&day)
-        && (17.0..23.0).contains(&sun)
-        && sky::sun_altitude(place, unix + 60.0) > sun
-        && {
-            let moon = sky::moon_before(unix);
-            let full = (sky::new_moon(moon) + sky::new_moon(moon + 1)) / 2.0;
-            (1.0..3.0).contains(&((unix - full) / 86_400.0))
-        };
-    Weather {
-        place,
-        rock,
-        rules,
-        seed,
-        level: level.max(0.0) as f32,
-        ebbing: tide.at(unix + 60.0) - tide.at(unix) + pushed < 0.0,
-        sun: sun as f32,
-        swell: swell(place, readings, rules, seed, unix),
-        cloud: readings.cloud(unix) as f32,
-        water,
-        winter,
-        spawning,
-        cold: water.map_or(cold, |degrees| {
-            f64::from(degrees) < rules.all(General::Cold)
-        }),
-        courting: place.has(Kind::Horseshoe)
-            && !(0.08..0.92).contains(&lit)
-            && match water {
-                // The sea has to be warm enough, and by then the pond is warmer.
-                Some(degrees) => {
-                    (120.0..222.0).contains(&day)
-                        && f64::from(degrees) >= rules.all(General::Courting)
-                }
-                None => (120.0..192.0).contains(&day),
-            },
+/// The state that a checkpoint brings with it. None when that is what the pool was.
+fn begin(around: &Surroundings, checkpoint: &Checkpoint) -> Option<World> {
+    let Checkpoint {
+        at,
+        simulation,
+        start,
+    } = checkpoint;
+    match start {
+        Start::Carried(state) => state.clone().map(|world| world.resumed(*at)),
+        Start::Given(state) => Some(state.clone().resumed(*at)),
+        Start::Fresh { seed, id } => {
+            let weather = around.weather(simulation.logic(), *seed, *at);
+            Some(World::new(*seed, *at, *id, &weather))
+        }
     }
 }

@@ -5,15 +5,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ABOUT, sizeOf } from "../../../static/tidepool/kinds.js";
 import { PLACES as known } from "../../../static/tidepool/places.js";
-import { HEIGHT, KINDS, PLACES, WIDTH, load } from "../../../static/tidepool/sim.js";
+import { HEIGHT, KINDS, PLACES, VERSION, WIDTH, load } from "../../../static/tidepool/sim.js";
 
 const at = (path) => new URL(path, import.meta.url);
 const bytes = readFileSync(at("../../../static/tidepool/tidepool.wasm"));
+const program = at("../../../target/debug/tidepool-sim").pathname;
 const native = (time, ...more) =>
-  execFileSync(at("../../../target/debug/tidepool-sim").pathname, ["fingerprint", "--at", time, ...more], {
-    encoding: "utf8",
-  }).trim();
+  execFileSync(program, ["fingerprint", "--at", time, ...more], { encoding: "utf8" }).trim();
 const unix = (time) => Date.parse(time) / 1000;
 
 test("the browser's pool is the command line's", async () => {
@@ -100,6 +100,19 @@ test("the page can draw every kind there is", async () => {
   assert.ok(start && ["limpet", "lumpfish", "shorecrab"].every((kind) => seen.has(kind)));
 });
 
+test("the page has something to say about every kind", () => {
+  assert.deepEqual(Object.keys(ABOUT), KINDS);
+  for (const [kind, words] of Object.entries(ABOUT)) assert.match(words, /^[A-Z][ -~]{30,120}\.$/, kind);
+  assert.equal(new Set(Object.values(ABOUT)).size, KINDS.length);
+});
+
+test("sizes are in inches, and in millimeters", () => {
+  assert.equal(sizeOf(14), "0.6 inches (14\u00a0mm)");
+  assert.equal(sizeOf(25), "1 inch (25\u00a0mm)");
+  assert.equal(sizeOf(51), "2 inches (51\u00a0mm)");
+  assert.equal(sizeOf(314), "12 inches (314\u00a0mm)");
+});
+
 test("every place has a page, and they are the same but for the words", async () => {
   assert.deepEqual(Object.keys(known), PLACES);
   const pages = PLACES.map((place) => {
@@ -124,11 +137,121 @@ test("every place has a page, and they are the same but for the words", async ()
   }
 });
 
-test("a build from before there were places is refused", async (t) => {
+test("a build of another version is refused", async (t) => {
   const { instance } = await WebAssembly.instantiate(bytes, {});
-  const older = { ...instance.exports, open: (time) => instance.exports.open(time, 0) };
-  t.mock.method(WebAssembly, "instantiate", async () => ({ instance: { exports: older } }));
-  await assert.rejects(load(bytes, "monterey"), /another version/);
+  let version = () => VERSION;
+  t.mock.method(WebAssembly, "instantiate", async () => ({
+    instance: { exports: { ...instance.exports, version } },
+  }));
+  await load(bytes, "monterey");
+  // The first ones did not say.
+  for (version of [() => VERSION - 1, () => VERSION + 1, undefined])
+    await assert.rejects(load(bytes, "monterey"), /another version/);
+});
+
+/** What the command line writes and reads, in a folder that is gone after the test. */
+function files(t) {
+  const folder = mkdtempSync(join(tmpdir(), "tidepool-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  return {
+    at: (name) => join(folder, name),
+    write(name, rows) {
+      writeFileSync(join(folder, name), rows.map((row) => row.join(" ")).join("\n"));
+      return join(folder, name);
+    },
+  };
+}
+const run = (...args) => execFileSync(program, args, { encoding: "utf8" });
+
+for (const [place, zone] of [["quonnie", "-05:00"], ["monterey", "-08:00"], ["oahu", "-10:00"], ["bar-harbor", "-05:00"]])
+test(`they agree on a pool in ${place} that goes on from checkpoints`, async (t) => {
+  const { at: file, write } = files(t);
+  const sim = await load(bytes, place);
+  const here = ["--place", place];
+  const local = (time) => unix(`${time}${zone}`);
+  // The second simulation from a minute in the first chapter on, and the state at the end of it.
+  const first = sim.open(local("2026-12-25T12:00"));
+  const change = { from: local("2026-12-28T10:17"), simulation: 2, how: "carried" };
+  const early = write("early", [[change.from, 2, "carried", "-"]]);
+  const end = new Date((first.end + Number.parseInt(zone) * 3600) * 1000).toISOString().slice(0, 16);
+  sim.plan(change);
+  sim.go((first.end - first.start) / 60);
+  assert.equal(sim.fingerprint(), native(end, ...here, "--checkpoints", early));
+  run("state", ...here, "--at", end, "--checkpoints", early, "--out", file("end"));
+  const base = { from: first.end, simulation: 2, how: "carried", state: readFileSync(file("end")) };
+  const rows = [[base.from, 2, "carried", file("end")]];
+
+  const time = local("2027-01-29T06:44");
+  const ends = () => {
+    const { number, start } = sim.open(time, base);
+    assert.equal(number, 2);
+    return (time - start) / 60;
+  };
+  const goal = ends();
+  assert.equal(sim.go(goal), goal);
+  const carried = native("2027-01-29T06:44", ...here, "--checkpoints", write("later", rows));
+  assert.equal(sim.fingerprint(), carried);
+  // The same without that state, all the way from the first chapter.
+  sim.open(time, "first");
+  sim.plan(change);
+  assert.equal(sim.go(goal), goal);
+  assert.equal(sim.fingerprint(), carried);
+
+  // Back to that state in the middle of the chapter, and another pool later on.
+  const given = { ...base, from: local("2027-01-20T03:03"), how: "given" };
+  rows.push([given.from, 2, "given", file("end")]);
+  assert.equal(sim.plan(given), true);
+  assert.equal(sim.plan(given), false);
+  sim.go(goal);
+  const restored = native("2027-01-29T06:44", ...here, "--checkpoints", write("given", rows));
+  assert.equal(sim.fingerprint(), restored);
+  assert.notEqual(restored, carried);
+
+  const fresh = { from: local("2027-01-25T23:59"), simulation: 2, how: "fresh" };
+  rows.push([fresh.from, 2, "fresh", "-"]);
+  ends();
+  for (const checkpoint of [given, fresh]) assert.equal(sim.plan(checkpoint), false);
+  sim.go(goal);
+  assert.equal(sim.fingerprint(), native("2027-01-29T06:44", ...here, "--checkpoints", write("fresh", rows)));
+  assert.match(sim.log().find((event) => event.minute === (fresh.from - first.end) / 60).text, /new pool/);
+});
+
+test("a page can start before its chapter", async (t) => {
+  const { at: file } = files(t);
+  const sim = await load(bytes);
+  const middle = unix("2026-12-28T15:17Z");
+  run("state", "--at", "2026-12-28T10:17", "--out", file("state"));
+  const base = { from: middle, simulation: 1, how: "carried", state: readFileSync(file("state")) };
+  const { start, end } = sim.open(unix("2027-01-10T12:00Z"), base);
+  assert.equal(sim.go(3000, 0), (middle - start) / 60);
+  assert.equal(sim.go(3000, 100), (middle - start) / 60 + 100);
+  assert.deepEqual([sim.log(), sim.gull() < 0], [[], true]);
+  assert.equal(sim.go(3000), 3000);
+  const log = sim.log();
+  assert.ok(log.length > 50 && log.every(({ minute }) => minute > 0 && minute <= 3000));
+  // Some have been there from the start, and others came in this chapter or the one before.
+  const came = sim.animals(0.5, true).map(({ id }) => sim.about(id).came);
+  assert.ok(came.every((time) => time === 0 || (time > unix("2026-12-09T00:00Z") && time < end)));
+  for (const some of [(time) => time === 0, (time) => time > 0 && time < start, (time) => time > start])
+    assert.ok(came.some(some));
+
+  // The first state is of a time after this one.
+  assert.throws(() => sim.open(unix("2026-12-25T12:00Z"), base), /can't start/);
+  // Nothing that is left out or broken gets in, and the pool stays as it was.
+  const before = sim.fingerprint();
+  const broken = Uint8Array.from(base.state, (byte, i) => (i === 5000 ? byte ^ 1 : byte));
+  for (const other of [
+    { state: broken },
+    { state: undefined, how: "given" },
+    { how: "fresh" },
+    { how: "melted" },
+    { simulation: 0 },
+    { simulation: 99 },
+  ])
+    assert.throws(() => sim.plan({ ...base, ...other }), /can't be read/, JSON.stringify(Object.keys(other)));
+  assert.equal(sim.fingerprint(), before);
+  assert.equal(sim.follows({ needs: VERSION, simulation: 2 }), true);
+  for (const row of [{ needs: VERSION + 1 }, { needs: VERSION, simulation: 3 }]) assert.equal(sim.follows(row), false);
 });
 
 test("the wasm does not say where it was built", () => {
@@ -150,13 +273,24 @@ test("what the page reads makes sense", async () => {
   }
   const crab = sim.about(animals.find((a) => a.kind === "crab").id);
   assert.equal(crab.kind, "green crab");
+  assert.equal(KINDS[crab.is], "crab");
   assert.ok(crab.name && crab.doing);
   assert.equal(sim.about(999_999), null);
 
   const log = sim.log();
   assert.equal(log.length, sim.events());
-  assert.match(log[0].text, /washed the pool clean/);
+  assert.equal(log[0].text, "A new pool started.");
   assert.deepEqual(sim.log(log.length - 2), log.slice(-2));
+  // Who it was can be told from the log alone, also of those that are gone.
+  assert.equal(log[0].whoIs, null);
+  const came = log.filter((event) => event.text.endsWith(" came in with the tide."));
+  const gone = came.filter((event) => !sim.about(event.who));
+  assert.ok(gone.length > 5 && gone.length < came.length);
+  for (const { text, whoIs } of came) {
+    const { name, kind, is } = whoIs;
+    assert.ok(name ? text.startsWith(`${name} the ${kind} `) : text.includes(` ${kind} `), text);
+    assert.ok(KINDS[is], text);
+  }
 
   assert.ok(sim.film().some((cell) => cell > 0));
   assert.ok(sim.rock().some((height) => height < -100));

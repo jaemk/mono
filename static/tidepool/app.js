@@ -1,7 +1,8 @@
 import { conditions, inShort, nextAsk, rain, snow, wavesFrom, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
+import { ABOUT, sizeOf } from "./kinds.js";
 import { PLACES } from "./places.js";
-import { HEIGHT, WIDTH, load } from "./sim.js";
+import { HEIGHT, KINDS, WIDTH, load } from "./sim.js";
 import { createWater } from "./water.js";
 
 const $ = (id) => document.getElementById(id);
@@ -26,15 +27,26 @@ const hourAndMinute = format({ hour: "numeric", minute: "2-digit" });
 const clockTime = (time) => hourAndMinute(time).replace(/\s/g, "\u00a0");
 const longDate = format({ month: "long", day: "numeric" });
 const shortDate = format({ month: "short", day: "numeric" });
+const yearOf = format({ year: "numeric" });
 const hourOf = format({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const now = () => Date.now() / 1000;
+
+const localTime = new Intl.DateTimeFormat("en-US", { day: "numeric", hour: "numeric", minute: "2-digit" });
+const placeTime = format({ day: "numeric", hour: "numeric", minute: "2-digit" });
+const named = new Intl.DateTimeFormat("en-US", { ...zone, timeZoneName: "short" });
+/** "3:19 AM HST", or without the zone when the visitor's clock shows the same. */
+function clockWithZone(time) {
+  if (localTime.format(time * 1000) === placeTime(time)) return clockTime(time);
+  const { value } = named.formatToParts(time * 1000).find((part) => part.type === "timeZoneName");
+  return `${clockTime(time)}\u00a0${value}`;
+}
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const canvas = $("pool");
 const picture = document.createElement("canvas");
 const brush = picture.getContext("2d");
 
-/** Seconds that the first run through the pool's life takes. */
+/** Seconds that the first run through the chapter takes. */
 const OPENING = 4.5;
 /** The most pixels to draw, so that a large screen stays smooth. */
 const PIXELS = 2_600_000;
@@ -44,6 +56,8 @@ const narrow = matchMedia(
   "(max-width: 40rem) and (orientation: portrait), (max-width: 40rem) and (min-height: 34.01rem)",
 );
 const low = matchMedia("(max-height: 34rem) and (orientation: landscape)");
+/** Whether there is no room for the card and a panel at once. */
+const small = () => narrow.matches || low.matches;
 
 let sim;
 let water;
@@ -57,6 +71,12 @@ let animals = [];
 let readings = [];
 /** The answer that `readings` is from. */
 let inputs = "";
+/** Whether the pool goes on from a checkpoint of the server, or from its first chapter. */
+let based = false;
+/** The times of the later checkpoints that the simulation has. */
+const planned = new Set();
+/** From when on this page is too old for the pool. */
+let ends = Infinity;
 let ready = false;
 let behind = false;
 let stopped = false;
@@ -77,6 +97,9 @@ let looked = 0;
 let tour = [];
 /** Whether an animal was ever chosen, which is what the hint is for. */
 let met = false;
+/** Whether to show the pool in the light of noon at any hour, and how far that has come, from 0 to 1. */
+let daylight = false;
+let brightened = 0;
 
 // ---- the view
 
@@ -107,7 +130,7 @@ function keepInside() {
   view.x = within(view.x, w - left / s, WIDTH - w + (innerWidth - right) / s);
   const [top, bottom] = free();
   view.y = within(view.y, h - top / s, HEIGHT - h + (innerHeight - bottom) / s);
-  for (const button of $("zoom").querySelectorAll("button")) {
+  for (const button of $("zoom").querySelectorAll("[data-zoom]")) {
     const closer = Number(button.dataset.zoom) > 1;
     button.disabled = closer ? view.zoom >= CLOSEST - 0.01 : view.zoom <= farthest() + 0.005;
   }
@@ -266,13 +289,15 @@ function frame(at) {
   if (show.live && !show.opening && present >= pool.end) begin(present);
 
   if (show.opening) {
-    // The pool's life so far, in the light of noon: days and nights at this
-    // speed would flicker.
+    // The chapter so far, in the light of noon: days and nights at this speed would flicker.
     const steps = Math.ceil((((present - pool.start) / 60) * passed) / OPENING);
     const goal = minuteOf(present);
     // In parts also when nothing moves, so that the page can say how far it is.
     const quick = calm.matches || show.skip;
-    show.minute = sim.go(goal, quick ? Math.max(steps, 2000) : Math.max(steps, 40));
+    const most = show.minute < 0 ? Math.min(2000, -show.minute) : Math.max(steps, quick ? 2000 : 40);
+    show.minute = sim.go(goal, most);
+    // Still on the way there from a checkpoint before the chapter.
+    if (show.minute < 0) return;
     show.time = pool.start + show.minute * 60;
     showStory(show.minute / goal);
     if (show.minute >= goal) {
@@ -327,10 +352,14 @@ function paint(at, passed, part, live) {
   const swell = sim.swell(show.time);
   const flood = smooth(0, 120, sea);
   const lights = light(show.time);
-  if (real < 1) {
-    lights.lamp *= real;
+  const change = calm.matches ? 1 : passed / 0.6;
+  brightened = clamp(brightened + (daylight ? change : -change), 0, 1);
+  /** How much of the light is that of the time shown. */
+  const own = real * (1 - smooth(0, 1, brightened));
+  if (own < 1) {
+    lights.lamp *= own;
     for (const name of ["sun", "sunlight", "skylight"])
-      lights[name] = lights[name].map((value, i) => mix(NOON[name][i], value, real));
+      lights[name] = lights[name].map((value, i) => mix(NOON[name][i], value, own));
   }
   const s = scale();
   const [left, top] = toPool(0, 0);
@@ -398,7 +427,7 @@ function paint(at, passed, part, live) {
   });
 }
 
-// ---- the pool's life so far, on opening the page
+// ---- the chapter so far, on opening the page
 
 function showStory(done) {
   $("story-date").textContent = longDate(show.time);
@@ -476,7 +505,7 @@ function showTime() {
   const minutes = (show.time - pool.start) / 60;
   const share = (minutes / ((pool.end - pool.start) / 60)) * 100;
   $("head").style.left = `${share}%`;
-  const label = `${longDate(show.time)}, ${clockTime(show.time)}`;
+  const label = `${narrow.matches ? shortDate(show.time) : longDate(show.time)}, ${clockWithZone(show.time)}`;
   if ($("when").textContent !== label) $("when").textContent = label;
   if (show.minute === statusMinute || show.opening) return;
   statusMinute = show.minute;
@@ -501,19 +530,19 @@ function status(time) {
   const sea = sim.sea(time);
   const rising = sim.sea(time + 60) > sea;
   const turns = crossing(time);
-  if (!turns) return sea > 0 ? "The sea stays over the pool for now." : "The sea stays out for now.";
+  if (!turns) return sea > 0 ? "The pool is staying underwater for now." : "The tide is staying out for now.";
   const when = turns - time > 20 * 3600 ? `${clockTime(turns)} on ${longDate(turns)}` : clockTime(turns);
   if (sea <= 0) return `The tide is out until ${when}.`;
   if (rising)
     return `The tide is coming in. High tide is at ${clockTime(sim.nextTide(time, true))}.`;
-  return `The tide is going out, and leaves the pool at ${when}.`;
+  return `The tide is going out. The pool will be cut off at ${when}.`;
 }
 
 function showConditions() {
   const short = inShort(readings, show.time, place);
   $("weather").textContent = short;
   $("weather").hidden = !readings.length;
-  if (!short && readings.length) $("weather").textContent = "Nothing measured yet";
+  if (!short && readings.length) $("weather").textContent = "No readings yet";
   if ($("conditions").hidden) return;
   $("conditions-when").textContent = show.live ? "Now" : `${longDate(show.time)}, ${clockTime(show.time)}`;
   const items = conditions(readings, show.time, place).flatMap(({ name, words, at, source: who }) => {
@@ -529,7 +558,7 @@ function showConditions() {
   $("conditions").querySelector("dl").replaceChildren(...items);
   $("conditions-none").hidden = items.length > 0;
   $("conditions-none").textContent = readings.length
-    ? `Measuring began on ${longDate(readings[0].from)} at ${clockTime(readings[0].from)}. The pool before that was made up, but for the tide, the sun, and the moon.`
+    ? `The readings start on ${longDate(readings[0].from)} at ${clockTime(readings[0].from)}. The weather before that is made up, but the tide, sun, and moon are accurate.`
     : "";
 }
 
@@ -548,8 +577,8 @@ function hint(time) {
   if (met) return "";
   const mouse = matchMedia("(hover: hover)").matches;
   const meet = `${mouse ? "Click" : "Tap"} an animal to see what it's doing.`;
-  if (sim.sun(time) > -4) return meet;
-  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
+  if (daylight || sim.sun(time) > -4) return meet;
+  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}. Press the sun button for daylight.`;
 }
 
 function refreshLog() {
@@ -763,6 +792,7 @@ function showPlace() {
 
 function choose(id) {
   if (!id && $("card").contains(document.activeElement)) $("meet").focus();
+  if (id && small()) closePanels();
   chosen = id;
   follow = Boolean(id);
   catching = false;
@@ -784,24 +814,21 @@ let cardStory = "";
 
 function showCard() {
   const about = sim.about(chosen);
-  if (!about) {
-    // Not there at this time. Its story is still in the log.
-    const its = events.filter((e) => e.who === chosen || e.other === chosen);
-    if (!its.length) return choose(0);
+  // One that is not there at this time is still in the log.
+  const its = about ? [] : events.filter((e) => e.who === chosen || e.other === chosen);
+  if (!about && !its.length) return choose(0);
+  const { name: called, kind, is } = about ?? (its[0].who === chosen ? its[0].whoIs : its[0].otherIs);
+  const name = called ? `${called} the ${kind}` : kind[0].toUpperCase() + kind.slice(1);
+  $("card").querySelector("h2").textContent = name;
+  $("mark").querySelector("span").textContent = called || kind;
+  $("card-kind").textContent = ABOUT[KINDS[is]];
+  if (about) {
+    $("card-now").textContent = about.doing;
+    $("card-facts").textContent = `${sizeOf(about.size)}. Here since ${since(about.came)}. ${about.shell}`;
+  } else {
     $("card-now").textContent = its.some(happened) ? "No longer in the pool" : "Not here yet";
     $("card-facts").textContent = "";
-  } else {
-    const kind = about.kind;
-    $("card").querySelector("h2").textContent = about.name
-      ? `${about.name} the ${kind}`
-      : kind[0].toUpperCase() + kind.slice(1);
-    $("mark").querySelector("span").textContent = about.name || kind;
-    $("card-now").textContent = about.doing;
-    const since =
-      about.came === 0 ? "Here from the start" : `Here since ${shortDate(pool.start + about.came * 60)}`;
-    $("card-facts").textContent = `${about.size} mm. ${since}. ${about.shell}`;
   }
-  const name = $("card").querySelector("h2").textContent;
   const story = events.filter((e) => (e.who === chosen || e.other === chosen) && happened(e));
   // Only when there is something new, as a button that is replaced under a finger does nothing.
   const told = `${chosen} ${name} ${story.length} ${story.at(-1)?.minute}`;
@@ -815,6 +842,13 @@ function showCard() {
         .reverse()
         .map((e) => eventItem(e, `${shortDate(e.time)}, ${clockTime(e.time)}`, name)),
     );
+}
+
+/** When an animal came. It can have been there for years. */
+function since(came) {
+  if (!came) return "the pool began";
+  const year = yearOf(came);
+  return year === yearOf(show.time) ? shortDate(came) : `${shortDate(came)}, ${year}`;
 }
 
 function showMark() {
@@ -886,8 +920,8 @@ function showReplay() {
 /** Goes back to just before something happened, and looks at it. */
 function watch(event) {
   goTo(event.time - 5 * 60, 60);
-  // There is no room for both.
-  if (narrow.matches || low.matches) toggleLog(false);
+  // Also for what happened to no animal in particular.
+  if (small()) closePanels();
   choose(event.who || event.other);
   view.goal = 0;
   view.zoom = Math.max(view.zoom, narrow.matches ? 2 : 1.6);
@@ -896,24 +930,46 @@ function watch(event) {
   lamp.toY = event.y;
 }
 
+/** The panels, of which one is open at a time, and the button of each. */
+const PANELS = { log: "open-log", conditions: "weather", about: "open-about" };
+
 /** Opens or closes a panel, and takes the focus along, so that the keyboard is not lost. */
-function toggle(panel, opener, open) {
+function toggle(name, open) {
+  const [panel, opener] = [$(name), $(PANELS[name])];
+  if (open) {
+    closePanels();
+    if (chosen && small()) choose(0);
+  }
   const inside = panel.contains(document.activeElement);
   panel.hidden = !open;
   opener.setAttribute("aria-expanded", String(open));
-  if (open) panel.querySelector(".close").focus();
-  else if (inside) opener.focus();
+  if (open) {
+    panel.querySelector(".close").focus();
+    panel.scrollTop = 0;
+    if (name === "conditions") showConditions();
+  } else if (inside) opener.focus();
 }
 
-function toggleConditions(open) {
-  if (open) toggleLog(false);
-  toggle($("conditions"), $("weather"), open);
-  if (open) showConditions();
+function closePanels() {
+  for (const name in PANELS) if (!$(name).hidden) toggle(name, false);
 }
 
-function toggleLog(open) {
-  if (open) toggleConditions(false);
-  toggle($("log"), $("open-log"), open);
+/** Shows the pool in the light of noon, or in its own. */
+function setDaylight(on) {
+  daylight = on;
+  $("daylight").setAttribute("aria-pressed", String(on));
+  // The hint is about it.
+  statusMinute = -1;
+}
+
+/** What the browser remembers of the last visit, or only in this tab, if it lets a page do that. */
+function remembered(name, value, where = "localStorage") {
+  try {
+    if (value !== undefined) window[where].setItem(`tidepool-${name}`, value);
+    return window[where].getItem(`tidepool-${name}`);
+  } catch {
+    return null;
+  }
 }
 
 /** The event whose dot is at a place on the slider. */
@@ -989,71 +1045,119 @@ function drawTide() {
   );
 }
 
-// ---- what the pool goes by: the rules for the animals, and what was measured
+// ---- what the pool goes by: its checkpoints, the rules for the animals, and what was measured
 
-/** Gets what is not here yet. False when that did not work. */
-async function fetchInputs() {
-  const of = pool;
-  // Some from before the pool, for what an hour in it is missing.
-  const [from, to] = [Math.floor(of.start) - 86_400, Math.ceil(now()) + 7200];
-  try {
-    const response = await fetch(`api/inputs?place=${key}&from=${from}&to=${to}`, {
-      signal: AbortSignal.timeout(8000),
-    });
-    // The page also works on its own, without a server that measures.
-    if (response.status === 404) return true;
-    if (!response.ok) throw new Error(`api/inputs: ${response.status}`);
-    const text = await response.text();
-    if (pool === of && text !== inputs) {
-      takeIn(JSON.parse(text));
-      inputs = text;
-    }
-    return true;
-  } catch (error) {
-    console.warn(error);
-    return false;
-  }
+/** Asks the api. Null when there is none, as the page also works on its own. */
+async function get(path) {
+  // Something that was broken is not taken from the browser's cache again.
+  const cache = behind ? "reload" : "default";
+  const response = await fetch(`api/${path}`, { cache, signal: AbortSignal.timeout(8000) });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`api/${path}: ${response.status}`);
+  return response;
 }
 
-function takeIn({ rules, readings: rows }) {
-  const strange = [
-    ...rules.filter((set) => !sim.knows(set)),
-    ...rows.filter((row) => !sim.follows(row)),
-  ].map((row) => row.from);
-  if (strange.length) outgrown(Math.min(...strange));
-  readings = rows.filter(sim.follows);
-  // All of them, as each says whether the pool went back for it.
-  const known = rules.filter((set) => sim.knows(set));
-  const back = [...known.map((set) => sim.rule(set)), ...readings.map((row) => sim.read(row))];
-  if (back.includes(true)) {
-    // Something in the past was not known here, so what followed is worked out again.
-    events = [];
-    heard = 0;
-    show.minute = painted = -1;
+/** Gets what is not here yet. Returns whether there was an answer, and throws when it is no good. */
+async function fetchPool() {
+  const of = pool;
+  const response = await get(`pool?place=${key}&from=${of.start}&to=${Math.ceil(now()) + 7200}`);
+  if (!response) return false;
+  const text = await response.text();
+  if (pool !== of || text === inputs) return true;
+  const told = known(JSON.parse(text));
+  if (!told) return true;
+  const without = told.checkpoints.filter(({ how, from }) => how === "given" && !planned.has(from));
+  if (!based && told.base && told.base.how !== "fresh") without.push(told.base);
+  for (const checkpoint of without) {
+    const saved = await get(`checkpoints/${key}/${checkpoint.from}`);
+    if (!saved) throw new Error(`there is no state at ${checkpoint.from}`);
+    checkpoint.state = new Uint8Array(await saved.arrayBuffer());
   }
+  if (pool !== of) return true;
+  takeIn(told);
+  inputs = text;
+  return true;
+}
+
+/** What this page is new enough for. Null when the pool goes by something else already. */
+function known({ base, checkpoints, rules, readings: rows }) {
+  const strange = [
+    ...[base, ...checkpoints, ...rows].filter((row) => row && !sim.follows(row)),
+    ...rules.filter((set) => !sim.knows(set)),
+  ];
+  ends = Math.min(...strange.map((row) => row.from));
+  if (strange.length) outgrown();
+  if (stopped) return null;
+  return {
+    base,
+    checkpoints: checkpoints.filter(sim.follows),
+    rules: rules.filter(sim.knows),
+    readings: rows.filter(sim.follows),
+  };
+}
+
+function takeIn({ base, checkpoints, rules, readings: rows }) {
+  if (!based) {
+    sim.open(pool.start, base ?? "first");
+    based = true;
+    // What was shown until now was another pool.
+    if (ready) {
+      choose(0);
+      forget();
+    }
+  }
+  readings = rows;
+  // All of them, as each says whether the pool went back for it.
+  const back = [
+    ...checkpoints.filter(({ from }) => !planned.has(from)).map((checkpoint) => sim.plan(checkpoint)),
+    ...rules.map((set) => sim.rule(set)),
+    ...readings.map((row) => sim.read(row)),
+  ];
+  for (const { from } of checkpoints) planned.add(from);
+  if (back.includes(true)) forget();
   statusMinute = -1;
   drawTide();
 }
 
-/** The pool has something in it that this page is too old for, from a time on. */
-function outgrown(from) {
-  // A newer page is one reload away, but when there is none yet, do not go on reloading.
+/** Something in the past was not known here, so what followed is worked out again. */
+function forget() {
+  events = [];
+  heard = 0;
+  show.minute = painted = -1;
+}
+
+/** The pool has something in it that this page is too old for, from `ends` on. */
+function outgrown() {
+  // A newer page is one reload away, but when there is none yet, do not go on reloading. A browser that
+  // does not remember it would, so there it is up to the visitor.
   const hour = String(Math.floor(now() / 3600));
-  if (sessionStorage.getItem("tidepool-reloaded") !== hour) {
-    sessionStorage.setItem("tidepool-reloaded", hour);
+  const reloaded = (value) => remembered("reloaded", value, "sessionStorage");
+  if (reloaded() !== hour && reloaded(hour) === hour) {
     location.reload();
     throw new Error("the page is older than the pool");
   }
-  if (from > now()) return;
+  if (ends > now()) return;
   stopped = true;
-  fail("The pool has something new in it that this page can't show yet. Reload it in a few minutes.");
+  fail("The pool was updated and this page is out of date. Try reloading it in a few minutes.");
 }
 
 async function ask() {
   clearTimeout(asking);
-  behind = !(await fetchInputs());
+  let answered = false;
+  try {
+    answered = await fetchPool();
+    behind = false;
+  } catch (error) {
+    console.warn(error);
+    behind = true;
+  }
+  $("behind").textContent = based
+    ? "The latest readings didn't load, so your pool may look a little different from what other people see. Trying again."
+    : "The pool that everyone else sees didn't load, so this is a different one for now. Trying again.";
   $("behind").hidden = !behind;
-  const next = behind ? now() + 30 + Math.random() * 30 : nextAsk(now());
+  // Without an answer the server may be one from before a deploy.
+  let next = behind ? now() + 30 + Math.random() * 30 : answered ? nextAsk(now()) : now() + 300;
+  if (ends > now()) next = Math.min(next, ends + 1);
   asking = setTimeout(ask, (next - now()) * 1000);
 }
 
@@ -1066,25 +1170,29 @@ async function askFirst() {
 }
 
 function begin(time) {
+  // Only until the server has said what it goes on from.
   pool = sim.open(time);
+  based = ready = false;
+  planned.clear();
   readings = [];
   inputs = "";
-  ready = false;
   Object.assign(show, { opening: true, skip: false, live: true, paused: false, speed: 1, minute: -1, time: pool.start });
+  const day = longDate(pool.start);
   $("story-text").textContent =
-    `This pool began on ${longDate(pool.start)}. Here is its life up to now, sped up.`;
+    pool.number === 1
+      ? `This pool began on ${day}. Here's everything that has happened since, sped up.`
+      : `Here's everything that has happened since ${day}, sped up.`;
   $("story").hidden = $("skip").hidden = false;
   $("sky").hidden = $("zoom").hidden = $("meet").hidden = true;
   $("status").textContent = $("hint").textContent = "";
   showStory(0);
-  events = [];
-  heard = 0;
-  statusMinute = painted = -1;
+  forget();
+  statusMinute = -1;
   settled = calm.matches ? 1 : 0;
   opened.clear();
   cardStory = "";
   choose(0);
-  water.setRock(sim.rock(), (pool.number % 50) * 3.7, place.ground);
+  water.setRock(sim.rock(), place.ground);
   drawTide();
   showReplay();
   lookAt(HEIGHT / 2);
@@ -1160,10 +1268,7 @@ function bind() {
     }
     else if (event.key === "Escape") {
       if (chosen) choose(0);
-      else {
-        toggleLog(false);
-        toggleConditions(false);
-      }
+      else closePanels();
     }
   });
   // The arrow keys move the view while the pool has the focus.
@@ -1176,8 +1281,13 @@ function bind() {
     view.y += (way[1] * 80) / scale();
     keepInside();
   });
-  for (const button of $("zoom").children)
+  for (const button of $("zoom").querySelectorAll("[data-zoom]"))
     button.addEventListener("click", () => zoomBy(Number(button.dataset.zoom)));
+  setDaylight(remembered("daylight") === "on");
+  $("daylight").addEventListener("click", () => {
+    setDaylight(!daylight);
+    remembered("daylight", daylight ? "on" : "off");
+  });
   for (const button of document.querySelectorAll("[data-step]"))
     button.addEventListener("click", () => step(Number(button.dataset.step)));
   $("meet").addEventListener("click", () => step(1));
@@ -1229,14 +1339,14 @@ function bind() {
       show.paused = false;
       showReplay();
     });
-  $("open-log").addEventListener("click", () => toggleLog($("log").hidden));
-  $("weather").addEventListener("click", () => toggleConditions($("conditions").hidden));
-  $("conditions").querySelector(".close").addEventListener("click", () => toggleConditions(false));
+  for (const [name, opener] of Object.entries(PANELS)) {
+    $(opener).addEventListener("click", () => toggle(name, $(name).hidden));
+    $(name).querySelector(".close").addEventListener("click", () => toggle(name, false));
+  }
   // Timers sleep with the page.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && ready) ask();
   });
-  $("log").querySelector(".close").addEventListener("click", () => toggleLog(false));
   $("card").querySelector(".close").addEventListener("click", () => choose(0));
   addEventListener("resize", () => {
     resize();
@@ -1274,8 +1384,8 @@ try {
       last = at;
       frame(at);
     });
-  } else fail("This browser cannot draw the pool: it has no WebGL 2.");
+  } else fail("This browser can't draw the pool because it doesn't support WebGL 2.");
 } catch (error) {
   console.error(error);
-  fail("The pool did not load. Reload the page to try again.");
+  fail("The pool didn't load. Try reloading the page.");
 }

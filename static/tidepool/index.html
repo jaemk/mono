@@ -7,11 +7,11 @@
     <meta property="og:title" content="Quonnie tide pool" />
     <meta
       property="og:description"
-      content="A tide pool in Quonochontaug Pond, Rhode Island, that is the same for everyone who looks."
+      content="A simulated tide pool that follows the actual tide and weather at Quonochontaug Pond in Rhode Island. Everyone who visits sees the same pool."
     />
     <meta
       name="description"
-      content="A tide pool in Quonochontaug Pond, Rhode Island, that is the same for everyone who looks."
+      content="A simulated tide pool that follows the actual tide and weather at Quonochontaug Pond in Rhode Island. Everyone who visits sees the same pool."
     />
     <meta name="theme-color" content="#12302f" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath fill='%239b2a6b' stroke='%239b2a6b' stroke-width='3' stroke-linejoin='round' d='M0-8 2-2.6 7.6-2.5 3.2 1.1 4.7 6.5 0 3.3-4.7 6.5-3.2 1.1-7.6-2.5-2-2.6z'/%3E%3C/svg%3E" />
@@ -39,11 +39,9 @@
         <div aria-hidden="true"><span>East</span><span>South</span><span>West</span></div>
         <p id="sun"></p>
       </div>
-      <p id="behind" role="status" hidden>
-        The latest readings did not load, so others may see the pool a little differently. Trying again.
-      </p>
+      <p id="behind" role="status" hidden></p>
       <p id="hint"></p>
-      <button id="news" title="Watch it happen" hidden><time></time> <span></span></button>
+      <button id="news" hidden><time></time> <span></span> <b>Watch</b></button>
       <div id="actions">
         <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
         <button id="meet" hidden>Meet the animals</button>
@@ -56,11 +54,18 @@
       </p>
     </header>
 
-    <div id="zoom" class="paper" role="group" aria-label="Zoom" hidden>
+    <div id="zoom" class="paper" role="group" aria-label="View" hidden>
       <button data-zoom="1.6" aria-label="Zoom in" title="Zoom in (+)">+</button>
       <button data-zoom="0.625" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+      <button id="daylight" aria-pressed="false" aria-label="Daylight" title="Show the pool in daylight">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.6" />
+          <path d="M12,1V4M12,20V23M1,12H4M20,12H23M4.2,4.2L6.3,6.3M17.7,17.7L19.8,19.8M4.2,19.8L6.3,17.7M17.7,6.3L19.8,4.2" />
+        </svg>
+      </button>
+      <button id="open-about" aria-expanded="false" aria-controls="about" aria-label="About this pool" title="About this pool">?</button>
       <svg id="north" viewBox="0 0 44 52" role="img">
-        <title>North is down, as the picture of the sky looks south</title>
+        <title>North is at the bottom, because the picture of the sky faces south</title>
         <path d="M22,33 L15,9 L22,13.5 L29,9 Z" />
         <text x="22" y="47">N</text>
       </svg>
@@ -75,14 +80,56 @@
 
     <aside id="log" class="paper" aria-label="Log" hidden>
       <button class="close" aria-label="Close the log">Close</button>
+      <h2>Log</h2>
       <p>
-        This pool is among the rocks of Quonnie Pond in Charlestown, Rhode Island, and everyone who
-        visits sees the same one. It follows the tide, sun, moon, and weather there, and nobody can
-        change it. At each new moon the sea washes it clean and a new pool begins. Pick anything below to
-        watch it happen. There are other pools in <a href="monterey/">Monterey, California</a>;
-        <a href="oahu/">Oahu, Hawaii</a>; and <a href="bar-harbor/">Bar Harbor, Maine</a>.
+        Everything that has happened in this pool since the last new moon, newest first. Pick anything to
+        go back and watch it.
       </p>
       <ol></ol>
+    </aside>
+
+    <aside id="about" class="paper" aria-label="About this pool" hidden>
+      <button class="close" aria-label="Close the explanation">Close</button>
+      <h2>About this pool</h2>
+      <p>
+        This is a simulated tide pool on the rocks at Quonnie Pond in Charlestown, Rhode Island. It
+        follows the actual tide, weather, sun, and moon there. Everyone who visits sees the same pool.
+        You can look around and go back in time, but you can't change anything.
+      </p>
+      <p>
+        When the tide goes out, the pool is cut off from the sea. When it comes back in, animals come
+        and go with the water. The pool has been going since December 2026. The timeline and the log
+        start over at every new moon, but the animals stay.
+      </p>
+      <h3>The timeline</h3>
+      <dl>
+        <dt>
+          <svg viewBox="0 0 36 20" aria-hidden="true">
+            <path class="water" d="M0,20V14C6,14 6,4 12,4S18,14 24,14S30,4 36,4V20Z" />
+            <path class="line" d="M0,14C6,14 6,4 12,4S18,14 24,14S30,4 36,4" />
+          </svg>
+        </dt>
+        <dd>The tide from one new moon to the next. Drag along it to go back in time.</dd>
+        <dt>
+          <svg viewBox="0 0 36 20" aria-hidden="true"><path class="rim" d="M0,10H36" /></svg>
+        </dt>
+        <dd>The rim of the pool. The pool is cut off when the tide is below this line.</dd>
+        <dt>
+          <svg viewBox="0 0 36 20" aria-hidden="true"><circle class="dot" cx="18" cy="10" r="4.5" /></svg>
+        </dt>
+        <dd>A big event, like a fight or a rare visitor. These are in bold in the log.</dd>
+      </dl>
+      <h3>The view</h3>
+      <p>
+        You're looking straight down at about four feet of rock. South is at the top, to match the
+        picture of the sky. After dark, a lamp follows your pointer or finger. Press the sun button to
+        see the pool in daylight instead.
+      </p>
+      <h3>Other pools</h3>
+      <p>
+        There are also pools in <a href="monterey/">Monterey, California</a>; <a href="oahu/">Oahu,
+        Hawaii</a>; and <a href="bar-harbor/">Bar Harbor, Maine</a>.
+      </p>
     </aside>
 
     <aside id="conditions" class="paper" aria-label="Conditions" hidden>
@@ -92,13 +139,14 @@
       <dl></dl>
       <p id="conditions-none" hidden></p>
       <p>
-        The pool lives by these. Wind drives waves that sweep the rockweed along, clouds dim the light
-        that algae grow by, and a storm can hold the sea over the rocks for days. In cold water crabs and fish are slow and
-        stay hidden, and how warm it gets decides when horseshoe crabs and lumpfish come.
+        These readings change what happens in the pool. Wind makes waves that push the rockweed around,
+        and a storm can keep the pool underwater for days. Algae grow more slowly when it's cloudy.
+        Crabs and fish slow down and hide when the water is cold, and horseshoe crabs and lumpfish only
+        visit when it's the right temperature for them.
       </p>
       <p>
-        They are measured every hour as near as anyone does, by the National Weather Service and NOAA.
-        Nobody measures in the pond itself, which is warmer than the sea in summer and colder in
+        The readings are updated every hour from the nearest National Weather Service and NOAA stations.
+        There isn't one in the pond itself, which gets warmer than the sea in summer and colder in
         winter.
       </p>
     </aside>
@@ -113,6 +161,7 @@
       <h2></h2>
       <p id="card-now"></p>
       <p id="card-facts"></p>
+      <p id="card-kind"></p>
       <ol></ol>
     </section>
 
@@ -127,6 +176,10 @@
           <button id="now">Back to now</button>
         </span>
         <button id="play">Play the last day</button>
+        <span id="key" aria-hidden="true">
+          <svg viewBox="0 0 26 12"><path class="rim" d="M0,6H26" /></svg> Rim of the pool
+          <svg viewBox="0 0 12 12"><circle class="dot" cx="6" cy="6" r="4" /></svg> Big event
+        </span>
       </div>
       <div id="tide">
         <svg preserveAspectRatio="none" aria-hidden="true">

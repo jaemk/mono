@@ -6,18 +6,20 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use common::db::DbPool;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{postgres::PgRow, Row};
+use std::fmt::Display;
 
 use crate::{
     sources::{Sea, Site, Water, Waves, Weather, QUONNIE, SITES},
     Resources, State,
 };
 
-const HOUR: i64 = 3600;
+pub(crate) const HOUR: i64 = 3600;
 /// Measuring starts this long before the hour, so that there is time to try again.
 const BEFORE: i64 = 8 * 60;
 /// When something is still missing by then, the row is written without it.
@@ -213,70 +215,114 @@ pub struct Span {
     /// The key of a site. Pages from before there was more than one do not say.
     place: Option<String>,
     /// Unix seconds, the last not included.
-    from: i64,
-    to: i64,
+    pub(crate) from: i64,
+    pub(crate) to: i64,
 }
 
-/// All that the pool goes by in some time, a pool or the same days of another year: the readings,
-/// and the rules for the animals.
+impl Span {
+    /// The site that is meant, or what to answer when there is none or it is too much at once.
+    pub(crate) fn check(&self) -> Result<&'static Site, Response> {
+        let refused = |said: &str| {
+            Err((StatusCode::BAD_REQUEST, Json(json!({ "error": said }))).into_response())
+        };
+        let key = self.place.as_deref().unwrap_or(QUONNIE.key);
+        let Some(site) = SITES.into_iter().find(|site| site.key == key) else {
+            return refused("There is no pool in that place.");
+        };
+        if !is_time(self.from) || !is_time(self.to) {
+            return refused("from and to are unix seconds.");
+        }
+        if self.to < self.from || self.to - self.from > LONGEST {
+            return refused("from and to are at most 45 days apart.");
+        }
+        Ok(site)
+    }
+}
+
+/// Whether the database has a time for these unix seconds: up to the year 9999.
+pub(crate) fn is_time(unix: i64) -> bool {
+    unix >= 0 && Timestamp::from_second(unix).is_ok()
+}
+
+pub(crate) fn failed(why: impl Display) -> Response {
+    tracing::error!("tidepool: {why}");
+    let said = json!({ "error": "Something went wrong here. Try again." });
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(said)).into_response()
+}
+
+/// The readings of some time in unix seconds, the last not included. One `needs` what the checkpoint
+/// does that counts at the end of its hour, so a page that is too old for that hears of it in time.
+pub(crate) async fn rows(
+    db: &DbPool,
+    place: &str,
+    from: i64,
+    to: i64,
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(
+        "SELECT starts, weather_at, sky, air, wind, gust, wind_from, cloud, humidity, pressure,
+             water_at, water, sea_at, sea, predicted, waves_at, waves, waves_from,
+             greatest(needs, (
+                 SELECT needs FROM checkpoints c
+                 WHERE c.place = r.place AND c.starts < r.starts + interval '1 hour'
+                 ORDER BY c.starts DESC LIMIT 1)) AS needs
+         FROM readings r
+         WHERE place = $1 AND starts >= to_timestamp($2) AND starts < to_timestamp($3)
+         ORDER BY starts",
+    )
+    .bind(place)
+    .bind(from as f64)
+    .bind(to as f64)
+    .fetch_all(db)
+    .await
+}
+
+/// The rules of some time, with those that already counted at its start.
+pub(crate) async fn rules(
+    db: &DbPool,
+    place: &str,
+    from: i64,
+    to: i64,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT rules || jsonb_build_object(
+             'needs', needs, 'from', extract(epoch FROM starts)::bigint)
+         FROM rules
+         WHERE place = $1
+             AND starts < to_timestamp($3)
+             AND starts >= coalesce(
+                 (SELECT max(starts) FROM rules WHERE place = $1 AND starts <= to_timestamp($2)),
+                 '-infinity')
+         ORDER BY starts",
+    )
+    .bind(place)
+    .bind(from as f64)
+    .bind(to as f64)
+    .fetch_all(db)
+    .await
+}
+
+/// What was measured in some time, a chapter or the same days of another year, and the rules for the
+/// animals. Pages from before there were checkpoints work out the pool from it.
 pub async fn inputs(AxumState(state): AxumState<State>, Query(span): Query<Span>) -> Response {
-    let refused = |said: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": said })));
-    let place = span.place.as_deref().unwrap_or(QUONNIE.key);
-    if !SITES.iter().any(|site| site.key == place) {
-        return refused("There is no pool in that place.").into_response();
-    }
-    let times = (
-        Timestamp::from_second(span.from),
-        Timestamp::from_second(span.to),
-    );
-    let (Ok(from), Ok(to)) = times else {
-        return refused("from and to are unix seconds.").into_response();
+    let place = match span.check() {
+        Ok(site) => site.key,
+        Err(refused) => return refused,
     };
-    if to < from || span.to - span.from > LONGEST {
-        return refused("from and to are at most 45 days apart.").into_response();
-    }
     let found = tokio::try_join!(
-        sqlx::query(
-            "SELECT starts, needs, weather_at, sky, air, wind, gust, wind_from, cloud, humidity, pressure,
-                 water_at, water, sea_at, sea, predicted, waves_at, waves, waves_from
-             FROM readings
-             WHERE place = $3 AND starts >= $1 AND starts < $2 ORDER BY starts",
-        )
-        .bind(from.to_sqlx())
-        .bind(to.to_sqlx())
-        .bind(place)
-        .fetch_all(&state.db),
-        // the ones that already counted at the start too
-        sqlx::query_scalar::<_, Value>(
-            "SELECT rules || jsonb_build_object(
-                 'needs', needs, 'from', extract(epoch FROM starts)::bigint)
-             FROM rules
-             WHERE place = $3
-                 AND starts < $2
-                 AND starts >= coalesce(
-                     (SELECT max(starts) FROM rules WHERE place = $3 AND starts <= $1), '-infinity')
-             ORDER BY starts",
-        )
-        .bind(from.to_sqlx())
-        .bind(to.to_sqlx())
-        .bind(place)
-        .fetch_all(&state.db),
+        rows(&state.db, place, span.from, span.to),
+        rules(&state.db, place, span.from, span.to),
     );
     match found {
         Ok((rows, rules)) => {
             let readings: Vec<Value> = rows.iter().map(shown).collect();
             Json(json!({ "rules": rules, "readings": readings })).into_response()
         }
-        Err(e) => {
-            tracing::error!("tidepool: {e}");
-            let said = json!({ "error": "Something went wrong here. Try again." });
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(said)).into_response()
-        }
+        Err(e) => failed(e),
     }
 }
 
 /// A row without what is missing in it.
-fn shown(row: &sqlx::postgres::PgRow) -> Value {
+pub(crate) fn shown(row: &PgRow) -> Value {
     let time = |name: &str| {
         let at: Option<jiff_sqlx::Timestamp> = row.get(name);
         at.map(|at| at.to_jiff().as_second())
