@@ -28,11 +28,10 @@ Environment variables:
 | Var | Default |
 |-----|---------|
 | `KOMINO_ENABLED` | `false` |
-| `KOMINO_DATABASE_URL` | `postgres://localhost/komino` |
+| `KOMINO_DATABASE_URL` | `postgres://localhost/komino`; migrant uses it too, and needs it set |
 | `KOMINO_SIGNING_KEY` | a dev-only placeholder; startup fails when enabled with it or a key under 32 chars |
 | `KOMINO_REAL_HOSTNAME` | `http://localhost:3000` |
 | `KOMINO_ECDH_KEY` | a dev-only P-521 scalar; startup fails when enabled with it (SEAL-3) |
-| `KOMINO_DB_USER/NAME/HOST/PORT/PASS` | used by migrant |
 
 `fly.toml` gets the non-secret vars and lists the secrets in its required-secrets comment.
 
@@ -71,7 +70,7 @@ Use `sqlx::query()` / `sqlx::query_as()` with `.bind()`, never the `query!` macr
 ## Connections and queries
 
 ### STORE-12
-The komino pool holds 20 connections. The notify listener (RT-6) and the sweeper's advisory
+The komino pool holds 10 connections (DB-5). The notify listener (RT-6) and the sweeper's advisory
 lock (RT-14) each hold a dedicated connection outside the pool.
 
 ### STORE-13

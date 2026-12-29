@@ -15,7 +15,7 @@
 #
 # Needs docker (or a reachable postgres) and cargo. psql is used when present;
 # against the ephemeral container it falls back to the container's psql.
-# Override the ephemeral image with TEST_PG_IMAGE (default postgres:16).
+# Override the ephemeral image with TEST_PG_IMAGE (default postgres:18).
 #
 # The script:
 #   1. Generates a short random TEST_ID so DB names are unique even if a
@@ -25,8 +25,8 @@
 #   3. Ensures a postgres superuser is reachable, starting an ephemeral docker
 #      instance if not.
 #   4. Creates one database per service (creating the service role if
-#      needed) and exports the *_DB_* and *_DATABASE_URL variables pointing at
-#      them. These are exported after sourcing .env, so they win.
+#      needed) and exports the *_DATABASE_URL variables pointing at them. These
+#      are exported after sourcing .env, so they win.
 #   5. Runs all pending migrations via migrant (installing it if missing).
 #   6. Runs `cargo test --workspace -- --test-threads=1` (or a custom command
 #      passed as arguments).
@@ -36,7 +36,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# every service with a database; each reads <NAME>_DB_{USER,PASS,HOST,PORT,NAME}
+# every service with a database. <NAME>_DB_{USER,PASS,HOST,PORT} say where to make it.
 SERVICES=(spot paste mapour komino nod threeway tidepool)
 
 TEST_ID="$(openssl rand -hex 4)"
@@ -60,7 +60,6 @@ upper() { echo "$1" | tr '[:lower:]' '[:upper:]'; }
 db_var() { local name; name="$(upper "$1")_DB_$2"; echo "${!name:-}"; }
 set_db_var() { local name; name="$(upper "$1")_DB_$2"; printf -v "${name}" '%s' "$3"; export "${name?}"; }
 
-# Exported, since migrant reads them through each migrations/*/Migrant.toml.
 for svc in "${SERVICES[@]}"; do
     user="$(db_var "${svc}" USER)"; set_db_var "${svc}" USER "${user:-${svc}}"
     pass="$(db_var "${svc}" PASS)"; set_db_var "${svc}" PASS "${pass:-${svc}}"
@@ -128,7 +127,7 @@ ensure_postgres() {
         echo "       <SERVICE>_DB_HOST/PORT and PGUSER at a reachable postgres." >&2
         exit 1
     fi
-    local image="${TEST_PG_IMAGE:-postgres:16}"
+    local image="${TEST_PG_IMAGE:-postgres:18}"
     local name="mono_testpg_${TEST_ID}"
     echo "==> No postgres reachable at ${host}:${port}; starting ephemeral '${image}'..."
     # nothing here outlives the run, so don't wait for the disk: cleaning the

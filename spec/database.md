@@ -1,9 +1,24 @@
 # Database
 
-The sites that keep something share one postgres cluster, the Fly app `kom-db`, each with its own
-database and user. Fly calls it unmanaged: its machines and backups are ours to look after.
+The sites that keep something share one postgres cluster, `kom-pg` (`kyzl60x3ekl0pj9g`), which Fly
+manages: postgres 18 on the Basic plan in iad, a primary and a replica. Each site has its own database
+and user. It takes over from the Fly app `kom-db`, which stays, read only, as the way back.
 
-## Backups
+## Connections
+
+### DB-4
+A site has one setting, the secret `<NAME>_DATABASE_URL`, for its pool and for its migrations
+(`bin/start.sh`). `bin/site-db.sh NAME` creates the database and the user, and stages the secret.
+Every user can read and write every database, as Fly has no narrower role. The user tells who is
+connected and keeps nobody out.
+
+### DB-5
+The sites use the cluster's direct address and not its pooler: advisory locks, `LISTEN`, and statement
+timeouts belong to a session. Postgres takes 112 connections and needs about 20 itself; a machine's
+pools and dedicated connections are at most 34. A pool replaces a connection after 10 minutes and
+closes one that nothing used for 5, before Fly's proxy does.
+
+## Backups of `kom-db`
 
 ### DB-1
 The primary makes a full backup every 24 hours and archives its log as it goes, into a bucket. That is

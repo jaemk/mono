@@ -156,4 +156,4 @@ db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino
 	db-migrate-threeway db-migrate-tidepool
 
 db-shell:
-	LOG_LEVEL=info fly pg connect -a kom-db
+	fly mpg connect kyzl60x3ekl0pj9g

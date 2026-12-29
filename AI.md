@@ -34,7 +34,7 @@ make lint
 make test
 ```
 `make test` needs no setup beyond docker and cargo: `bin/test-db.sh` uses a postgres
-reachable without a password (as in CI) or starts a throwaway `postgres:16` container, and
+reachable without a password (as in CI) or starts a throwaway `postgres:18` container, and
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH, and
 `make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The four can be run apart.

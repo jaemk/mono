@@ -11,7 +11,7 @@
 #   bash bin/threeway-setup.sh check     # only check the app
 #   bash bin/threeway-setup.sh off       # stop offering sign in; what players have is kept
 #
-# `db` creates the database `threeway` and its user on kom-db, and generates the token that
+# `db` creates the database `threeway` and its user (bin/site-db.sh), and generates the token that
 # adding puzzles takes. The token is also written to ~/.config/threeway/token, readable by you
 # only, for refill.mjs in threeway's own repository. Running it again keeps the database and
 # replaces the token.
@@ -29,7 +29,6 @@
 set -euo pipefail
 
 APP=kom-mono
-DB_APP=kom-db
 TOKEN_FILE="$HOME/.config/threeway/token"
 MODE="${1:-}"
 
@@ -63,10 +62,8 @@ if [ "$MODE" = "db" ]; then
         echo "==> $APP has a database for threeway already"
         sure "Replace the write token on $APP and in $TOKEN_FILE?"
     else
-        sure "Create the database and user 'threeway' on $DB_APP, and set the secrets on $APP?"
-        fly postgres attach "$DB_APP" -a "$APP" --superuser=false \
-            --database-name threeway --database-user threeway \
-            --variable-name THREEWAY_DATABASE_URL --yes
+        sure "Create the database and user 'threeway', and set the secrets on $APP?"
+        bash "$(dirname "$0")/site-db.sh" threeway
     fi
 
     TOKEN="$(openssl rand -hex 32)"
