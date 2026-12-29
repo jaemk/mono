@@ -962,11 +962,11 @@ function setDaylight(on) {
   statusMinute = -1;
 }
 
-/** What the browser remembers of the last visit, if it lets a page do that. */
-function remembered(name, value) {
+/** What the browser remembers of the last visit, or only in this tab, if it lets a page do that. */
+function remembered(name, value, where = "localStorage") {
   try {
-    if (value !== undefined) localStorage.setItem(`tidepool-${name}`, value);
-    return localStorage.getItem(`tidepool-${name}`);
+    if (value !== undefined) window[where].setItem(`tidepool-${name}`, value);
+    return window[where].getItem(`tidepool-${name}`);
   } catch {
     return null;
   }
@@ -1128,10 +1128,11 @@ function forget() {
 
 /** The pool has something in it that this page is too old for, from `ends` on. */
 function outgrown() {
-  // A newer page is one reload away, but when there is none yet, do not go on reloading.
+  // A newer page is one reload away, but when there is none yet, do not go on reloading. A browser that
+  // does not remember it would, so there it is up to the visitor.
   const hour = String(Math.floor(now() / 3600));
-  if (sessionStorage.getItem("tidepool-reloaded") !== hour) {
-    sessionStorage.setItem("tidepool-reloaded", hour);
+  const reloaded = (value) => remembered("reloaded", value, "sessionStorage");
+  if (reloaded() !== hour && reloaded(hour) === hour) {
     location.reload();
     throw new Error("the page is older than the pool");
   }

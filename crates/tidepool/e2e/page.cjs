@@ -81,8 +81,11 @@ after(async () => {
   server?.close();
 });
 
-/** Opens the page, by default at NOW, with the chapter so far skipped, and hands it to `use`. */
-async function visit([width, height], use, place = "", at = NOW) {
+/**
+ * Opens the page, by default at NOW, with the chapter so far skipped, and hands it to `use`. What
+ * `first` does in the page comes before its own scripts.
+ */
+async function visit([width, height], use, place = "", at = NOW, first = () => {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     // The clock of the pond.
@@ -102,6 +105,7 @@ async function visit([width, height], use, place = "", at = NOW) {
     const next = requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (f) => setTimeout(() => next(f), 150);
   }, at);
+  await page.addInitScript(first);
   asked = [];
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/${place}`);
@@ -512,6 +516,29 @@ test(
         },
         "",
         LATER,
+      ),
+  ),
+);
+
+test(
+  "a page that is too old does not reload where that can't be remembered",
+  saying(
+    () => newer(LATER / 1000 - 5 * HOUR - 20),
+    () =>
+      visit(
+        [800, 560],
+        async (page) => {
+          await page.locator("#trouble", { hasText: "this page is out of date" }).waitFor();
+          assert.equal(loads(), 1);
+        },
+        "",
+        LATER,
+        () =>
+          Object.defineProperty(window, "sessionStorage", {
+            get() {
+              throw new DOMException("The storage is blocked", "SecurityError");
+            },
+          }),
       ),
   ),
 );
