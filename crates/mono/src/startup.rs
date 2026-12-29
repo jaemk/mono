@@ -124,7 +124,7 @@ struct Startup {
     waiting: Waiting,
     /// Has a directory for each site. None when somebody else runs them.
     migrations: Option<PathBuf>,
-    /// The machine is small, so migrations take turns.
+    /// The machine is small, so sites with something to migrate take turns.
     turn: Mutex<()>,
     pace: Pace,
 }
@@ -227,14 +227,26 @@ impl Startup {
         let Some(migrations) = &self.migrations else {
             return Ok(());
         };
+        let site = migrations.join(name);
+        if is_current(&site).await {
+            return Ok(());
+        }
         let _turn = self.turn.lock().await;
-        if let Err(why) = migrate(&migrations.join(name)).await {
+        if let Err(why) = migrate(&site).await {
             // it is no fault of the migration when the database went away meanwhile
             common::db::check(db, LONGEST_ANSWER).await?;
             return Err(Unusable::Refused(format!("its migrations failed: {why}")));
         }
         Ok(())
     }
+}
+
+/// Whether [`migrate`] has nothing to do for `site`, nor to complain of. It only reads, and mostly waits
+/// for the database, so sites need no turns for it. When it can't be told, [`migrate`] says why.
+async fn is_current(site: &Path) -> bool {
+    migrant(site, &["status", "--check", "--quiet"])
+        .await
+        .is_ok()
 }
 
 /// Applies the migrations of the `Migrant.toml` in `site`, which names the setting that has the

@@ -20,9 +20,14 @@ closes one that nothing used for 5, before Fly's proxy does.
 
 ### DB-7
 The program starts without its databases (`crates/mono/src/startup.rs`). For each site, all at the same
-time, it asks the database whether it takes writes, applies the site's migrations (one site after the
-other, and only with `MIGRATE=true`, which the image sets), begins the site's background work, and opens
-the site. It listens once that is done, or for ten seconds when a database is away, and two minutes at most.
+time, it asks the database whether it takes writes, applies the site's migrations (only with `MIGRATE=true`,
+which the image sets), begins the site's background work, and opens the site. It listens once that is done,
+or after ten seconds when a database is away, and two minutes at most.
+
+Sites with something to migrate take turns. One without, which is all of them unless a release brings a
+migration, only asks and waits for no other. Fly stops the machine in sjc when it is idle and starts it for
+a request, and gives up on it after about nine seconds. Each question to the database in iad takes long from
+there: when every site took its turn at each start, that was 14 seconds.
 
 A site that isn't open answers 503 with `Retry-After`: a page that says "Back soon" and loads itself again,
 or JSON with `code` and `message` for what doesn't ask for html. threeway and tidepool still give their

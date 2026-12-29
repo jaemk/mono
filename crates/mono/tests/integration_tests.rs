@@ -309,12 +309,8 @@ async fn test_a_site_opens_once_its_migrations_are_applied() {
         .await
         .unwrap()
     };
-    let reverted = std::process::Command::new("migrant")
-        .args(["apply", "--down"])
-        .current_dir("migrations/paste")
-        .status()
-        .unwrap();
-    assert!(reverted.success() && !is_there().await);
+    revert_last("paste");
+    assert!(!is_there().await);
 
     let (paste, started) = site("paste", &url, true);
     let sites = vec![paste];
@@ -324,6 +320,74 @@ async fn test_a_site_opens_once_its_migrations_are_applied() {
         .unwrap();
     assert!(is_there().await);
     assert!(!waiting.has("paste") && started.load(Ordering::SeqCst));
+}
+
+/// Takes the last migration of `site` back.
+fn revert_last(site: &str) {
+    let reverted = std::process::Command::new("migrant")
+        .args(["apply", "--down"])
+        .current_dir(format!("migrations/{site}"))
+        .status()
+        .unwrap();
+    assert!(reverted.success());
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_a_site_without_new_migrations_waits_for_no_other() {
+    set_workspace_root();
+    let url = paste::Config::load().database_url;
+    let db = common::db::init_pool(&url).unwrap();
+    revert_last("paste");
+    // paste's migration can't go on while this is held
+    let mut held = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE pastes IN ACCESS SHARE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+
+    let open = Arc::new(AtomicBool::new(false));
+    let threeway = through_a_door(&threeway::Config::load().database_url, &open).await;
+    let (paste, _) = site("paste", &url, true);
+    let (threeway, _) = site("threeway", &threeway, false);
+    let sites = vec![paste, threeway];
+    let waiting = Waiting::on(&sites);
+    let run = tokio::spawn(startup::run(
+        sites,
+        waiting.clone(),
+        Some("migrations".into()),
+        QUICK,
+    ));
+    let stuck = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                 WHERE c.relname = 'pastes' AND NOT l.granted)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), stuck)
+        .await
+        .expect("paste's migration begins");
+
+    open.store(true, Ordering::SeqCst);
+    let opened = async {
+        while waiting.has("threeway") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), opened)
+        .await
+        .expect("threeway opens");
+    assert!(waiting.has("paste"));
+
+    held.rollback().await.unwrap();
+    run.await.unwrap().unwrap();
+    assert!(!waiting.has("paste"));
 }
 
 /// DB-7
