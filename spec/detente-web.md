@@ -454,7 +454,8 @@ With `DETENTE_OAUTH_CLIENT_ID` and `DETENTE_OAUTH_CLIENT_SECRET` set, `/login?wi
 signs in through a GitHub OAuth app with the `repo` scope, which acts wherever the user can
 without the GitHub App being installed. The session records which it holds: such a token is
 not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
-sign out. Without them the site offers only the app. When GitHub refuses a write because the
+sign out. GitHub refuses it any query that asks for a team's name, which takes the `read:org` scope: a pull request is
+read without, and the teams asked to review it, when it has any, are named from `/requested_reviewers`. Without them the site offers only the app. When GitHub refuses a write because the
 app is not installed, the page says so at its top, for the rest of the visit to that
 repository or until a write goes through, with the links to install the app and (where offered) to sign in with OAuth.
 The foot of the first page names the sign in held, "with OAuth (all your repositories)" or "with the

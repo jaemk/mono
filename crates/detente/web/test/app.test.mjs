@@ -4492,6 +4492,10 @@ test("reviewers are requested and labels changed", async () => {
   button(row(), "Request").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["o/core"] });
+  // One that GitHub did not name is a team still, and can not be named to take it back.
+  const unnamed = await page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": pull({ reviewRequests: { nodes: [{ requestedReviewer: { __typename: "Team" } }] }, latestReviews: { nodes: [] } }) });
+  assert.match(unnamed.view.textContent, /a team requested/);
+  assert.equal(unnamed.view.querySelector("[aria-label^='Take back']"), null);
   given["/api/pull/o/r/7"] = pull({ reviewRequests: asked("me"), latestReviews: reviewed });
   row().querySelector("[aria-label='Take back the request to o/core']").click();
   await settle(window);

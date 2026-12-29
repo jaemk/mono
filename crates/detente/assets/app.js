@@ -3159,7 +3159,7 @@
       });
       // A team is asked, and the request taken back, as `OWNER/TEAM`.
       for (const a of asked) {
-        rows.push(requested((a.login && who(a)) || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
+        rows.push(requested((a.login && who(a)) || a.combinedSlug || a.name || (a.__typename === "Team" ? "a team" : "someone"), Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
       }
       many = rows.length;
       list.replaceChildren(...rows);

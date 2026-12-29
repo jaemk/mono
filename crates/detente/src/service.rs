@@ -1311,8 +1311,9 @@ async fn pull(
     Path(named): Path<Named>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    let read = github::graphql(&state, &session.token, github::PULL, named.variables()).await;
-    let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
+    let query = github::allowed(github::PULL, session.wide);
+    let read = github::graphql(&state, &session.token, &query, named.variables()).await;
+    let mut pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
         mut pull => {
             if let Some(last) = pull.pointer_mut(LAST_CHECKS) {
@@ -1322,7 +1323,38 @@ async fn pull(
             Ok(pull)
         }
     });
+    if let (true, Ok(pull)) = (session.wide, &mut pull) {
+        name_teams(&state, &session.token, &named, pull).await;
+    }
     answer(&state, jar, pull)
+}
+
+/// Names the teams asked to review `pull`, where the query could not ask for that
+/// ([`github::allowed`]). They stay without a name when GitHub does not say.
+async fn name_teams(state: &State, token: &str, named: &Named, pull: &mut Value) {
+    let asked = pull["reviewRequests"]["nodes"].as_array_mut();
+    let asked = asked.into_iter().flatten();
+    let mut unnamed: Vec<&mut Value> = asked
+        .map(|request| &mut request["requestedReviewer"])
+        .filter(|reviewer| reviewer["__typename"] == "Team")
+        .collect();
+    if unnamed.is_empty() {
+        return;
+    }
+    let path = format!(
+        "{}/pulls/{}/requested_reviewers",
+        named.repo_path(),
+        named.number
+    );
+    let Ok(found) = github::get(state, token, &path).await else {
+        return;
+    };
+    let teams = found["teams"].as_array().into_iter().flatten();
+    for (reviewer, team) in unnamed.iter_mut().zip(teams) {
+        let slug = team["slug"].as_str().unwrap_or_default();
+        reviewer["name"] = team["name"].clone();
+        reviewer["combinedSlug"] = json!(format!("{}/{slug}", named.owner));
+    }
 }
 
 /// How many review threads of a pull request are read, in hundreds.
@@ -1335,7 +1367,7 @@ async fn pull_said(
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let read = async |query: &str, after: Value| {
-        let query = format!("{query}{}", github::SAID);
+        let query = format!("{}{}", github::allowed(query, session.wide), github::SAID);
         let mut variables = named.variables();
         variables["after"] = after;
         let mut data = github::graphql(&state, &session.token, &query, variables).await?;

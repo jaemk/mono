@@ -166,6 +166,12 @@ async fn graphql(
         return (status, Json(json!({ "message": "no" }))).into_response();
     }
     let query = body["query"].as_str().unwrap();
+    // As GitHub does, though what is asked for has no team in it.
+    if bearer(&headers) == "Bearer wide" && query.contains("on Team {") {
+        let said = "Your token has not been granted the required scopes to execute this query.";
+        let error = json!({ "type": "INSUFFICIENT_SCOPES", "message": said });
+        return Json(json!({ "errors": [error] })).into_response();
+    }
     if query.trim_start().starts_with("mutation") {
         return mutation(&mut fake, query, &body["variables"]);
     }
@@ -306,6 +312,18 @@ async fn graphql(
                 json!({ "repository": { "pullRequest": { "reviewThreads": {
                     "nodes": nodes, "pageInfo": { "hasNextPage": true, "endCursor": next },
                 } } } })
+            }
+            // One that a person and two teams are asked to review.
+            true if body["variables"]["name"] == "teams" => {
+                let team = |name: &str| match query.contains("on Team {") {
+                    true => json!({ "__typename": "Team", "name": name, "combinedSlug": "o/x" }),
+                    false => json!({ "__typename": "Team" }),
+                };
+                let cy = json!({ "__typename": "User", "login": "cy" });
+                let asked = [team("Core"), cy, team("Web")];
+                let nodes = asked.map(|reviewer| json!({ "requestedReviewer": reviewer }));
+                let requests = json!({ "nodes": nodes });
+                json!({ "repository": { "pullRequest": { "reviewRequests": requests } } })
             }
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false if body["variables"]["number"] == 6 => {
@@ -885,6 +903,10 @@ async fn rest(
     let label = |name: &str| json!({ "name": name, "color": "fff", "id": 1 });
     let answer = match path.rsplit('/').next().unwrap() {
         "merge" => json!({ "merged": true, "sha": "x" }),
+        "requested_reviewers" if method == "GET" => json!({
+            "users": [{ "login": "cy" }],
+            "teams": [{ "name": "The core", "slug": "core" }, { "name": "Web", "slug": "web" }],
+        }),
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
@@ -1315,7 +1337,7 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
         )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
-            post(rest).delete(rest),
+            post(rest).delete(rest).get(rest),
         )
         .route("/repos/{owner}/{repo}/assignees", get(rest))
         .route("/repos/{owner}/{repo}/issues/{number}/labels", post(rest))
@@ -4920,6 +4942,15 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     // Its token is sent as it is, never refreshed, and revoked as the OAuth app's.
     server.get("/api/pull/o/r/7").await.assert_status_ok();
     assert_eq!(asked(&github, "graphql").pop(), Some(json!("Bearer wide")));
+    // GitHub refuses it a query for a team's name: those of a pull request are asked for apart.
+    server.get("/api/pull/o/r/7/said").await.assert_status_ok();
+    assert_eq!(asked(&github, "rest").len(), 0, "there is none to name");
+    let pull: Value = server.get("/api/pull/o/teams/7").await.json();
+    let reviewer = |n: usize| &pull["reviewRequests"]["nodes"][n]["requestedReviewer"];
+    let team = |name, slug| json!({ "__typename": "Team", "name": name, "combinedSlug": slug });
+    assert_eq!(*reviewer(0), team("The core", "o/core"));
+    assert_eq!(reviewer(1)["login"], "cy");
+    assert_eq!(*reviewer(2), team("Web", "o/web"));
     let out = server.post("/logout").add_header("origin", ORIGIN).await;
     out.assert_status(StatusCode::NO_CONTENT);
     assert_eq!(
