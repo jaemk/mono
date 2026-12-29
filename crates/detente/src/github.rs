@@ -4,6 +4,7 @@ use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     future::{poll_fn, Future},
     task::Poll,
     time::Duration,
@@ -704,13 +705,24 @@ async fn ask(
 /// would have it refuse the whole query.
 const PREVIEW: &str = "# preview";
 
-/// `query` without what is in preview, when it asks for any.
-fn without_preview(query: &str) -> Option<String> {
-    let settled = |line: &&str| !line.ends_with(PREVIEW);
-    (query.contains(PREVIEW)).then(|| {
-        let lines: Vec<&str> = query.lines().filter(settled).collect();
+/// Marks the lines of a query that ask for what a team is called. GitHub refuses the whole query
+/// of an OAuth app's token for one, without the `read:org` scope and whether or not there is a team.
+const TEAMS: &str = "# teams";
+
+/// `query` without the lines that have `mark`, when it has any.
+fn without(query: &str, mark: &str) -> Option<String> {
+    query.contains(mark).then(|| {
+        let lines: Vec<&str> = (query.lines())
+            .filter(|line| !line.ends_with(mark))
+            .collect();
         lines.join("\n")
     })
+}
+
+/// `query` as the token of a sign in may ask it: an OAuth app's (`wide`) not for teams.
+pub fn allowed(query: &str, wide: bool) -> Cow<'_, str> {
+    let less = if wide { without(query, TEAMS) } else { None };
+    less.map_or(Cow::Borrowed(query), Cow::Owned)
 }
 
 /// Whether `data` holds nothing of what was asked for.
@@ -735,7 +747,7 @@ pub async fn graphql(
     let mut answer = ask(state, token, query, variables.clone()).await?;
     let mut data = answer["data"].take();
     let unknown = answer["errors"][0]["extensions"]["code"].is_string();
-    if let Some(settled) = without_preview(query).filter(|_| data.is_null() && unknown) {
+    if let Some(settled) = without(query, PREVIEW).filter(|_| data.is_null() && unknown) {
         tracing::warn!(
             "detente: asked without the preview: {}",
             answer["errors"][0]
@@ -1052,7 +1064,8 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes { requestedReviewer {
           __typename
           ... on User { login avatarUrl } ... on Bot { login avatarUrl }
-          ... on Mannequin { login avatarUrl } ... on Team { name combinedSlug avatarUrl }
+          ... on Mannequin { login avatarUrl }
+          ... on Team { name combinedSlug avatarUrl } # teams
         } }
       }
       latestReviews(first: 30) { nodes { databaseId state author { __typename login avatarUrl } } }
@@ -1119,7 +1132,7 @@ query($owner: String!, $name: String!, $number: Int!) {
             createdAt actor { login }
             requestedReviewer {
               ... on User { login } ... on Bot { login } ... on Mannequin { login }
-              ... on Team { name }
+              ... on Team { name } # teams
             }
           }
           ... on LabeledEvent { createdAt actor { login } label { name } }
