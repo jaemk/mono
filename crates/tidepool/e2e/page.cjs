@@ -72,7 +72,7 @@ before(async () => {
   await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
   browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+    args: [`--use-angle=${process.env.ANGLE || "swiftshader"}`, "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
   });
 });
 
@@ -103,12 +103,16 @@ async function visit([width, height], use, place = "", at = NOW) {
     window.requestAnimationFrame = (f) => setTimeout(() => next(f), 150);
   }, at);
   asked = [];
-  await page.goto(`http://127.0.0.1:${server.address().port}/${place}`);
-  await page.locator("#meet, #trouble").filter({ visible: true }).waitFor();
-  await use(page);
-  await page.screenshot({ path: join(process.env.OUT, `${place.replace("/", "-")}${width}x${height}.png`) });
-  assert.deepEqual(errors, []);
-  await context.close();
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}/${place}`);
+    await page.locator("#meet, #trouble").filter({ visible: true }).waitFor();
+    await use(page);
+    await page.screenshot({ path: join(process.env.OUT, `${place.replace("/", "-")}${width}x${height}.png`) });
+    assert.deepEqual(errors, []);
+  } finally {
+    // A page that stays open goes on drawing, and slows down the tests after it.
+    await context.close();
+  }
 }
 
 /** The buttons that are shown, but cannot be pressed as they are off the screen or under a box. */
