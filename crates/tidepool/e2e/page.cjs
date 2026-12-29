@@ -347,13 +347,12 @@ test("the news and the dots on the timeline lead to what happened", () =>
     const [, day, hour, minute, half] = said.match(/^(\w+ \d+), (\d+):(\d+)\s(AM|PM)\. \w/) ?? assert.fail(said);
     await page.mouse.down();
     await page.mouse.up();
-    // From five minutes before it, at a minute a second.
-    const at = Date.parse(`${day}, 2026 ${hour}:${minute} ${half}`);
+    // From five minutes before it, at a minute a second. Both are by the clock of the page.
     await page.waitForFunction((at) => {
       const shown = document.getElementById("when").textContent;
-      const left = at - Date.parse(shown.replace(",", ", 2026").replace(/\s/g, " "));
+      const left = Date.parse(at) - Date.parse(shown.replace(",", ", 2026").replace(/\s/g, " "));
       return left >= 0 && left <= 5 * 60_000;
-    }, at);
+    }, `${day}, 2026 ${hour}:${minute} ${half}`);
     await marked(page);
     await page.mouse.move(600, 200);
     assert.equal(await page.locator("#peek").isVisible(), false);
