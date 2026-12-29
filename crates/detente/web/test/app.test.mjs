@@ -4172,6 +4172,74 @@ test("what is written is kept, pending comments are edited, and old ones are not
   assert.equal(broken.view.querySelector("#review textarea").value, "");
 });
 
+test("a reaction pointed at, held, or with the keys says who left it", async () => {
+  const group = (content, totalCount) => ({ content, viewerHasReacted: false, reactors: { totalCount } });
+  const comment = said("<p>top</p>", { id: "IC_1", reactionGroups: [group("THUMBS_UP", 3), group("HEART", 40), group("EYES", 1), group("ROCKET", 2), group("LAUGH", 2), group("HOORAY", 1)] });
+  const who = (content, totalCount, ...logins) => ({ content, reactors: { totalCount, nodes: logins.map((login) => login && { login }) } });
+  const given = { ...answers(pull({ comments: { totalCount: 1, nodes: [comment] }, reviews: { totalCount: 0, nodes: [] } }), [file("a.rs")]), "/api/who": { login: "me" },
+    "/api/comment/IC_1/reactors": [502, { error: "GitHub said 502" }], "/api/comment/IC_1/react": [group("HEART", 41)] };
+  const { view, window, asked, sent } = await page("/pr/o/r/7", given);
+  const shown = [...view.querySelectorAll(".reactions")].find((of) => of.querySelector(".react"));
+  const names = shown.querySelector(".reactors");
+  const chip = (n) => shown.querySelectorAll(".react")[n];
+  const on = (n, type, pointerType) => chip(n).dispatchEvent(Object.assign(new window.Event(type, { bubbles: type === "pointerdown", cancelable: true }), pointerType && { pointerType }));
+  const wait = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
+  const reads = () => asked.filter((of) => of === "GET /api/comment/IC_1/reactors").length;
+
+  // Passing over one asks nothing.
+  on(0, "pointerenter", "mouse");
+  on(0, "pointerleave", "mouse");
+  await wait(350);
+  assert.deepEqual([names.hidden, reads()], [true, 0]);
+  on(0, "pointerenter", "mouse");
+  await wait(350);
+  assert.deepEqual([names.hidden, names.textContent], [false, "GitHub said 502"]);
+  on(0, "pointerleave", "mouse");
+  assert.equal(names.hidden, true);
+
+  // It is asked for again after that, then once for them all.
+  given["/api/comment/IC_1/reactors"] = [who("THUMBS_UP", 3, "ann", "me", "bo"), who("HEART", 40, "ann", null), who("EYES", 1, "cy"), who("ROCKET", 2, null, null), who("LAUGH", 2, "ann", "bo")];
+  const said_ = [];
+  for (const n of [0, 1, 2, 3, 4, 5]) {
+    chip(n).focus();
+    await settle(window);
+    said_.push(names.textContent);
+  }
+  assert.deepEqual(said_, ["ann, you, and bo", "ann and 39 more", "cy", "2 whose accounts are gone", "ann and bo", "Nobody any more"]);
+  assert.equal(reads(), 2);
+  chip(5).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(names.hidden, true);
+  chip(5).blur();
+
+  // Held on a touch screen, it stays until the next tap, and does not react.
+  on(1, "pointerenter", "touch");
+  on(1, "pointerdown", "touch");
+  await wait(500);
+  assert.equal(on(1, "contextmenu"), false, "in place of the browser's menu");
+  on(1, "pointerup", "touch");
+  on(1, "pointerleave", "touch");
+  chip(1).focus();
+  chip(1).click();
+  assert.deepEqual([names.hidden, names.textContent, sent.length], [false, "ann and 39 more", 0]);
+  view.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  assert.equal(names.hidden, true);
+  // A scroll that begins on it does not show it.
+  on(1, "pointerdown", "touch");
+  on(1, "pointercancel", "touch");
+  await wait(500);
+  assert.equal(names.hidden, true);
+
+  // A tap reacts still, and who did is asked for again.
+  on(1, "pointerdown", "touch");
+  on(1, "pointerup", "touch");
+  chip(1).click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/comment/IC_1/react", body: { content: "HEART", on: true } });
+  chip(0).focus();
+  await settle(window);
+  assert.equal(reads(), 3);
+});
+
 test("comments are reacted to, edited, deleted, and their suggestions committed", async () => {
   const groups = [{ content: "THUMBS_UP", viewerHasReacted: false, reactors: { totalCount: 2 } }, { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 0 } }];
   const mine = said("<p>use this</p>", {

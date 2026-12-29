@@ -337,6 +337,10 @@ function answer(url) {
     return { found: url.searchParams.get("issues") ? { issueCount: 1, nodes: [issue] }
       : { ...fixture.pulls.requested, nodes: fixture.pulls.requested.nodes.map((p, i) => ({ ...p, ...(i % 2 === 0 && { labels }) })) } };
   }
+  if (at === "/api/comment/I1/reactors") {
+    const logins = ["BagToad", "williammartin", "babakks", "me", "andyfeller"];
+    return ISSUE.reactionGroups.map((g) => ({ ...g, reactors: { ...g.reactors, nodes: logins.slice(0, g.reactors.totalCount).map((login) => ({ login })) } }));
+  }
   if (at.startsWith("/api/issue/")) return at.endsWith("/44930") ? LONG : ISSUE;
   if (at.endsWith("/tree")) return url.searchParams.get("path") ? { file: { ...fixture.blob.file, sha: "b".repeat(40) } } : fixture.tree;
   return null;
@@ -442,6 +446,11 @@ function answer(url) {
   await shot("search-again");
   await open("/issue/cli/cli/12", "textarea");
   await shot("issue");
+  await page.locator(".react").first().focus();
+  await page.locator(".reactors", { hasText: "BagToad" }).waitFor();
+  await page.locator(".react").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("issue-reactors");
+  await page.locator(".react").first().blur();
   await page.locator(".ending select").selectOption("not_planned");
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await shot("issue-end");

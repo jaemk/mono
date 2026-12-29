@@ -198,7 +198,15 @@ async fn graphql(
         let answer = json!({ "data": { "repository": of }, "errors": errors });
         return Json(answer).into_response();
     }
-    let data = if query.contains("node(id: $id) { ... on Comment { body } }") {
+    let data = if query.contains("reactors(first: 30)") {
+        let who = json!({ "totalCount": 32, "nodes": [{ "login": "ann" }, null] });
+        match body["variables"]["id"].as_str() {
+            Some("IC_1") => {
+                json!({ "node": { "reactionGroups": [{ "content": "HEART", "reactors": who }] } })
+            }
+            _ => json!({ "node": null }),
+        }
+    } else if query.contains("node(id: $id) { ... on Comment { body } }") {
         json!({ "node": { "body": "one\r\ntwo" } })
     } else if query.contains("comments(last: 100) { nodes { id body path } }") {
         if fake.lost == Some("") {
@@ -3356,6 +3364,14 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
     )
     .await;
     reacted.assert_json(&json!([{ "content": "HEART", "viewerHasReacted": false }]));
+    // Who did is asked for apart.
+    let who = json!({ "totalCount": 32, "nodes": [{ "login": "ann" }, null] });
+    let reactors = server.get("/api/comment/IC_1/reactors").await;
+    reactors.assert_json(&json!([{ "content": "HEART", "reactors": who }]));
+    for gone in ["IC_2", "not%20one"] {
+        let path = format!("/api/comment/{gone}/reactors");
+        server.get(&path).await.assert_status_not_found();
+    }
     let odd = write(
         &server,
         "/api/comment/IC_1/react",

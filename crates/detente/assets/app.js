@@ -2347,16 +2347,84 @@
     return "Link copied.";
   }
 
+  /** Who left the reaction of `group`, as GitHub lists them: the first ones, and how many more. */
+  function whoReacted(group) {
+    const logins = (group?.reactors.nodes || []).map((user) => user?.login).filter(Boolean);
+    const more = (group?.reactors.totalCount || 0) - logins.length;
+    const all = logins.map((login) => (login === sentAs ? "you" : login));
+    if (more > 0) all.push(all.length ? `${more} more` : `${more} whose accounts are gone`);
+    if (!all.length) return "Nobody any more";
+    return all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")}${all.length > 2 ? "," : ""} and ${all.at(-1)}`;
+  }
+
   /**
    * The reactions to `of`, a comment or a description: those there are, each to be joined or
-   * taken back, and one to `pick`. What fails is said in `status`.
+   * taken back, and one to `pick`. What fails is said in `status`. Who left one shows while it
+   * is pointed at or has the keys, and once it is held.
    */
   function reactions(of, status, after = () => {}) {
     const shown = el("span", { class: "reactions" });
+    const names = el("span", { class: "reactors small", role: "status", hidden: true });
+    /** Who reacted, asked for once until it changes; the reaction it is shown of; and when it will be. */
+    let read = null;
+    let at = null;
+    let soon = 0;
+    const leave = () => {
+      window.clearTimeout(soon);
+      document.removeEventListener("pointerdown", leave, true);
+      at = null;
+      names.hidden = true;
+    };
+    const tell = async (content) => {
+      at = content;
+      names.textContent = "...";
+      names.hidden = false;
+      read = read || ask(`/api/comment/${of.id}/reactors`);
+      const said = await read.then((groups) => whoReacted(groups.find((g) => g.content === content)), (error) => {
+        read = null;
+        return error.message;
+      });
+      if (at === content) names.textContent = said;
+    };
+    const chip = (g) => {
+      let pressed = false;
+      let held = false;
+      const touch = (event) => event.pointerType !== "mouse";
+      return el("button", { type: "button", class: "react", "aria-pressed": String(g.viewerHasReacted), on: {
+        pointerenter: (event) => { if (!touch(event)) soon = window.setTimeout(tell, 300, g.content); },
+        // A finger that is lifted leaves too: what it held open stays until the next tap.
+        pointerleave: (event) => { if (!touch(event)) leave(); },
+        pointerdown: (event) => {
+          pressed = true;
+          held = false;
+          if (touch(event)) soon = window.setTimeout(() => {
+            held = true;
+            document.addEventListener("pointerdown", leave, true);
+            tell(g.content);
+          }, 450);
+        },
+        pointerup: (event) => { if (touch(event)) window.clearTimeout(soon); },
+        // It was the start of a scroll.
+        pointercancel: () => window.clearTimeout(soon),
+        contextmenu: (event) => { if (pressed && held) event.preventDefault(); },
+        focus: () => { if (!pressed) tell(g.content); },
+        blur: () => { pressed = false; leave(); },
+        keydown: (event) => {
+          held = false;
+          if (event.key === "Escape") leave();
+        },
+        click: () => {
+          pressed = false;
+          if (held) held = false;
+          else react(g.content, !g.viewerHasReacted);
+        },
+      } }, `${EMOJI[g.content] || g.content} ${g.reactors.totalCount}`);
+    };
     const draw = () => {
-      shown.replaceChildren(...(of.reactionGroups || []).filter((g) => g.reactors.totalCount).map((g) =>
-        el("button", { type: "button", class: "react", "aria-pressed": String(g.viewerHasReacted),
-          on: { click: () => react(g.content, !g.viewerHasReacted) } }, `${EMOJI[g.content] || g.content} ${g.reactors.totalCount}`)));
+      leave();
+      read = null;
+      const groups = (of.reactionGroups || []).filter((g) => g.reactors.totalCount);
+      shown.replaceChildren(...groups.map(chip), ...(groups.length ? [names] : []));
     };
     const react = (content, on) => act([], status, async () => {
       of.reactionGroups = await send(`/api/comment/${of.id}/react`, { content, on });

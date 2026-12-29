@@ -67,6 +67,14 @@ async function github(login = "ann") {
       for (const { path, contents } of variables.files) files[path] = Buffer.from(contents, "base64").toString();
       return { createCommitOnBranch: { commit: { oid: "d".repeat(40) } } };
     }
+    if (query.includes("reactors(first: 30)")) {
+      const nodes = [{ login: "ann" }, { login: "bo" }];
+      return { node: { reactionGroups: pull.reactionGroups.map((g) => ({ ...g, reactors: { ...g.reactors, nodes } })) } };
+    }
+    if (query.includes("addReaction(")) {
+      for (const g of pull.reactionGroups) if (g.content === variables.content) Object.assign(g, { viewerHasReacted: true, reactors: { totalCount: g.reactors.totalCount + 1 } });
+      return { addReaction: { subject: { reactionGroups: pull.reactionGroups } } };
+    }
     if (/^\s*mutation/.test(query)) {
       if (variables.id !== pull.id) return null;
       if (query.includes("unmarkFileAsViewed")) viewed.delete(variables.path);
@@ -218,6 +226,8 @@ async function github(login = "ann") {
       pull.commits.totalCount = 2;
       return filename;
     },
+    /** Has three react to the description. */
+    react: () => { pull.reactionGroups = [{ content: "HEART", viewerHasReacted: false, reactors: { totalCount: 3 } }]; },
     /** Starts a thread as the user, on code that is gone since. */
     outdate: (body) => {
       const said = { id: "PRRC_old", createdAt: pull.createdAt, body, bodyHTML: `<p>${body}</p>`, author: user };

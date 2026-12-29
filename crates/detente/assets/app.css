@@ -324,8 +324,16 @@ input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; he
 .wrap label, .edit label { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; }
 .wrap input { margin: 0; }
 .wrap .keys { flex-basis: 100%; }
-.reactions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.reactions { position: relative; display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .reactions:empty { display: none; }
+/* Held, it shows who reacted, not the menu of the browser. */
+.react { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.reactions > .reactors {
+  position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 4; width: max-content; max-width: min(300px, calc(100vw - 48px));
+  padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text);
+  overflow-wrap: anywhere; pointer-events: none;
+}
+.reactions > .reactors[hidden] { display: none; }
 .react[aria-pressed=true] { border-color: var(--accent); }
 .install > input { display: block; width: 100%; margin-top: 12px; }
 .install > :is(div, input) + div { margin-top: 16px; }

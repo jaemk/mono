@@ -232,7 +232,11 @@ the same, in one hunk, goes with the review, and one where any of them changed i
 written on an older commit, and is not sent.
 
 ### DWEB-27
-Comments show their reactions, which the user can add or take back, and the user's own comments
+Comments show their reactions, which the user can add or take back. One that is pointed at, has the keys, or is held
+for half a second on a touch screen shows who left it: the logins GitHub names (11 at most for each reaction, though 30 are asked for), the user as "you",
+and how many more. They are
+asked for then (`/api/comment/ID/reactors`), as with every comment they would cost much of GitHub's limit. Holding one
+does not react. The user's own comments
 can be edited or deleted (a review's text only edited). An edit is sent with the text it was begun from, and refused
 when the comment says something else by then; what was written stays. Adding a reaction, Edit, Delete, and
 "Open on GitHub" are behind one "..." button. In a box to write in, the usual action is filled

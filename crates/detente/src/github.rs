@@ -1386,6 +1386,17 @@ fragment said on Comment {
   ... on PullRequestReview { url }
 }"#;
 
+/// Who reacted to a comment or a description. It is asked for one at a time: with every comment
+/// of a page it would take a hundredth of what GitHub allows a sign in per hour.
+pub const REACTORS: &str = r#"
+query($id: ID!) {
+  node(id: $id) {
+    ... on Reactable {
+      reactionGroups { content reactors(first: 30) { totalCount nodes { ... on Actor { login } } } }
+    }
+  }
+}"#;
+
 /// The review threads started lately, by their first comment: a comment posted on a line
 /// comes back without its thread (DWEB-18).
 pub const THREADS: &str = r#"
