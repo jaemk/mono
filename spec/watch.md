@@ -46,13 +46,15 @@ puts the session's link in the email. That is at most one session an hour and 5 
 when all that is wrong is that something can't be read. The session has no way into Fly. The watcher
 gives it what it needs: the problems, the machines with their checks and events, releases, backups, six
 hours of metrics, the kernel's messages on `kom-db`, and what the logs say of trouble. The task's prompt
-is `watch/task.md`. It diagnoses and reports, and changes nothing. `watch/runbook.md` has what is known
-about earlier outages.
+is `watch/task.md`. The session gets that first and what the watcher gave as a second message, once it ends
+its turn, so the prompt has it wait. It diagnoses and reports, and changes nothing. `watch/runbook.md` has
+what is known about earlier outages.
 
 ### WATCH-6
 A log has parts that strangers choose, and visitors' addresses. Of requests, only answers of 5xx are kept,
 with the host and the plain words of the path. Of other lines, only those that tell of trouble are. IP
-addresses, email addresses, and what looks like a key are taken out of all of them.
+addresses, email addresses, and what looks like a key are taken out of all of them. Fly gives only the last
+minutes of a log, so what is kept begins when the watcher last started, and the evidence says from when on.
 
 ### WATCH-7
 The watcher runs in another region than what it watches. What it told is in a file on its volume, so

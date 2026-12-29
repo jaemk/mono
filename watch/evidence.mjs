@@ -113,7 +113,7 @@ export async function evidence({ told, state, seen, fly, followers, now }) {
     [`Backups of ${DB}, by when they started`, 1500, known(seen, "backups", (v) => v.slice(-12).map((b) => `${b.backup_id} ${b.status}`))],
     ["Metrics of the last 6 hours, every 10 minutes, by machine", 14_000, metrics],
     [`The end of dmesg on ${DB}`, 8000, dmesg],
-    ...followers.map((f) => [`Trouble in the log of ${f.app}, last 6 hours`, 7000, () => f.text(now - 6 * HOUR)]),
+    ...followers.map((f) => [`Trouble in the log of ${f.app}, ${f.reach(now - 6 * HOUR)}`, 7000, () => f.text(now - 6 * HOUR)]),
   ];
   const parts = await Promise.all(
     sections.map(async ([title, most, get]) => `## ${title}\n${ending(await settled(get), most)}`),
