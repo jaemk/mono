@@ -313,10 +313,15 @@ h1 {
   min-height: 1.75rem;
 }
 
+/* A line that is wrapped starts where the first one does. */
+#elsewhere {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.85rem;
+}
+
 #elsewhere a {
-  display: inline-block;
   min-height: 1.75rem;
-  margin-left: 0.6rem;
 }
 
 #log a {
