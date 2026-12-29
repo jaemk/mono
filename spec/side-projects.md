@@ -6,7 +6,8 @@ sea there, and they have the weather and the water that were measured nearby. Th
 (`static/tidepool`) works all of it out by itself, with the simulation in `crates/tidepool-sim` as wasm.
 `crates/tidepool` serves it and what it goes by, which is in its own database (`TIDEPOOL_DATABASE_URL`,
 migrations in `migrations/tidepool`), used only when `TIDEPOOL_ENABLED=true`. Without it the page shows
-the pools in average weather.
+other pools in average weather. How the pools go on over the new moon, and how to change the simulation,
+is in [tidepool-checkpoints.md](tidepool-checkpoints.md).
 
 ### SIDE-1
 `/tidepool/` serves the page, compressed. The same path without the last slash redirects (308) there,
@@ -37,7 +38,7 @@ no row and is not filled in later.
 `readings` whose hours start in that time, with when each value was measured, and the `rules` (SIDE-5)
 that count in it. Any time can be asked for, such as the same month of another year. The answer is not
 cached. Without a `place` it is Quonnie's, and one that has no pool is a 400. Without the database it
-is a 404.
+is a 404. The page asks for `api/pool` instead (CHK-15), which has the checkpoints too.
 
 ### SIDE-5
 The numbers that the animals go by are rows too. A set of them starts on the hour, more than an hour
@@ -69,7 +70,7 @@ Every button of the page can be reached at any size of screen, a phone on its si
 animal is chosen. The view goes after the chosen animal until it is moved by hand.
 
 ### SIDE-8
-Any time of the pool so far can be shown, at three speeds or paused. The slider goes by the hour and
+Any time since the last new moon can be shown, at three speeds or paused. The slider goes by the hour and
 the day with the keyboard. Each dot on it, each line of the log, and the news under the title lead to
 five minutes before what they are about.
 
@@ -78,8 +79,8 @@ Each place has a pool of its own, with its own tide, sky, rock, animals, reading
 is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, Oahu's at `/tidepool/oahu/`, and Bar Harbor's
 at `/tidepool/bar-harbor/`, and each page leads to the others. The times on a page are by the clock of
 its place, with the name of its time zone when the visitor's clock shows another time. A change for one
-place leaves the pools of the others as they were. The table `places` has the key of each, and `readings`
-and `rules` refer to it.
+place leaves the pools of the others as they were. The table `places` has the key of each, and
+`readings`, `rules`, and `checkpoints` refer to it.
 
 ### SIDE-10
 The page explains itself: a panel says what the pool follows and how to read the timeline, and the card of

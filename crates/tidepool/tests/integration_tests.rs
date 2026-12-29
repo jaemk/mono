@@ -658,6 +658,9 @@ async fn a_page_can_start_at_the_latest_state() {
 
     state.settle(oahu, due(second.start)).await.unwrap();
     let earlier = states(&state, oahu).await[0].1.clone();
+    // That it was not there a moment ago is not remembered.
+    let there = server.get(&of_the_state(CHANGE)).await;
+    assert!(there.as_bytes()[..] == earlier);
     let (given, fresh) = (from + 9 * 86_400 + 60, from + 15 * 86_400);
     order(&state, oahu, given, "given", Some(&earlier))
         .await
@@ -842,6 +845,8 @@ async fn a_pool_is_asked_for_as_readings_are() {
         "from=0&to=1800000000",
         "from=10&to=5",
         "from=-9000000000000000000&to=9000000000000000000",
+        // A year that there is, but not in the database.
+        "from=-300000000000&to=-300000000000",
         "from=x&to=5",
         "place=atlantis&from=0&to=5",
     ] {
@@ -850,7 +855,13 @@ async fn a_pool_is_asked_for_as_readings_are() {
     }
     let long_ago = server.get("/api/pool?from=0&to=5").await.json::<Value>();
     assert_eq!(long_ago["base"], Value::Null);
-    for path in ["atlantis/60", "quonnie/60", "quonnie/-60"] {
+    for path in [
+        "atlantis/60",
+        "quonnie/60",
+        "quonnie/-60",
+        "quonnie/-9000000000000000000",
+        "quonnie/9000000000000000000",
+    ] {
         let response = server.get(&format!("/api/checkpoints/{path}")).await;
         response.assert_status_not_found();
     }

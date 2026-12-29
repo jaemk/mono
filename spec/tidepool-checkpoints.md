@@ -131,10 +131,13 @@ what the checkpoint they fall under does, so those pages reload or stop at the c
 ### CHK-18
 The page loads the state of its base, and works out the chapter from there. The timeline, the log, and
 the replay begin with the chapter. An animal that has been in the pool for longer shows the date it
-came on, with the year when it is another one.
+came on, with the year when it is another one. Later answers add checkpoints, rules, and readings. The
+page keeps the base it began with until the next chapter.
 
 ### CHK-19
-Without the database the page shows a fresh pool that began with the chapter, on the same rocks.
+Without the database the page shows a fresh pool that began with the chapter, on the same rocks. It does
+so too while the pool can't be loaded, says that it is another one, and changes to the pool of everyone
+once that worked.
 
 ## Changing a pool
 

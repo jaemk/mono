@@ -231,7 +231,12 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         server.get(path).await.assert_status_ok();
     }
     let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/nod"];
-    let from_databases = ["/threeway/api/days", "/tidepool/api/inputs?from=0&to=3600"];
+    let from_databases = [
+        "/threeway/api/days",
+        "/tidepool/api/inputs?from=0&to=3600",
+        "/tidepool/api/pool?place=oahu&from=0&to=3600",
+        "/tidepool/api/checkpoints/oahu/0",
+    ];
     for path in sites_pages
         .iter()
         .chain(&from_databases)
@@ -275,6 +280,8 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         match *path {
             // its pages are at its own host
             "/nod" => response.assert_status(StatusCode::PERMANENT_REDIRECT),
+            // no pool has a state from 1970, and it takes the database to know that
+            "/tidepool/api/checkpoints/oahu/0" => response.assert_status(StatusCode::NOT_FOUND),
             _ => response.assert_status_ok(),
         };
     }
@@ -1161,6 +1168,12 @@ async fn test_sites_of_files_serve() {
     assert_eq!(first.json::<serde_json::Value>()["title"], "Free shipping");
     let inputs = server.get("/tidepool/api/inputs?from=0&to=3600").await;
     inputs.assert_json(&serde_json::json!({ "rules": [], "readings": [] }));
+    let pool = server
+        .get("/tidepool/api/pool?place=oahu&from=0&to=3600")
+        .await;
+    pool.assert_json(&serde_json::json!({
+        "base": null, "checkpoints": [], "rules": [], "readings": [],
+    }));
     // Every puzzle was one file once, also under /static.
     for path in ["/threeway/puzzles.json", "/static/threeway/puzzles.json"] {
         server.get(path).await.assert_status(StatusCode::NOT_FOUND);

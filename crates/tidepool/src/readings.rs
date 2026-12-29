@@ -229,10 +229,7 @@ impl Span {
         let Some(site) = SITES.into_iter().find(|site| site.key == key) else {
             return refused("There is no pool in that place.");
         };
-        if [self.from, self.to]
-            .iter()
-            .any(|time| Timestamp::from_second(*time).is_err())
-        {
+        if !is_time(self.from) || !is_time(self.to) {
             return refused("from and to are unix seconds.");
         }
         if self.to < self.from || self.to - self.from > LONGEST {
@@ -240,6 +237,11 @@ impl Span {
         }
         Ok(site)
     }
+}
+
+/// Whether the database has a time for these unix seconds: up to the year 9999.
+pub(crate) fn is_time(unix: i64) -> bool {
+    unix >= 0 && Timestamp::from_second(unix).is_ok()
 }
 
 pub(crate) fn failed(why: impl Display) -> Response {

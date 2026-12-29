@@ -27,7 +27,7 @@ use tidepool_sim::{
 };
 
 use crate::{
-    readings::{failed, rows, rules, shown, Span, DEADLINE, HOUR},
+    readings::{failed, is_time, rows, rules, shown, Span, DEADLINE, HOUR},
     Resources, State,
 };
 
@@ -394,6 +394,9 @@ pub async fn state(
     AxumState(state): AxumState<State>,
     Path((place, from)): Path<(String, i64)>,
 ) -> Response {
+    if !is_time(from) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     match saved(&state.db, &place, from).await {
         Ok(bytes) => {
             let headers = [

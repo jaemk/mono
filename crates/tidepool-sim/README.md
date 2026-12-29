@@ -4,9 +4,9 @@ Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Isl
 on Monterey Bay, California, at Makapuu on Oahu, Hawaii, and at Otter Point near Bar Harbor, Maine, for
 the browser and the terminal.
 
-Everyone who looks sees the same animals doing the same things, without a server that keeps
-them: the pool is computed, minute by minute, from the new moon it began with, the clock, and what
-was measured around it each hour.
+Everyone who looks sees the same animals doing the same things, without a server that moves
+them: the pool is computed, minute by minute, from the last checkpoint, the clock, and what was
+measured around it each hour.
 
 ```
 cargo run -rp tidepool-sim                      # who is in the pool now
@@ -14,6 +14,7 @@ cargo run -rp tidepool-sim -- log               # what happened in it
 cargo run -rp tidepool-sim -- --at 2027-07-04T21:15 log
 cargo run -rp tidepool-sim -- --readings FILE   # by the readings in a file, see src/main.rs
 cargo run -rp tidepool-sim -- rules             # the numbers the animals go by
+cargo run -rp tidepool-sim -- state FILE        # what is in the state of a checkpoint
 cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of these
 ```
 
@@ -98,33 +99,43 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
 
 ## A pool
 
-A pool lasts from one new moon to the next. The first high water after a new moon washes it,
-and another one begins, with another rock and other animals. Pool 1 of each place began on 8 December 2026.
+Each pool began on 8 December 2026 and goes on for good, with the same rock. A chapter is the time from
+the first high water after a new moon to the next one. The page shows one chapter, and works it out from
+the state at its start.
 
 Hermit crabs move into the shells that dead snails leave. Crabs shed theirs, fight, and lose
 claws. Limpets graze around a spot of their own and clamp down when a crab comes by. Sea stars and
 oyster drills take hours over a mussel. Click an animal to read its story, or a line of the log to
 see it happen.
 
-The page opens with the pool's life so far, sped up. Zoom with the wheel, two fingers, the buttons,
+The page opens with the chapter so far, sped up. Zoom with the wheel, two fingers, the buttons,
 or + and -, out to the whole pool. The picture of the sky looks south, and so does the top of the
 screen: the light in the pool comes from where the sun is. The sun button shows the pool in daylight at
 night, and the question mark explains the page.
 
-## Readings and rules
+## Checkpoints, readings, and rules
 
-`crates/tidepool` gives the page two lists (`GET api/inputs?place=&from=&to=`, in unix seconds):
+`crates/tidepool` gives the page what it needs to work out some time in a pool
+(`GET api/pool?place=&from=&to=`, in unix seconds):
 
 ```
 {
+  "base": { "from": 1799375580, "simulation": 2, "needs": 5, "how": "carried" },
+  "checkpoints": [],
   "readings": [{ "from": 1798318800, "needs": 1, "water": 96, "wind": 112, "cloud": 100, "surge": -90, ... }],
   "rules": [{ "from": 1798318800, "needs": 1, "general": { ... }, "kinds": { "weed": { ... }, ... } }]
 }
 ```
 
+A checkpoint says which simulation works out the pool from its minute on, and what the pool goes on
+from: `carried` is what it was, `given` is another state, and `fresh` is a new pool. `base` is the one
+to start at. Its state is at `api/checkpoints/PLACE/FROM`, and that of a `given` one too. See
+`spec/tidepool-checkpoints.md`.
+
 A reading counts from its time on. It is there before then and never changes, so that everyone
 works out the same pool. When something is missing in one, the last value holds, except for the
-height of the sea, which goes back to the prediction within a day. Without any readings, as on a plain
+height of the sea, which goes back to the prediction within a day. After 3 days without one, the
+average of the season counts. Without any readings, as on a plain
 file server, a pool has the weather and the water of an average year.
 
 Rules are the numbers the animals go by: how large they get, how many there is room for, how often
@@ -132,18 +143,25 @@ they come and eat, and what the cold does to them. They also count from their ti
 leaves the past alone, and a pool can be worked out again years later. Before the first ones, the
 numbers in `src/rules.rs` count: leave those as they are, and add rules on the server.
 
-`needs` is the lowest `VERSION` (`src/rules.rs`) that can follow the rules or the reading. When a change to the
-simulation adds a kind, a number, or a habit:
+`needs` is the lowest `VERSION` (`src/simulation.rs`) that can follow the checkpoint, the rules, or the
+reading.
 
-1. Raise `VERSION`, and make the new behavior depend on `Rules::needs`, so that times with older
-   rules come out as they did.
-2. Deploy the page.
-3. Add rules on the server that need the new version.
+## A change to the simulation
 
-When it lives by something new that is measured, raise the site's `needs` in
+What a pool was has to come out the same for good, so what changes gets a number of its own:
+
+1. Add a field for it to `Logic` in `src/simulation.rs`, and have the code of the animals ask for it.
+2. Add a row for the next simulation there, and raise `VERSION`, also in `static/tidepool/sim.js`.
+3. Add what it comes to in each place to `PINS` in `tests/simulations.rs`. Those of the others stay as
+   they are.
+4. Deploy it, with a migration that adds a checkpoint for the new simulation 3 hours later.
+
+Other numbers for the animals need no new simulation, only rules.
+
+When the pool lives by something new that is measured, raise the site's `needs` in
 `crates/tidepool/src/sources.rs`, and readings need the new version from then on. What is only shown needs nothing.
 
-A page that is too old for a row it gets, or finds a name in the rules that it does not know, reloads
+A page that is too old for a row it gets, or finds a simulation or a name that it does not know, reloads
 itself once an hour until there is a newer one. It goes on until the time that row starts, and then
 stops.
 
@@ -159,24 +177,24 @@ stops.
 4. Say who measures there in `SITES` of `crates/tidepool/src/sources.rs`, and add its key to the table
    `places` in a migration.
 
-The other pools have to come out as they did. `a_pool_without_readings_is_as_it_was` in `tests/pool.rs`
-notices when they do not.
+The other pools have to come out as they did. `tests/simulations.rs` notices when they do not, and needs
+pins for the new place.
 
 ## How it works
 
-- `src/world.rs` moves the world a minute at a time. A whole pool takes about a second.
+- `src/world/` moves the world a minute at a time, with a file for each group of animals. A whole
+  chapter takes about a second.
+- `src/world/state.rs` writes and reads a state, by the number of its format.
+- `src/simulation.rs` lists the simulations, and `src/checkpoint.rs` how a pool goes on.
 - `src/pose.rs` says where everything is between two minutes.
-- `src/pool.rs` keeps a copy of the world every 6 hours, to go back to.
+- `src/pool.rs` goes from checkpoint to checkpoint, and keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
   animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, those of Oahu
   in `reef.js`, and those of Bar Harbor in `maine.js`.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.
-`tests/wasm.test.mjs` compares the page's build with the native one, bit by bit. A change to the
-simulation that does not depend on `Rules::needs` changes the pool of the current moon, also what
-already happened in it; two tests in `tests/pool.rs` notice. `seed` in
-`src/place.rs` makes other pools altogether.
+`tests/wasm.test.mjs` compares the page's build with the native one, bit by bit.
 
 ## Development
 
@@ -188,8 +206,8 @@ make tidepool-wasm            # after a change to the simulation: updates static
 
 `static/tidepool` is the page, as static files. CI builds the wasm again and fails when it is not the
 one in there, so `make tidepool-wasm` uses a fixed compiler (`TIDEPOOL_RUST` in the `Makefile`).
-`python3 -m http.server -d static/tidepool` serves the page without readings, and `crates/tidepool` with
-them.
+`python3 -m http.server -d static/tidepool` serves the page without checkpoints and readings, and
+`crates/tidepool` with them.
 
 The font is [Alegreya Sans](https://github.com/huertatipografica/Alegreya-Sans), under the SIL
 Open Font License (`static/tidepool/OFL.txt`).
