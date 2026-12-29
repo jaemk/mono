@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js test-tidepool tidepool-wasm acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool test-bin tidepool-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
@@ -17,7 +17,7 @@ fmt:
 
 # Everything, with no manual setup: test-db.sh brings its own postgres when
 # none is reachable, and test-js.sh finds node or runs it in docker.
-test: test-rust test-js test-tidepool
+test: test-rust test-js test-tidepool test-bin
 
 test-rust: crates/strata/web/node_modules/.package-lock.json
 	./bin/test-db.sh
@@ -34,6 +34,10 @@ test-js:
 test-tidepool:
 	cargo build -p tidepool-sim
 	node --test 'crates/tidepool-sim/tests/*.test.mjs'
+
+# The scripts in bin/ that have tests. Needs node on PATH.
+test-bin:
+	node --test 'bin/*.test.mjs'
 
 # Build the simulation for tidepool's page. CI builds it again and compares, so the compiler is a
 # fixed one: rustup toolchain install $(TIDEPOOL_RUST) -t wasm32-unknown-unknown

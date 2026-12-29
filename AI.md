@@ -36,8 +36,8 @@ make test
 `make test` needs no setup beyond docker and cargo: `bin/test-db.sh` uses a postgres
 reachable without a password (as in CI) or starts a throwaway `postgres:16` container, and
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
-from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH. The three
-can be run apart.
+from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH, and
+`make test-bin` the scripts in `bin/` that have tests. The four can be run apart.
 
 `bin/santa-css.sh` rebuilds the santa-run page's `page.css` from the Tailwind classes on the page;
 run it after changing one.
@@ -54,7 +54,8 @@ run it after changing one.
 postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
 with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
-14 days of threeway's puzzles are left.
+14 days of threeway's puzzles are left. `.github/workflows/backup-check.yml` does the same when
+`kom-db` has no good backup from the last 26 hours (`spec/database.md`).
 Fly deploys every push to main (the app's GitHub integration), so merging a PR is the release.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs
