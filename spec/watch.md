@@ -1,0 +1,71 @@
+# Watch
+
+`kom-watch` is a small Fly app that looks at the sites and their database once a minute. When something
+is wrong it emails a person and starts a Claude session that finds out why. It is in `watch/`, without
+dependencies, and `bin/watch-setup.sh` sets it up and deploys it.
+
+### WATCH-1
+`https://kominick.com/status/databases` says, by site, whether its database answers within five seconds
+and takes writes: `{"version": "...", "sites": {"nod": true, ...}}`, with status 503 when one doesn't. It
+uses each site's own connections. An answer is given again for ten seconds, so asking often costs the
+databases nothing. `/status` doesn't ask them: it only says that the program runs.
+
+### WATCH-2
+These are looked at every minute. The limits are in `watch/checks.mjs`, chosen from the week of
+`kom-db`'s outages in December 2026.
+
+| What | Wrong when | Minutes |
+|------|------------|---------|
+| a page of each host: kominick.com, needanod.com, detente.sh, strata.kominick.com | it answers anything but 200 | 3 |
+| the sites' databases (WATCH-1) | one doesn't answer, takes no writes, or is missing | 3 |
+| `kom-db`'s machines | fewer than 3 run, a host is lost, a check fails, or there isn't one primary | 5 |
+| memory, on both apps | under 15% free, or over 40% of a minute spent waiting on it | 5 |
+| disk of `kom-db` | under 25% free | 5 |
+| replicas | postgres is down on a machine, fewer than 2 follow, or the primary keeps over 256 MB of log for one | 10 |
+| the log's way into the backup | nothing for 15 minutes | 5 |
+| the last good backup (`spec/database.md`, DB-2) | it is over 26 hours old; listed every half hour | 3 |
+| `kom-mono`'s machines | a check fails | 5 |
+| the last release of `kom-mono` | it failed | 2 |
+| versions on `kom-mono`'s machines | they differ, for longer than a deployment takes | 30 |
+| what the watcher reads | it can't be read | 15 |
+
+### WATCH-3
+A problem begins once it had that many more bad minutes than good ones, so one that comes and goes counts
+too. It is over after five good minutes in a row. When something can't be read, its problems neither
+begin nor end.
+
+### WATCH-4
+An email tells of the problems that began and that are over, each once, with those that are still there.
+It goes out at once, or ten minutes after the one before. There are at most 10 in 24 hours, the last of
+which says so: nod sends up to 90 of the 100 that Resend's free plan has a day. One that can't be sent is
+tried again each minute.
+
+### WATCH-5
+When a problem begins, the watcher first starts a Claude scheduled task through its API trigger, and
+puts the session's link in the email. That is at most one session an hour and 5 in 24 hours, and none
+when all that is wrong is that something can't be read. The session has no way into Fly. The watcher
+gives it what it needs: the problems, the machines with their checks and events, releases, backups, six
+hours of metrics, the kernel's messages on `kom-db`, and what the logs say of trouble. The task's prompt
+is `watch/task.md`. It diagnoses and reports, and changes nothing. `watch/runbook.md` has what is known
+about earlier outages.
+
+### WATCH-6
+A log has parts that strangers choose, and visitors' addresses. Of requests, only answers of 5xx are kept,
+with the host and the plain words of the path. Of other lines, only those that tell of trouble are. IP
+addresses, email addresses, and what looks like a key are taken out of all of them.
+
+### WATCH-7
+The watcher runs in another region than what it watches. What it told is in a file on its volume, so
+starting again tells nothing twice. It ends itself when a round hangs for ten minutes, and Fly starts it
+again. `https://kom-watch.fly.dev/` says when it last looked and nothing else. The daily workflow of DB-2
+fails when that is more than ten minutes ago, so GitHub mails when the watcher is gone.
+
+### WATCH-8
+Its token for reading covers the Fly organization and changes nothing. The other may run two commands on
+`kom-db`'s machines, `flexctl backup list --json` and `dmesg`. Both end after two years, and before that
+the watcher tells that it can't read Fly. The Resend key may only send, and the task's token may only start
+that task. All of them, and the address that is emailed, are secrets of the app.
+
+### WATCH-9
+`bash bin/watch-setup.sh try` sends one alert the whole way, with a session and an email that say it is a
+trial.

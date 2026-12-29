@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LIST, MOST_HOURS, check, judge, listBackups, startedAt } from "./backup-check.mjs";
+import { LIST, MOST_HOURS, check, checkWatcher, judge, listBackups, startedAt } from "./backup-check.mjs";
 
 const NOW = Date.parse("2026-12-29T10:43:00Z");
 const TOKEN = "FlyV1 fm2_test";
@@ -129,6 +129,24 @@ test("a try that fails is made up for by the next", async () => {
   };
   const { ok } = await check({ fetcher: flaky, token: TOKEN, now: () => NOW, pause: 0 });
   assert.equal(ok, true);
+});
+
+test("the watcher has to have looked in the last ten minutes", async () => {
+  const answering = (answer) => ({ fetcher: async () => answer(), now: () => NOW, pause: 0 });
+  const looked = (minutes) => () =>
+    Response.json({ looked: new Date(NOW - minutes * 60_000).toISOString() }, { status: 503 });
+  const cases = [
+    [looked(1), true, "the watcher last looked 1 minutes ago"],
+    [looked(10), true, "the watcher last looked 10 minutes ago"],
+    [looked(45), false, "the watcher isn't watching: it last looked 45 minutes ago"],
+    [() => Response.json({}), false, "the watcher isn't watching: it doesn't say when it last looked"],
+    [() => new Response("<html>"), false, "the watcher isn't watching: it doesn't answer"],
+    [() => { throw new TypeError("fetch failed"); }, false, "the watcher isn't watching: it doesn't answer"],
+  ];
+  for (const [answer, ok, says] of cases) assert.deepEqual(await checkWatcher(answering(answer)), { ok, says });
+  let calls = 0;
+  const flaky = answering(() => (calls++ ? looked(1)() : new Response("", { status: 502 })));
+  assert.equal((await checkWatcher(flaky)).ok, true);
 });
 
 test("the program fails without a token, and marks why for GitHub", () => {

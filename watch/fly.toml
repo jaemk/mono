@@ -1,0 +1,46 @@
+# kom-watch, which looks after kom-mono and kom-db (spec/watch.md). Deployed by hand, from the
+# repository's root: bash bin/watch-setup.sh deploy
+app = "kom-watch"
+# not where the others are, so that it can tell of trouble there
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+  ignorefile = "watch/Dockerfile.dockerignore"
+
+[env]
+  PORT = "8080"
+  STATE_FILE = "/data/state.json"
+  TZ_SHOWN = "America/New_York"
+  # a domain that Resend sends for
+  ALERT_FROM = "Watch <watch@notifications.needanod.com>"
+
+[mounts]
+  source = "state"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+[[http_service.checks]]
+  method = "get"
+  path = "/"
+  interval = "60s"
+  timeout = "5s"
+  grace_period = "10s"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+# Secrets, all set by bin/watch-setup.sh:
+#  - FLY_READ_TOKEN (reads the organization's apps, metrics, and logs)
+#  - FLY_EXEC_TOKEN (may run two commands on kom-db's machines)
+#  - RESEND_API_KEY (may only send), ALERT_TO
+#  - CLAUDE_FIRE_URL, CLAUDE_FIRE_TOKEN (start the scheduled task of watch/task.md)

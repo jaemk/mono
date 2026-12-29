@@ -1,0 +1,4 @@
+*
+!bin/backup-check.mjs
+!watch/*.mjs
+watch/*.test.mjs
