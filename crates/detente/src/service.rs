@@ -212,6 +212,7 @@ pub fn router(state: State) -> Router {
         .route("/api/comment/{id}/edit", post(edit))
         .route("/api/comment/{id}/delete", post(delete))
         .route("/api/comment/{id}/react", post(react))
+        .route("/api/comment/{id}/reactors", get(reactors))
         .route("/api/comment/{id}/hide", post(hide))
         .route("/api/repo/{owner}/{repo}/issue", post(new_issue))
         .route("/api/repo/{owner}/{repo}/templates", get(templates))
@@ -2938,6 +2939,24 @@ const REACTIONS: [&str; 8] = [
     "ROCKET",
     "EYES",
 ];
+
+/// Who reacted to a comment or a description, by reaction (DWEB-27).
+async fn reactors(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let of = json!({ "id": id });
+    let read = github::graphql(&state, &session.token, github::REACTORS, of).await;
+    let groups = read.and_then(|mut data| match data["node"]["reactionGroups"].take() {
+        Value::Null => Err(github::Error::NotFound),
+        groups => Ok(groups),
+    });
+    answer(&state, jar, groups)
+}
 
 /// Reacting to a comment, or taking it back (DWEB-27).
 async fn react(

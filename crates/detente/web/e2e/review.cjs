@@ -172,6 +172,32 @@ test("the site's address of before leads to the one it has now", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("a reaction held says who left it, and one tapped is joined", async () => {
+  hub.react();
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  const chip = page.locator(".react").first();
+  const names = page.locator(".reactions > .reactors").first();
+  await chip.waitFor();
+  await chip.evaluate((e) => e.scrollIntoView({ block: "center" }));
+  const { x, y, width, height } = await chip.boundingBox();
+  const fingers = await context.newCDPSession(page);
+  const touch = (type, ...touchPoints) => fingers.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const reacted = () => hub.asked.filter(({ body }) => body?.query?.includes("addReaction(")).length;
+  await touch("touchStart", { x: x + width / 2, y: y + height / 2 });
+  await names.filter({ hasText: "you, bo, and 1 more" }).waitFor();
+  const at = await names.boundingBox();
+  assert.ok(at.y + at.height <= y && at.x >= 0 && at.x + at.width <= page.viewportSize().width, "above the finger, on the screen");
+  // Longer than the browser takes for a long press of its own.
+  await page.waitForTimeout(800);
+  await touch("touchEnd");
+  await page.waitForTimeout(300);
+  assert.deepEqual([await names.isVisible(), reacted()], [true, 0]);
+  await chip.tap();
+  await chip.filter({ hasText: "4" }).waitFor();
+  assert.deepEqual([await names.isVisible(), reacted()], [false, 1]);
+  assert.deepEqual(wrong, []);
+});
+
 test("a pull request opened again is where it was left, with what was being written", async () => {
   const where = `/pr/${hub.repo}/${hub.pull.number}`;
   await signIn(where);
