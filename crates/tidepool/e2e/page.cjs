@@ -136,6 +136,14 @@ for (const size of sizes)
         return a.bottom > b.top && b.left - a.right < 5;
       });
       assert.ok(!crowded, "the title touches what is beside it");
+      const indented = await page.evaluate(() => {
+        const row = document.getElementById("elsewhere").getBoundingClientRect();
+        const links = [...document.querySelectorAll("#elsewhere a")].map((a) => [a.textContent, a.getBoundingClientRect()]);
+        // The first line starts with words that are no link.
+        const starts = links.filter(([, box], i) => (i ? box.top > links[i - 1][1].top + 5 : box.top > row.top + 5));
+        return starts.filter(([, box]) => Math.abs(box.left - row.left) > 1).map(([words]) => words);
+      });
+      assert.deepEqual(indented, [], "links that start a line further in than the others");
     }, place));
 
 test("each pool leads to the others, and has its own clock and sources", () =>
