@@ -2,7 +2,7 @@
 
 `kom-watch` is a small Fly app that looks at the sites and their database once a minute. When something
 is wrong it emails a person and starts a Claude session that finds out why. It is in `watch/`, without
-dependencies, and `bin/watch-setup.sh` sets it up and deploys it.
+dependencies, and `bin/watch-setup.sh` sets it up.
 
 ### WATCH-1
 `https://kominick.com/status/databases` says, by site, whether its database answers within five seconds
@@ -82,3 +82,13 @@ only start that task. All of them, and the address that is emailed, are secrets 
 ### WATCH-9
 `bash bin/watch-setup.sh try` sends one alert the whole way, with a session and an email that say it is a
 trial.
+
+### WATCH-10
+A merge to main that changes what runs on `kom-watch` deploys it, through
+`.github/workflows/watch-deploy.yml`: its programs, `watch/fly.toml`, or how its image is built. Its tests run
+first, and the workflow fails, which GitHub mails about, when the watcher doesn't look again afterwards.
+Tests and texts alone deploy nothing. Fly's own integration deploys only `kom-mono`. The workflow's token is
+for this one app and ends after two years. It can run commands on the watcher's machine, so it is as private
+as the secrets there (WATCH-8): GitHub gives it only to runs on main, from the environment `kom-watch`.
+`bash bin/watch-setup.sh github` makes it, and makes a new one. `bash bin/watch-setup.sh deploy` deploys by
+hand.
