@@ -140,9 +140,24 @@ test("a disk that fills up, with the log that is kept", () => {
 });
 
 test("a log that no longer reaches the backup", () => {
-  assert.deepEqual(wrong(db(ofDb("pg_archiver_finish_time", NOW / 1000 - 3000))), {
-    "db archive": "kom-pg a last put its log in the backup 50 minutes ago",
-  });
+  const last = (done, failed) =>
+    wrong(
+      db(
+        ofDb("pg_archiver_finish_time", NOW / 1000 - done),
+        ofDb("pg_archiver_failed_time", NOW / 1000 - failed),
+      ),
+    );
+  const fails = { "db archive": "kom-pg a fails to put its log in the backup" };
+  assert.deepEqual(last(300, 20), fails);
+  // a try that failed, and went well the next time
+  assert.deepEqual(last(20, 80), {});
+  // a quiet hour has nothing to put there
+  assert.deepEqual(last(3700, 9000), {});
+  assert.deepEqual(last(7260, 9000), { "db archive": "kom-pg a last put its log in the backup 121 minutes ago" });
+  // no try ever went well
+  const { value } = db(ofDb("pg_archiver_failed_time", NOW / 1000 - 20)).dbMetrics;
+  const never = value.filter((s) => s.metric.__name__ !== "pg_archiver_finish_time");
+  assert.deepEqual(wrong({ dbMetrics: { value: never } }), fails);
 });
 
 test("a backup that is old, that failed, or that there isn't", () => {

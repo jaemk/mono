@@ -32,8 +32,11 @@ export const MOST_STORED = 7.5 * 2 ** 30;
 export const MOST_BEHIND = 256 * 2 ** 20;
 /** The most connections, as a share of those that postgres takes. */
 export const MOST_CONNECTIONS = 0.8;
-/** The most seconds since a piece of the log was last put in the backup. Up to 330 when nothing is written. */
-export const MOST_ARCHIVE_AGE = 15 * 60;
+/**
+ * The most seconds since a piece of the log was last put in the backup. Nothing is while nothing is written,
+ * and tidepool writes once an hour.
+ */
+export const MOST_ARCHIVE_AGE = 2 * 60 * 60;
 /** The most hours since the last good backup began. */
 export const MOST_BACKUP_AGE = 26;
 
@@ -48,6 +51,7 @@ export const DB_METRICS = named(
   DB_APP,
   "patroni_postgres_running",
   "patroni_primary",
+  "pg_archiver_failed_time",
   "pg_archiver_finish_time",
   "pg_db_numbackends",
   "pg_downstream_count",
@@ -238,14 +242,19 @@ const CHECKS = [
     source: "dbMetrics",
     rounds: 5,
     judge: (metrics, now) => {
-      // a replica still has the time from when it was the primary
-      const archives = primaries(metrics);
+      const last = (name) => new Map(values(metrics, name).map((s) => [s.instance, s.value]));
+      const done = last("pg_archiver_finish_time");
+      const failed = last("pg_archiver_failed_time");
+      // a replica still has the times from when it was the primary
       return list(
-        values(metrics, "pg_archiver_finish_time")
-          .filter((s) => archives.includes(s.instance))
-          .map((s) => ({ ...s, age: now / 1000 - s.value }))
-          .filter((s) => s.age > MOST_ARCHIVE_AGE)
-          .map((s) => `${DB} ${s.instance} last put its log in the backup ${Math.round(s.age / 60)} minutes ago`),
+        primaries(metrics).flatMap((id) => {
+          // a try that failed is made again within a minute
+          if (failed.get(id) > (done.get(id) ?? 0)) return [`${DB} ${id} fails to put its log in the backup`];
+          const age = now / 1000 - done.get(id);
+          return age > MOST_ARCHIVE_AGE
+            ? [`${DB} ${id} last put its log in the backup ${Math.round(age / 60)} minutes ago`]
+            : [];
+        }),
       );
     },
   },

@@ -23,7 +23,7 @@ outages of December 2026. Fly doesn't show the memory of `kom-pg`'s machines, no
 | its replica | postgres is down on a machine, the replica doesn't follow, or it is over 256 MB behind | 10 |
 | its connections | over 80% of those that postgres takes are open | 5 |
 | its disk | it keeps over 7.5 GB, of the 10 GB it began with | 5 |
-| the log's way into the backup | nothing for 15 minutes | 5 |
+| the log's way into the backup | the last try failed, or nothing for two hours (a quiet hour has nothing to put there) | 5 |
 | the last good backup | it is over 26 hours old, or there is none | 3 |
 | memory of `kom-mono` | under 15% free, or over 40% of a minute spent waiting on it | 5 |
 | `kom-mono`'s machines | a check fails | 5 |

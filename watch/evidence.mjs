@@ -24,6 +24,7 @@ const SERIES = [
   ["deadlocks in ten minutes", `sum by (instance) (increase(${ofDb("pg_db_deadlocks")}[10m]))`],
   ["bytes kept", `sum by (instance) (${ofDb("pg_size_bytes")})`],
   ["seconds since the log was last put in the backup", `time() - ${ofDb("pg_archiver_finish_time")}`],
+  ["failed tries to put the log in the backup, all together", ofDb("pg_archiver_failed_count")],
   ["when postgres started, in seconds since 1970", ofDb("pg_boot_time")],
   ["answers of 5xx in ten minutes", `sum(increase(fly_edge_http_responses_count{app="${APP}",status=~"5.."}[10m]))`],
   ["all answers in ten minutes", `sum(increase(fly_edge_http_responses_count{app="${APP}"}[10m]))`],
