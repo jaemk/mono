@@ -538,6 +538,60 @@ async fn test_the_program_starts_with_a_database_away_and_not_with_one_that_is_m
     assert!(said.contains("can't start: spot: "), "{said}");
 }
 
+/// DB-7
+#[tokio::test]
+async fn test_a_release_migrates_and_ends() {
+    set_workspace_root();
+    let good = spot::Config::load().db_url;
+    let (server, _) = good.rsplit_once('/').unwrap();
+    let missing = format!("{server}/no_such_database");
+    // port 1 can't be listened at, so this fails if it tries
+    let migrate = |url: &str| {
+        let ended = program(1, url).arg("migrate").output();
+        async {
+            let ended = tokio::time::timeout(Duration::from_secs(60), ended)
+                .await
+                .expect("it ends")
+                .unwrap();
+            let said = String::from_utf8_lossy(&ended.stdout).to_string();
+            (ended.status.code(), said)
+        }
+    };
+
+    revert_last("paste");
+    let (code, said) = migrate(&good).await;
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("applied \"20260506000000_date_queued\""),
+        "{said}"
+    );
+    // the next one has nothing to do
+    let (code, said) = migrate(&good).await;
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("applied"), "{said}");
+
+    // a database that is away gets its migrations from a machine that starts later
+    let (code, said) = migrate("postgres://nobody@127.0.0.1:1/none").await;
+    assert_eq!(code, Some(0), "{said}");
+    let (code, said) = migrate(&missing).await;
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("can't migrate: spot: "), "{said}");
+
+    let ended = program(1, &good).arg("migrat").output().await.unwrap();
+    assert_eq!(ended.status.code(), Some(2));
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_a_release_begins_no_work_of_a_site() {
+    set_workspace_root();
+    let (paste, started) = site("paste", &paste::Config::load().database_url, true);
+    startup::migrate_only(vec![paste], "migrations".into(), QUICK)
+        .await
+        .unwrap();
+    assert!(!started.load(Ordering::SeqCst));
+}
+
 #[tokio::test]
 async fn test_robots_txt() {
     let server = get_server().await;

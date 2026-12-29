@@ -18,8 +18,10 @@ What is known about how the sites and their database fail, for whoever looks int
   through, and applies its migrations once they are back. A site that was open when its database went away
   answers 500 where it needs it, and also recovers by itself.
 - A release fails when a migration fails or a database turns the site down (its user, its password, or its
-  name is wrong). The log says `can't start:` with the site and the reason. For threeway and tidepool that
-  doesn't count: they stay as if their database was away, and the log says `can't open:`.
+  name is wrong). Fly runs `mono migrate` first, in a machine that is gone afterwards, so nothing is replaced
+  then. The log says `can't migrate:`, or `can't start:` for a machine, with the site and the reason. For
+  threeway and tidepool that doesn't count: they stay as if their database was away, and the log says
+  `can't open:`.
 
 ## Earlier outages
 
@@ -42,8 +44,8 @@ What was measured on 2026-12-29, to compare with:
   longer on the one in sjc, which is about 60 ms away from the database and asks it more than once.
 - Small lookups take 0.2 ms in `kom-pg`. Heavy ones take up to twice as long as they did in `kom-db`.
 - `kom-pg` is at work for 1% of the time. The most in ten minutes was 7%.
-- The machine in sjc takes 13 seconds to start, as it looks at each site's migrations from there. A request
-  that is sent to it meanwhile waits for that long.
+- A machine takes 2 to 3 seconds to start, in sjc too. A request that is sent to it meanwhile waits for that
+  long. When it takes over about nine, Fly's proxy gives up and logs `failed to connect to machine`.
 
 Where to look:
 

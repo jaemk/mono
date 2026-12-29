@@ -29,6 +29,12 @@ migration, only asks and waits for no other. Fly stops the machine in sjc when i
 a request, and gives up on it after about nine seconds. Each question to the database in iad takes long from
 there: when every site took its turn at each start, that was 14 seconds.
 
+A release applies its migrations before it replaces a machine: `release_command` in `fly.toml` runs
+`mono migrate` in a machine of its own in iad, which does the same as a start up to there and ends. The
+machines then have nothing left to apply. What runs meanwhile is the old release, so a migration has to work
+with that too. When the command fails, nothing is replaced. A site whose database is away then gets its
+migrations from the first machine that starts once it is back.
+
 A site that isn't open answers 503 with `Retry-After`: a page that says "Back soon" and loads itself again,
 or JSON with `code` and `message` for what doesn't ask for html. threeway and tidepool still give their
 files, and answer so only where they need the database. The program tries again every five seconds, and opens

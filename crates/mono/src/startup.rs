@@ -120,6 +120,17 @@ impl Default for Pace {
     }
 }
 
+impl Pace {
+    /// For [`migrate_only`], for which nobody waits: what runs still serves. It is longer than any
+    /// migration may take, and shorter than `release_command_timeout` in `fly.toml`.
+    pub fn of_a_release() -> Self {
+        Self {
+            most: LONGEST_MIGRATION + Duration::from_secs(120),
+            ..Self::default()
+        }
+    }
+}
+
 struct Startup {
     waiting: Waiting,
     /// Has a directory for each site. None when somebody else runs them.
@@ -165,6 +176,21 @@ pub async fn run(
         true => Ok(()),
         false => Err(broken.join("; ")),
     }
+}
+
+/// Applies what `sites` have to migrate and begins none of their work, for a release that has replaced
+/// no machine yet. As for [`run`], a database that is away or a broken site that isn't needed is no
+/// error: a machine that starts later tries again.
+pub async fn migrate_only(sites: Vec<Site>, migrations: PathBuf, pace: Pace) -> Result<(), String> {
+    let sites: Vec<_> = sites
+        .into_iter()
+        .map(|site| Site {
+            start: Box::new(|| {}),
+            ..site
+        })
+        .collect();
+    let waiting = Waiting::on(&sites);
+    run(sites, waiting, Some(migrations), pace).await
 }
 
 impl Startup {
@@ -216,7 +242,7 @@ impl Startup {
         }
         start();
         self.waiting.open(name);
-        tracing::info!("{name} is open");
+        tracing::info!("{name} is ready");
         if let Some(tell) = tell {
             tell.send(Ok(())).ok();
         }
@@ -312,5 +338,18 @@ mod tests {
     fn the_image_runs_the_migrations() {
         let image = include_str!("../../../Dockerfile");
         assert!(image.lines().any(|line| line == "ENV MIGRATE=true"));
+    }
+
+    #[test]
+    fn a_release_migrates_before_it_replaces_a_machine() {
+        let settings = include_str!("../../../fly.toml");
+        for line in [
+            "release_command = \"./mono migrate\"",
+            "release_command_timeout = \"15m\"",
+        ] {
+            assert!(settings.lines().any(|l| l.trim() == line), "{line}");
+        }
+        assert!(Pace::of_a_release().most > LONGEST_MIGRATION);
+        assert!(Pace::of_a_release().most < Duration::from_secs(15 * 60));
     }
 }
