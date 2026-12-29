@@ -30,6 +30,7 @@ const READINGS = {
   quonnie: readings,
   monterey: theirs({ needs: 2, air: 128, water: 151, wavesFrom: 296 }),
   oahu: theirs({ needs: 3, air: 242, water: 239, wavesFrom: 68 }),
+  "bar-harbor": theirs({ needs: 4, air: -62, water: 51, sky: "Snow", cloud: 100, wavesFrom: 117 }),
 };
 
 let server;
@@ -111,6 +112,8 @@ for (const [place, sizes] of [
   ["", [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]]],
   ["monterey/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
   ["oahu/", [[1280, 720], [390, 844], [667, 375]]],
+  // It has the longest name.
+  ["bar-harbor/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
 ])
 for (const size of sizes)
   test(`every button of /${place} can be pressed at ${size.join("x")}`, () =>
@@ -149,12 +152,16 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     await page.waitForFunction(() => document.title === "Oahu tide pool");
     await page.locator("#meet").waitFor();
     await page.waitForFunction(() => /^December 27, 4:0/.test(document.getElementById("when").textContent));
+    await page.locator("#elsewhere a", { hasText: "Bar Harbor" }).click();
+    await page.waitForFunction(() => document.title === "Bar Harbor tide pool");
+    await page.locator("#meet").waitFor();
+    await page.locator("#weather", { hasText: "Snow, 21" }).waitFor();
     await page.locator("#elsewhere a", { hasText: "Quonnie" }).click();
     await page.waitForFunction(() => document.title === "Quonnie tide pool");
     await page.locator("#meet").waitFor();
     await page.waitForFunction(() => /^December 27, 9:0/.test(document.getElementById("when").textContent));
     const links = await page.locator("#elsewhere a").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
-    assert.deepEqual(links, ["monterey/", "oahu/"]);
+    assert.deepEqual(links, ["monterey/", "oahu/", "bar-harbor/"]);
   }, "monterey/"));
 
 /** Waits until the chosen animal is in the open, not under a box. */

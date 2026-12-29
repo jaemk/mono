@@ -4,6 +4,7 @@
 
 import { TAU, dice, flower, mix, pick, speckle, sprite, stamp, starArms, starShape, surge } from "./brush.js";
 import { coast } from "./coast.js";
+import { DOGWHELK, SHELLS as MAINE, SMOOTH, lobster, maine } from "./maine.js";
 import { DRUPE, NERITE, SNAILS, aama, opihi, reef } from "./reef.js";
 
 const { sin, cos, PI, max, abs } = Math;
@@ -20,7 +21,16 @@ const TURBAN = [
   ["#342c31", "#7a6c6c", "#161114"],
   ["#262a33", "#626c7a", "#0f1116"],
 ];
-const SHELLS = { periwinkle: PERIWINKLE, turban: TURBAN, nerite: NERITE, drupe: DRUPE };
+const SHELLS = {
+  periwinkle: PERIWINKLE,
+  turban: TURBAN,
+  nerite: NERITE,
+  drupe: DRUPE,
+  dogwhelk: DOGWHELK,
+  smooth: SMOOTH,
+};
+/** Shells that have a drawing of their own. */
+const OWN = { ...SNAILS, ...MAINE };
 // Oyster drills.
 const WHELK = [
   ["#8f8877", "#c4bda9", "#565042"],
@@ -31,7 +41,7 @@ const WHELK = [
 
 /** A snail shell 100 long, mouth to the right, tip to the left. */
 function snail(kind, variant) {
-  if (SNAILS[kind]) return SNAILS[kind](variant);
+  if (OWN[kind]) return OWN[kind](variant);
   const whelk = kind === "whelk";
   const [body, light, dark] = (SHELLS[kind] ?? WHELK)[variant];
   return sprite(`${kind}${variant}`, 130, (c) => {
@@ -389,11 +399,15 @@ const COATS = {
     // This one has its large claw on the left.
     left: true,
   },
+  "bar-harbor": {
+    hermit: ["#8f4a30", "#b87048", "#a5613b", "#a8623e", null, "#c98a5c"],
+  },
 };
 
 const draw = {
   ...coast,
   ...reef,
+  ...maine,
 
   barnacle(c, a, scene) {
     c.rotate(dice(a.id, 2) * TAU);
@@ -559,8 +573,12 @@ const draw = {
   },
 
   husk(c, a, scene) {
-    c.rotate(a.heading + PI / 2);
     c.globalAlpha = 0.6;
+    if (a.grewIt === "lobster") {
+      c.rotate(a.heading);
+      return lobster(c, a, scene, true);
+    }
+    c.rotate(a.heading + PI / 2);
     if (a.grewIt === "crab") crab(c, a, scene, true);
     else if (a.grewIt === "aama") aama(c, a, scene, true);
     else shoreCrab(c, a, scene, true, a.grewIt === "striped");
@@ -1534,6 +1552,7 @@ const STRIPED = [
 
 /** From the bottom up. */
 const ORDER = [
+  "crumb",
   "coral",
   "borer",
   "barnacle",
@@ -1543,36 +1562,45 @@ const ORDER = [
   "anemone",
   "cluster",
   "green",
+  "dahlia",
   "urchin",
+  "greenurchin",
   "helmet",
   "limpet",
   "opihi",
   "chiton",
   "cucumber",
   "periwinkle",
+  "smooth",
   "turban",
   "nerite",
   "cowrie",
   "ochre",
   "whelk",
+  "dogwhelk",
   "drupe",
   "star",
+  "bloodstar",
   "brittle",
   "slug",
   "opal",
   "rose",
   "hermit",
   "shrimp",
+  "gunnel",
   "fish",
   "sculpin",
   "blenny",
   "octopus",
   "moray",
+  "lobster",
   "horseshoe",
   "shorecrab",
   "crab",
   "striped",
   "aama",
+  "moss",
+  "kelp",
   "weed",
   "grass",
   "limu",
@@ -1615,6 +1643,10 @@ const REACH = {
   brittle: 0.3,
   cucumber: 0.3,
   moray: 0.2,
+  moss: 0.3,
+  kelp: 0.2,
+  lobster: 0.4,
+  gunnel: 0.3,
 };
 
 /** How far from its middle an animal can be tapped. */

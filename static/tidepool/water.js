@@ -44,14 +44,15 @@ float rough(vec2 p) {
 // In the pond, granite boulders with cobbles around them, which the glacier left along
 // that coast and people piled up beside the breachway. In Monterey, a ledge of
 // granodiorite, which has crystals of feldspar as long as a thumb. On Oahu, dark lava full of
-// holes that gas has left in it, and white sand of coral and shells.
+// holes that gas has left in it, and white sand of coral and shells. Near Bar Harbor, coarse
+// pink granite in blocks, and cobbles of it that the sea has rolled round.
 const ROCK = `#version 300 es
 precision highp float;
 in vec2 at;
 out vec4 color;
 uniform sampler2D heights;
 uniform float seed;
-uniform float ledge, lava; // 1 where the rock is that. Boulders where it is neither
+uniform float ledge, lava, blocks; // 1 where the rock is that. Boulders where it is none of them
 ${NOISE}
 // The pebble at p: how far inside, a number of its own, and how round it is there.
 vec3 pebbles(vec2 p, float share) {
@@ -88,6 +89,18 @@ vec3 granite(vec2 p, float n) {
   made = mix(made, vec3(0.15, 0.145, 0.15), 0.8 * smoothstep(mica - 0.03, mica + 0.08, flakes));
   if (fract(n * 13.7) > 0.8) made *= 0.82 + 0.3 * noise(vec2(p.x + p.y * 0.4, p.y * 9.0) * 0.03 + n);
   return made * (0.84 + 0.3 * fract(n * 7.3));
+}
+// The granite of Mount Desert: pink feldspar, gray quartz, and black hornblende, each in grains as
+// large as a pea. n is as above.
+vec3 coarse(vec2 p, float n) {
+  vec2 q = mat2(0.80, 0.60, -0.60, 0.80) * p;
+  vec3 feldspar = mix(vec3(0.74, 0.55, 0.47), vec3(0.69, 0.60, 0.55), smoothstep(0.55, 0.95, n));
+  vec3 made = feldspar * (0.84 + 0.32 * noise(p * 0.24 + n * 70.0));
+  float quartz = 0.6 * noise(q * 0.27 + n * 31.0 + 9.0) + 0.4 * noise(p * 0.46 + n * 11.0);
+  made = mix(made, vec3(0.55, 0.54, 0.55), 0.8 * smoothstep(0.56, 0.61, quartz));
+  float dark = 0.6 * noise(q * 0.33 + n * 17.0 + 40.0) + 0.4 * noise(p * 0.60 + n * 29.0 + 5.0);
+  made = mix(made, vec3(0.15, 0.145, 0.15), 0.85 * smoothstep(0.65, 0.69, dark));
+  return made * (0.88 + 0.22 * fract(n * 7.3));
 }
 // The large crystals: how far inside, and a number of its own.
 vec2 crystals(vec2 p) {
@@ -152,10 +165,18 @@ void main() {
     // Green grains of olivine.
     base = mix(base, vec3(0.46, 0.52, 0.24), 0.7 * smoothstep(0.93, 0.97, noise(p * 0.8 + 90.0)));
   }
+  if (blocks > 0.0) {
+    base = coarse(p, 0.3 + 0.4 * fract(seed * 0.27)) * (0.74 + 0.46 * rough(p * 0.02 + seed));
+    // Rusty where water runs down it, and gray where it has weathered.
+    base = mix(base, base * vec3(1.06, 0.86, 0.66), smoothstep(0.48, 0.72, rough(p * 0.010 + seed + 5.0)));
+    base = mix(base, vec3(dot(base, vec3(0.33))) * 0.92, 0.6 * smoothstep(0.46, 0.66, rough(p * 0.008 + seed + 95.0)));
+    bump = 0.40 + 0.09 * rough(p * 0.10) + 0.05 * noise(p * 0.3);
+  }
   base *= 1.0 - 0.6 * split;
   bump -= 0.12 * split;
   // Cobbles lie in the hollows. Large ones last, on top.
-  float hollow = smoothstep(-20.0 - 60.0 * ledge - 85.0 * lava, -85.0 - 60.0 * ledge - 70.0 * lava, z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
+  float deep = 60.0 * ledge + 85.0 * lava + 75.0 * blocks;
+  float hollow = smoothstep(-20.0 - deep, -85.0 - deep + 15.0 * (lava + blocks), z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
   for (int i = 0; i < 3; i++) {
     float scale = i == 0 ? 0.070 : i == 1 ? 0.030 : 0.0125;
     vec3 cobble = pebbles(p * scale + float(i) * 17.0, i == 2 ? 0.55 : 0.8);
@@ -167,6 +188,9 @@ void main() {
       vec3 dark = vec3(0.33, 0.315, 0.31) * (0.7 + 0.6 * noise(p * 0.5 + cobble.y * 70.0));
       its = mix(dark, chalk, step(0.45, fract(cobble.y * 9.1)));
     }
+    // Most are of the same granite, and some of darker stone from elsewhere.
+    if (blocks > 0.0 && fract(cobble.y * 9.1) < 0.7)
+      its = coarse(p, cobble.y) * (0.8 + 0.3 * rough(p * 0.07 + cobble.y * 90.0));
     base = mix(base * (1.0 - 0.4 * smoothstep(-0.2, 0.0, cobble.x) * hollow), its, edge);
     bump = mix(bump, 0.35 + 0.5 * cobble.z, edge);
   }
@@ -179,7 +203,10 @@ void main() {
   base = mix(base, pink, crust * (0.75 + 0.07 * ledge));
   // Sand with broken shell in the deepest part.
   float sandy = smoothstep(-152.0, -163.0, z + 14.0 * (rough(p * 0.05) - 0.5));
+  // Between cobbles there is only a patch of it here and there.
+  sandy *= 1.0 - blocks * smoothstep(0.36, 0.44, rough(p * 0.0075 + seed + 70.0));
   float ripple = 0.5 + 0.5 * sin(p.y * 0.22 + 5.0 * rough(p * 0.014 + seed));
+  ripple = mix(ripple, 0.5, blocks);
   if (lava > 0.0) {
     // Fainter, and bent around the rock.
     float bent = sin(dot(p, vec2(0.05, 0.17)) + 26.0 * rough(p * 0.0055 + seed) + 3.0 * rough(p * 0.03));
@@ -204,6 +231,7 @@ uniform float time, level, wetline, swell, calm;
 uniform vec2 way;       // that the waves run
 uniform float waves;    // how high they are, from 0 to 1
 uniform float rain, falling; // how hard it rains on the pool, and in the air over it
+uniform float snowing;  // and how hard it snows
 uniform float clear;    // how clear the water is: 0 in the pond, 1 on the open coast, more in Hawaii
 uniform float zoomed;   // 1 when more than the rock is in view
 uniform vec3 sun, sunlight, skylight; // where it is, and its color and the sky's
@@ -281,6 +309,25 @@ float streaks() {
     sum += smoothstep(0.10, 0.0, abs(fract(s.x) - 0.5)) * smoothstep(0.0, 0.08, y) * smoothstep(0.5, 0.1, y);
   }
   return sum;
+}
+// Snowflakes in the air, near ones large and fast, that sway and drift with the wind.
+float flakes() {
+  vec2 q = vec2(at.x * span.x / span.y, at.y);
+  float sum = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float n = float(i);
+    float many = 5.0 + 4.5 * n;
+    vec2 s = q * many;
+    s.y += time * (1.05 - 0.12 * n);
+    s.x -= time * way.x * (0.15 + 1.1 * swell) + 9.0 * n;
+    vec2 cell = floor(s);
+    if (dice(cell + 17.0 * n) > 0.15 + 0.75 * snowing) continue;
+    vec2 r = dice2(cell + 5.0 + n);
+    vec2 d = s - cell - 0.5 - 0.24 * (r - 0.5) - vec2(0.16 * sin(time * (0.7 + r.x) + r.y * 6.3), 0.0);
+    float size = 0.055 + 0.055 * r.y;
+    sum += smoothstep(size, size * 0.35, length(d)) * (0.95 - 0.16 * n);
+  }
+  return min(sum, 1.0);
 }
 // Light bent by the surface and gathered on the bottom.
 float caustic(vec2 p) {
@@ -422,6 +469,7 @@ void main() {
   seen = mix(seen, vec3(0.006, 0.030, 0.028), smoothstep(-22.0, 0.0, max(past.x, past.y)) * zoomed);
 
   if (falling > 0.0) seen += (skylight + 0.04) * 0.17 * streaks();
+  if (snowing > 0.0) seen = mix(seen, (skylight + sunlight * 0.3) * 1.15 + 0.03, 0.8 * flakes());
 
   seen = seen / (1.0 + 0.22 * seen);
   color = vec4(pow(seen, vec3(1.0 / 1.45)), 1.0);
@@ -476,7 +524,7 @@ export function createWater(canvas) {
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
   return {
-    /** Paints the rock of a pool, once: boulders, a ledge, or lava, by the number of its ground. */
+    /** Paints the rock of a pool, once: boulders, a ledge, lava, or blocks, by the number of its ground. */
     setRock(values, seed, ground) {
       gl.bindTexture(gl.TEXTURE_2D, heights);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, COLUMNS, ROWS, 0, gl.RED, gl.FLOAT, values);
@@ -494,6 +542,7 @@ export function createWater(canvas) {
       gl.uniform1f(rockProgram.places.seed, seed);
       gl.uniform1f(rockProgram.places.ledge, ground === 1 ? 1 : 0);
       gl.uniform1f(rockProgram.places.lava, ground === 2 ? 1 : 0);
+      gl.uniform1f(rockProgram.places.blocks, ground === 3 ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(target);

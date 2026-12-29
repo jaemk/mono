@@ -55,10 +55,20 @@ export const KINDS = [
   "cucumber",
   "moray",
   "turnstone",
+  "moss",
+  "kelp",
+  "crumb",
+  "dahlia",
+  "smooth",
+  "dogwhelk",
+  "greenurchin",
+  "bloodstar",
+  "lobster",
+  "gunnel",
 ];
 
 /** In the order of `PLACES` in src/place.rs. */
-export const PLACES = ["quonnie", "monterey", "oahu"];
+export const PLACES = ["quonnie", "monterey", "oahu", "bar-harbor"];
 
 /** In the order of `Doing` in src/animal.rs. */
 export const DOING = [

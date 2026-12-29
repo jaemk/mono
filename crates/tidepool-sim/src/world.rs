@@ -120,7 +120,7 @@ impl Weather<'_> {
             Lumpfish | Rose => !self.cold,
             Slug => self.cold && counts[Anemone as usize] > 2,
             Opal => counts[Cluster as usize] > 2,
-            Octopus | Moray => self.dark(),
+            Octopus | Moray | Lobster => self.dark(),
             _ => true,
         }
     }
@@ -162,11 +162,11 @@ enum Chase {
 
 fn needed_depth(kind: Kind) -> f32 {
     match kind {
-        Fish => 25.0,
-        Urchin => 20.0,
+        Fish | Lobster => 25.0,
+        Urchin | GreenUrchin => 20.0,
         Tang => 20.0,
-        Crab | Slug | Lumpfish | Sculpin | Octopus | Blenny | Moray => 15.0,
-        Star | ShoreCrab => 12.0,
+        Crab | Slug | Lumpfish | Sculpin | Octopus | Blenny | Moray | Gunnel => 15.0,
+        Star | ShoreCrab | BloodStar => 12.0,
         _ => 9.0,
     }
 }
@@ -174,6 +174,11 @@ fn needed_depth(kind: Kind) -> f32 {
 /// How much a crab counts for in a fight. The small ones from Asia are fierce.
 fn might(crab: &Animal) -> f32 {
     crab.size * if crab.kind() == ShoreCrab { 1.35 } else { 1.0 }
+}
+
+/// Seaweed that hides what is under it.
+fn is_cover(kind: Kind) -> bool {
+    matches!(kind, Weed | Limu | Moss | Kelp)
 }
 
 fn inside(p: V2) -> bool {
@@ -322,6 +327,13 @@ impl World {
             Brittle => (-150.0, -60.0),
             // Only on the sand.
             Cucumber => (-175.0, -160.0),
+            Moss => (-130.0, -20.0),
+            // On the lowest rock.
+            Kelp => (-158.0, -90.0),
+            Crumb => (-135.0, -35.0),
+            Dahlia => (-150.0, -55.0),
+            Smooth => (-110.0, 40.0),
+            Dogwhelk => (-60.0, 50.0),
             _ => (-160.0, -40.0),
         };
         let clumps = matches!(kind, Barnacle | Mussel | Cluster);
@@ -507,8 +519,10 @@ impl World {
         let seen: Vec<usize> = (0..self.animals.len())
             .filter(|i| {
                 let a = &self.animals[*i];
-                matches!(a.kind(), Crab | Star | Urchin | Fish | ShoreCrab | Striped)
-                    && a.doing != Hide
+                matches!(
+                    a.kind(),
+                    Crab | Star | Urchin | Fish | ShoreCrab | Striped | GreenUrchin
+                ) && a.doing != Hide
                     && weather.depth(a.at) < 120.0
             })
             .collect();
@@ -540,6 +554,8 @@ impl World {
                     | Aama
                     | Blenny
                     | Tang
+                    | Lobster
+                    | Gunnel
             ) {
                 a.shy = a.shy.max(self.minute + 12 + a.id() % 25);
             }
@@ -633,7 +649,7 @@ impl World {
             return;
         }
         match a.kind() {
-            Weed | Barnacle | Mussel | Grass | Limu => {
+            Weed | Barnacle | Mussel | Grass | Limu | Moss | Kelp | Crumb => {
                 let (_, large) = weather.sizes(a.kind());
                 if a.size < large {
                     a.size += large / (20.0 * DAY as f32);
@@ -645,10 +661,12 @@ impl World {
                 };
             }
             Shell | Husk => {}
-            Anemone | Green | Cluster => self.anemone(&mut a, weather, log),
-            Periwinkle | Urchin | Turban | Nerite => self.grazer(&mut a, weather, log),
-            Whelk | Star | Ochre | Drupe => self.slow_hunter(&mut a, weather, log),
-            Crab => self.crab(&mut a, weather, log),
+            Anemone | Green | Cluster | Dahlia => self.anemone(&mut a, weather, log),
+            Periwinkle | Urchin | Turban | Nerite | Smooth | GreenUrchin => {
+                self.grazer(&mut a, weather, log);
+            }
+            Whelk | Star | Ochre | Drupe | Dogwhelk => self.slow_hunter(&mut a, weather, log),
+            Crab | Lobster => self.crab(&mut a, weather, log),
             Hermit => self.hermit(&mut a, weather, log),
             Shrimp => self.shrimp(&mut a, weather),
             Fish => self.fish(&mut a, weather, log),
@@ -659,7 +677,8 @@ impl World {
             Sandpiper | Oystercatcher | Turnstone => self.wader(&mut a, weather, log),
             Horseshoe if a.target != 0 => self.hold_on(&mut a),
             Horseshoe => self.horseshoe(&mut a, weather, log),
-            Sculpin => self.sculpin(&mut a, weather, log),
+            Sculpin | Gunnel => self.sculpin(&mut a, weather, log),
+            BloodStar => self.blood_star(&mut a, weather, log),
             Rose => self.rose(&mut a, weather, log),
             Octopus | Moray => self.octopus(&mut a, weather, log),
             Coral => self.coral(&mut a, weather, log),
@@ -797,7 +816,7 @@ impl World {
         };
         let reach = match a.kind() {
             Star | Ochre => prey.size * 0.3,
-            Whelk | Drupe => prey.size * 0.4,
+            Whelk | Drupe | Dogwhelk => prey.size * 0.4,
             _ => (a.size + prey.size) * 0.4,
         };
         if a.at.dist(prey.at) <= reach.max(6.0) {
@@ -840,11 +859,17 @@ impl World {
         .min(1.0);
         // A crab may leave nothing but crumbs.
         let whole = !a.kind().is_crab()
-            || (matches!(prey.kind(), Periwinkle | Turban | Nerite) && self.rng.chance(0.6));
+            || (matches!(
+                prey.kind(),
+                Periwinkle | Turban | Nerite | Smooth | Dogwhelk
+            ) && self.rng.chance(0.6));
         match prey.kind() {
             // A sandpiper swallows the shell too.
             _ if a.kind() == Sandpiper => {}
-            Mussel | Barnacle | Periwinkle | Whelk | Limpet | Turban | Nerite | Opihi if whole => {
+            Mussel | Barnacle | Periwinkle | Whelk | Limpet | Turban | Nerite | Opihi | Smooth
+            | Dogwhelk
+                if whole =>
+            {
                 self.drop_shell(weather, prey.who, prey.size, prey.at);
             }
             Hermit => self.drop_shell(weather, prey.grew_it, prey.shell, prey.at),
@@ -879,7 +904,7 @@ impl World {
         a.doing = Open;
         let kind = a.kind();
         let (_, large) = weather.sizes(kind);
-        if kind != Anemone {
+        if !matches!(kind, Anemone | Dahlia) {
             // Algae live in these, and share what they make of the light.
             let light = smooth(5.0, 40.0, weather.sun) * (1.0 - 0.6 * weather.cloud);
             a.food = (a.food + light / (4.0 * DAY as f32)).min(1.0);
@@ -901,7 +926,7 @@ impl World {
             self.finish_eating(a, weather, log);
             a.doing = Shut;
             a.until = self.minute + self.rng.minutes(40, 100);
-        } else if kind != Green
+        } else if !matches!(kind, Green | Dahlia)
             && a.food > 0.8
             && a.size > if kind == Anemone { 36.0 } else { 22.0 }
             && self.count(kind) < weather.rules.count(kind, Trait::Room) + 3
@@ -943,7 +968,7 @@ impl World {
     }
 
     fn grazer(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
-        let urchin = a.kind() == Urchin;
+        let urchin = matches!(a.kind(), Urchin | GreenUrchin);
         let speed = weather.speed(a.kind(), if urchin { 6.0 } else { 9.0 } + a.size * 0.05);
         if urchin && self.escape_ebb(a, weather, speed * 1.5) {
             return;
@@ -964,7 +989,7 @@ impl World {
         let hunters: &[Kind] = match a.kind() {
             Turban => &[Ochre, Octopus],
             Nerite => &[Aama],
-            _ => &[Star, Whelk, Crab, ShoreCrab],
+            _ => &[Star, Whelk, Crab, ShoreCrab, Lobster],
         };
         // From an ochre star's middle to the tip of an arm it is some way.
         let near = if a.kind() == Turban { 130.0 } else { 65.0 };
@@ -1014,8 +1039,8 @@ impl World {
         best.1 + self.rng.range(-0.15, 0.15)
     }
 
-    /// Oyster drills, drupes, and sea stars: slow, and hours over every meal. An ochre star sits
-    /// out low tide wherever it is.
+    /// Oyster drills, drupes, dogwhelks, and sea stars: slow, and hours over every meal. An
+    /// ochre star sits out low tide wherever it is.
     fn slow_hunter(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
         let ochre = a.kind() == Ochre;
         let star = ochre || a.kind() == Star;
@@ -1083,7 +1108,8 @@ impl World {
                     Barnacle if !star => far,
                     Barnacle | Turban if ochre => far * 2.2,
                     Chiton if ochre => far * 3.0,
-                    Periwinkle if star => far * 2.5,
+                    Periwinkle | Smooth if star => far * 2.5,
+                    Dogwhelk if star => far * 3.0,
                     Limpet if star => far * 1.6,
                     Nerite => far,
                     Opihi if prey.size < 30.0 => far * 1.8,
@@ -1114,6 +1140,7 @@ impl World {
         }
         // The striped ones and those of Hawaii are as well off on dry rock, and feed there.
         let striped = matches!(a.kind(), Striped | Aama);
+        let lobster = a.kind() == Lobster;
         if !striped && self.escape_ebb(a, weather, 160.0) {
             return;
         }
@@ -1122,7 +1149,8 @@ impl World {
         }
         let brave = self.minute >= a.shy && !weather.too_cold_for(a.id(), self.minute);
         let wet = weather.level > 0.0;
-        let out = brave && (weather.dark() || wet != striped) && a.food < 0.75;
+        let day = wet != striped && !lobster;
+        let out = brave && (weather.dark() || day) && a.food < 0.75;
         if !out {
             return self.hide(a, weather, 190.0, log);
         }
@@ -1133,6 +1161,10 @@ impl World {
         let rival = self.animals.iter().position(|b| {
             b.kind().is_crab()
                 && b.id() != a.id()
+                // A lobster is after the small ones for another reason, and lets those be that
+                // are on their way already.
+                && b.id() != a.target
+                && !(lobster && self.minute < b.shy)
                 && !b.gone
                 && might(b) < might(a)
                 && !matches!(b.doing, Hide | Eat)
@@ -1180,7 +1212,11 @@ impl World {
         let hunts = if a.kind() == Aama { 0.008 } else { 0.03 };
         if self.rng.chance(hunts) {
             // The small kind opens only small shells.
-            let strong = if a.kind() == Crab { 1.0 } else { 0.8 };
+            let strong = match a.kind() {
+                Crab => 1.0,
+                Lobster => 1.4,
+                _ => 0.8,
+            };
             let now = self.minute;
             a.target = self.pick(a, weather, |prey| {
                 let far = prey.at.dist(a.at);
@@ -1195,6 +1231,10 @@ impl World {
                     Lumpfish => far * 3.0,
                     Nerite if prey.size < 15.0 * strong => far * 1.4,
                     Opihi if prey.size < 38.0 * strong && prey.shy <= now => far * 2.5,
+                    Smooth if prey.size < 12.0 * strong => far * 1.6,
+                    Dogwhelk if prey.size < 20.0 * strong => far * 1.6,
+                    GreenUrchin if lobster && prey.size < 40.0 => far * 2.0,
+                    Crab if lobster && prey.size < 46.0 && prey.doing != Hide => far,
                     _ => f32::MAX,
                 }
             });
@@ -1222,7 +1262,15 @@ impl World {
                     b.id() != a.id()
                         && matches!(
                             b.kind(),
-                            Crab | Fish | ShoreCrab | Striped | Sculpin | Octopus | Aama | Moray
+                            Crab | Fish
+                                | ShoreCrab
+                                | Striped
+                                | Sculpin
+                                | Octopus
+                                | Aama
+                                | Moray
+                                | Lobster
+                                | Gunnel
                         )
                         && b.home.dist(*nook) < 5.0
                         && !b.gone
@@ -1322,7 +1370,7 @@ impl World {
             a.target = self.pick(a, weather, |other| {
                 let snail = matches!(
                     other.grew_it.kind,
-                    Periwinkle | Whelk | Turban | Nerite | Drupe
+                    Periwinkle | Whelk | Turban | Nerite | Drupe | Smooth | Dogwhelk
                 );
                 let fits = other.size > shell * 1.05 && other.size < body * 1.75;
                 let far = other.at.dist(a.at);
@@ -1357,7 +1405,7 @@ impl World {
             return;
         }
         let weeds = self.animals.iter();
-        let weeds = weeds.filter(|b| matches!(b.kind(), Weed | Limu));
+        let weeds = weeds.filter(|b| is_cover(b.kind()));
         let weed = nearest(weeds.map(|b| b.at), a.at);
         let step = self.rng.range(12.0, 70.0);
         // Under cover by day.
@@ -1502,7 +1550,9 @@ impl World {
             a.until = self.minute + 1;
             return;
         }
-        let hunters = [Star, Crab, ShoreCrab, Ochre, Striped, Octopus, Aama];
+        let hunters = [
+            Star, Crab, ShoreCrab, Ochre, Striped, Octopus, Aama, Lobster,
+        ];
         if self.threat(a, 70.0, &hunters).is_some() {
             a.doing = Shut;
             a.until = self.minute + 12;
@@ -1571,7 +1621,7 @@ impl World {
             a.doing = Leave;
             return;
         }
-        if let Some(from) = self.threat(a, 60.0, &[Crab, ShoreCrab, Fish]) {
+        if let Some(from) = self.threat(a, 60.0, &[Crab, ShoreCrab, Fish, Lobster]) {
             a.doing = Wander;
             a.target = 0;
             a.until = self.minute + 3;
@@ -1606,7 +1656,7 @@ impl World {
         let weeds: Vec<u32> = self
             .animals
             .iter()
-            .filter(|b| b.kind() == Weed)
+            .filter(|b| matches!(b.kind(), Weed | Kelp))
             .filter(|b| {
                 let spot = Self::hold(a, b);
                 inside(spot) && weather.rock.at(spot) < -30.0 && spot.dist(a.at) > 5.0
@@ -1662,6 +1712,8 @@ impl World {
                     Limpet if prey.size < 13.0 => far * 2.0,
                     Nerite if prey.size < 14.0 => far,
                     Opihi if prey.size < 25.0 => far * 1.4,
+                    Smooth => far,
+                    Dogwhelk if prey.size < 19.0 => far * 1.2,
                     Shrimp => far * 1.5,
                     _ => f32::MAX,
                 }
@@ -1677,8 +1729,59 @@ impl World {
         }
     }
 
-    /// A small fish that sits still and looks like the rock. It knows its own crevice, and
-    /// is back in it when the tide goes out.
+    /// Blood stars take specks of food off sponges, for hours, and then go on to the next one.
+    fn blood_star(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
+        if self.escape_ebb(a, weather, 18.0) {
+            return;
+        }
+        match a.doing {
+            Leave => return self.leave(a, weather, 22.0, log),
+            Seek => {
+                match self.chase(a, weather, 9.0) {
+                    Chase::There => {
+                        a.doing = Graze;
+                        a.target = 0;
+                        a.until = self.minute + self.rng.minutes(6 * HOUR, 20 * HOUR);
+                    }
+                    Chase::Going => {}
+                    Chase::Lost => {
+                        a.doing = Wander;
+                        a.until = self.minute + HOUR;
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        if self.tires_of_it(a, weather) {
+            a.doing = Leave;
+            return;
+        }
+        if a.doing == Wander {
+            self.wander(a, weather, 7.0);
+        }
+        if self.minute < a.until {
+            return;
+        }
+        // Not the one it comes from.
+        a.target = self.pick(a, weather, |other| {
+            let far = other.at.dist(a.at);
+            if other.kind() == Crumb && far > 120.0 {
+                far
+            } else {
+                f32::MAX
+            }
+        });
+        a.doing = if a.target == 0 || self.rng.chance(0.3) {
+            Wander
+        } else {
+            Seek
+        };
+        a.until = self.minute + if a.doing == Seek { 6 * HOUR } else { 2 * HOUR };
+    }
+
+    /// A small fish that sits still and looks like the rock, or like a ribbon under the weed.
+    /// It knows its own crevice, and is back in it when the tide goes out.
     fn sculpin(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
         if a.doing == Eat {
             if self.minute >= a.until {

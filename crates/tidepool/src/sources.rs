@@ -6,13 +6,26 @@ use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::Resources;
 
+/// By who has its data.
+#[derive(Debug)]
+pub(crate) enum Buoy {
+    /// The National Data Buoy Center.
+    Ndbc(&'static str),
+    /// The Northeastern Regional Association of Coastal Ocean Observing Systems, for those of the
+    /// University of Maine. The NDBC has these too, but not which way their waves come from.
+    Neracoos(&'static str),
+}
+
+use Buoy::{Ndbc, Neracoos};
+
 #[derive(Debug)]
 pub struct Site {
     /// As in `PLACES` of tidepool-sim.
     pub key: &'static str,
     airport: &'static str,
     gauge: &'static str,
-    pub(crate) buoy: Option<&'static str>,
+    /// None where the sea does not get in. After the first are those that stand in when it is silent.
+    pub(crate) buoys: &'static [Buoy],
     /// The version of the page's simulation that can follow the readings written now. Raise it when
     /// the pool starts to live by something new in them: a page that is older would leave that out,
     /// and work out another pool than everyone else.
@@ -25,7 +38,7 @@ pub static QUONNIE: Site = Site {
     key: "quonnie",
     airport: "KWST",
     gauge: "8510560",
-    buoy: None,
+    buoys: &[],
     needs: 1,
 };
 
@@ -35,7 +48,7 @@ pub static MONTEREY: Site = Site {
     key: "monterey",
     airport: "KMRY",
     gauge: "9413450",
-    buoy: Some("46236"),
+    buoys: &[Ndbc("46236")],
     needs: 2,
 };
 
@@ -45,11 +58,22 @@ pub static OAHU: Site = Site {
     key: "oahu",
     airport: "PHNG",
     gauge: "1612480",
-    buoy: Some("51202"),
+    buoys: &[Ndbc("51202")],
     needs: 3,
 };
 
-pub static SITES: [&Site; 3] = [&QUONNIE, &MONTEREY, &OAHU];
+/// The gauge is in Bar Harbor, 6 miles from the pool, and the airport is 13 miles northwest. The
+/// first buoy is on the Eastern Maine Shelf, 14 miles south. The other is off Monhegan Island, 70
+/// miles southwest, where the waves are much the same.
+pub static BAR_HARBOR: Site = Site {
+    key: "bar-harbor",
+    airport: "KBHB",
+    gauge: "8413320",
+    buoys: &[Neracoos("I01"), Neracoos("E01")],
+    needs: 4,
+};
+
+pub static SITES: [&Site; 4] = [&QUONNIE, &MONTEREY, &OAHU, &BAR_HARBOR];
 
 /// What was measured before that says little about the present.
 const OLDEST: SignedDuration = SignedDuration::from_hours(3);
@@ -118,6 +142,9 @@ struct Observation {
     sea_level_pressure: Option<Measure>,
     #[serde(default)]
     cloud_layers: Option<Vec<Layer>>,
+    /// The report as the airport sent it.
+    #[serde(default)]
+    raw_message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -156,22 +183,66 @@ fn covered(layers: &[Layer]) -> Option<i32> {
     layers.iter().filter_map(share).max()
 }
 
+/// How fast the wind is, how fast its gusts are, and where it comes from.
+type Wind = (i32, Option<i32>, Option<i32>);
+
+/// The wind in a report, such as `05016G31KT`: from 50 degrees, 16 knots, and gusts of 31.
+fn wind_in(report: &str) -> Option<Wind> {
+    let knots = |digits: &str| {
+        let fits = matches!(digits.len(), 2 | 3) && digits.bytes().all(|b| b.is_ascii_digit());
+        let speed: f64 = fits.then(|| digits.parse().ok())??;
+        Some((speed * 18.52).round() as i32).filter(|speed| *speed <= 4000)
+    };
+    // What follows are remarks, in which there are older winds.
+    let report = report.split(" RMK").next()?;
+    report.split_whitespace().find_map(|word| {
+        let (from, speeds) = word.strip_suffix("KT")?.split_at_checked(3)?;
+        let from = match from {
+            "VRB" => None,
+            degrees => Some(
+                degrees
+                    .parse()
+                    .ok()
+                    .filter(|from| (0..=360).contains(from))?,
+            ),
+        };
+        match speeds.split_once('G') {
+            Some((speed, gust)) => Some((knots(speed)?, Some(knots(gust)?), from)),
+            None => Some((knots(speeds)?, None, from)),
+        }
+    })
+}
+
+/// The wind of an observation. For some airports it is often only in the report.
+fn wind_of(o: &Observation) -> Option<Wind> {
+    let gust = whole(&o.wind_gust, "km_h-1", 10.0, (0, 4000));
+    match whole(&o.wind_speed, "km_h-1", 10.0, (0, 3000)) {
+        Some(speed) => {
+            let from = whole(&o.wind_direction, "degree_(angle)", 1.0, (0, 360));
+            Some((speed, gust, from))
+        }
+        None => wind_in(o.raw_message.as_deref()?),
+    }
+}
+
 /// The latest of each, as one of them can be missing from an observation.
 fn weather_of(all: Observations, now: Timestamp) -> Option<Weather> {
     let mut all: Vec<Observation> = all.features.into_iter().map(|f| f.properties).collect();
     all.retain(|o| o.timestamp <= now && now.duration_since(o.timestamp) < OLDEST);
     all.sort_by_key(|o| std::cmp::Reverse(o.timestamp));
-    let wind = |o: &Observation| whole(&o.wind_speed, "km_h-1", 10.0, (0, 3000));
     let air = |o: &Observation| whole(&o.temperature, "degC", 10.0, (-500, 500));
-    let main = all.iter().find(|o| wind(o).is_some() || air(o).is_some())?;
+    let main = all
+        .iter()
+        .find(|o| wind_of(o).is_some() || air(o).is_some())?;
     let sky = |o: &Observation| o.text_description.clone().filter(|text| !text.is_empty());
+    let wind = all.iter().find_map(wind_of);
     Some(Weather {
         at: main.timestamp,
         sky: all.iter().find_map(sky),
         air: all.iter().find_map(air),
-        wind: all.iter().find_map(wind),
-        gust: whole(&main.wind_gust, "km_h-1", 10.0, (0, 4000)),
-        wind_from: whole(&main.wind_direction, "degree_(angle)", 1.0, (0, 360)),
+        wind: wind.map(|(speed, ..)| speed),
+        gust: wind.and_then(|(_, gust, _)| gust),
+        wind_from: wind.and_then(|(.., from)| from),
         cloud: all
             .iter()
             .find_map(|o| covered(o.cloud_layers.as_deref().unwrap_or_default())),
@@ -241,7 +312,7 @@ fn sea_of(levels: &Series, predictions: &Series, now: Timestamp) -> Option<Sea> 
 }
 
 // ---------------------------------------------------------------------------
-// The buoy
+// The buoys
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
@@ -253,8 +324,36 @@ pub struct Waves {
     pub from: Option<i32>,
 }
 
-/// The latest waves in a table whose first line names the columns, the second has their units, and
-/// `MM` stands for what is missing.
+impl Waves {
+    /// `height` in meters. Nothing when it is old or could not be right.
+    fn new(at: Timestamp, height: f64, from: Option<f64>, now: Timestamp) -> Option<Self> {
+        let height = (height * 100.0).round();
+        let fresh = at <= now && now.duration_since(at) < OLDEST;
+        (fresh && (0.0..=2500.0).contains(&height)).then(|| Self {
+            at,
+            height: height as i32,
+            from: from
+                .map(f64::round)
+                .filter(|from| (0.0..=360.0).contains(from))
+                .map(|from| from as i32),
+        })
+    }
+}
+
+/// What a buoy of NERACOOS measured: a line each for the names, the units, and every time, with
+/// `NaN` for what is missing.
+fn waves_in(lines: &str, now: Timestamp) -> Option<Waves> {
+    let read = |line: &str| {
+        let mut parts = line.split(',');
+        let at = parts.next()?.parse().ok()?;
+        let height = parts.next()?.parse().ok()?;
+        Waves::new(at, height, parts.next()?.parse().ok(), now)
+    };
+    lines.lines().filter_map(read).max_by_key(|waves| waves.at)
+}
+
+/// The latest waves in a table of the NDBC, whose first line names the columns, the second has
+/// their units, and `MM` stands for what is missing.
 fn waves_of(table: &str, now: Timestamp) -> Option<Waves> {
     let mut lines = table.lines();
     let names: Vec<&str> = lines
@@ -276,15 +375,9 @@ fn waves_of(table: &str, now: Timestamp) -> Option<Waves> {
             0,
         );
         let at = day.ok()?.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
-        let height = (word("WVHT")?.parse::<f64>().ok()? * 100.0).round();
-        let fresh = at <= now && now.duration_since(at) < OLDEST;
-        (fresh && (0.0..=2500.0).contains(&height)).then(|| Waves {
-            at,
-            height: height as i32,
-            from: word("MWD")
-                .and_then(|from| from.parse().ok())
-                .filter(|from| (0..=360).contains(from)),
-        })
+        let height = word("WVHT")?.parse().ok()?;
+        let from = word("MWD").and_then(|from| from.parse().ok());
+        Waves::new(at, height, from, now)
     };
     lines
         .filter(|line| !line.starts_with('#'))
@@ -335,18 +428,41 @@ impl Resources {
         sea_of(&levels?, &predictions?, now)
     }
 
-    /// Nothing where the sea does not get in.
-    pub async fn waves(&self, site: &Site, now: Timestamp) -> Option<Waves> {
-        let url = format!("{}/{}.txt", self.config.buoy_url, site.buoy?);
+    async fn text(&self, url: &str) -> Option<String> {
         let answer = async {
             let response = self.http.get(url).send().await?.error_for_status()?;
             response.text().await
         };
-        let table = answer
+        answer
             .await
             .inspect_err(|e| tracing::warn!("tidepool: {e}"))
-            .ok()?;
-        waves_of(&table, now)
+            .ok()
+    }
+
+    /// From the first buoy that has any. Nothing where the sea does not get in.
+    pub async fn waves(&self, site: &Site, now: Timestamp) -> Option<Waves> {
+        for buoy in site.buoys {
+            let waves = match buoy {
+                Ndbc(station) => {
+                    let url = format!("{}/{station}.txt", self.config.buoy_url);
+                    self.text(&url).await.and_then(|t| waves_of(&t, now))
+                }
+                Neracoos(station) => {
+                    // It answers with 404 when there is nothing since then.
+                    let url = format!(
+                        "{}/{station}_waves.csv?time,significant_wave_height,mean_wave_direction\
+                         &time%3E={}",
+                        self.config.neracoos_url,
+                        (now - OLDEST).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    );
+                    self.text(&url).await.and_then(|t| waves_in(&t, now))
+                }
+            };
+            if waves.is_some() {
+                return waves;
+            }
+        }
+        None
     }
 }
 
@@ -407,6 +523,55 @@ mod tests {
         odd["properties"]["temperature"]["value"] = json!(-3.12);
         let read = weather(vec![odd]).unwrap();
         assert_eq!((read.air, read.wind, read.cloud), (Some(-31), None, None));
+    }
+
+    #[test]
+    fn the_wind_can_be_in_the_report_alone() {
+        for (report, wind) in [
+            (
+                "KBHB 290556Z AUTO 05016G31KT 7SM",
+                Some((296, Some(574), Some(50))),
+            ),
+            ("KBHB 290556Z 00000KT 10SM CLR", Some((0, None, Some(0)))),
+            ("KBHB 290556Z VRB04KT 10SM", Some((74, None, None))),
+            ("KBHB 290556Z 270102KT 10SM", Some((1889, None, Some(270)))),
+            ("KBHB 290556Z AUTO 7SM RMK AO2 05016KT", None),
+            ("KBHB /////KT 40516KT 0501KT 05016GKT é1KT KT", None),
+            ("", None),
+        ] {
+            assert_eq!(wind_in(report), wind, "{report}");
+        }
+
+        let mut bare = observation("27T00:53", json!(6), json!(null), json!([]));
+        let before = observation("26T23:53", json!(6.7), json!(9), json!([]));
+        let read = weather(vec![bare.clone(), before.clone()]).unwrap();
+        assert_eq!((read.wind, read.wind_from), (Some(90), Some(240)));
+        bare["properties"]["rawMessage"] = json!("KBHB 270053Z AUTO 05016G31KT 7SM");
+        let read = weather(vec![bare, before]).unwrap();
+        let wind = (read.wind, read.gust, read.wind_from);
+        assert_eq!(wind, (Some(296), Some(574), Some(50)));
+    }
+
+    #[test]
+    fn waves_come_from_the_university_of_maine_too() {
+        let lines = "\
+time,significant_wave_height,mean_wave_direction
+UTC,m,degree
+2026-12-27T00:00:00Z,4.6001,116.61
+2026-12-27T01:00:00Z,4.2837,NaN
+2026-12-27T02:00:00Z,9.9,120
+";
+        let waves = waves_in(lines, now()).unwrap();
+        assert_eq!(waves.at, "2026-12-27T01:00:00Z".parse().unwrap());
+        assert_eq!((waves.height, waves.from), (428, None));
+        let without = lines.replace("4.2837", "NaN");
+        let waves = waves_in(&without, now()).unwrap();
+        assert_eq!((waves.height, waves.from), (460, Some(117)));
+        let later = now() + SignedDuration::from_hours(5);
+        assert_eq!(waves_in(lines, later), None);
+        for odd in ["", "<html>", "2026-12-27T01:00:00Z", "a,b,c"] {
+            assert_eq!(waves_in(odd, now()), None);
+        }
     }
 
     #[test]

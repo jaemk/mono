@@ -118,6 +118,40 @@ pub(crate) static MOKUOLOE: [Constituent; 25] = [
     (0.001, 220.4, [1, -4, 1, 2, 0], 90.0, O1),
 ];
 
+/// The sea at Bar Harbor, Maine (station 8413320). The Gulf of Maine swings with the moon,
+/// so that its tides are among the largest there are.
+#[rustfmt::skip]
+pub(crate) static BAR_HARBOR: [Constituent; 28] = [
+    (1.572, 91.9, [2, -2, 2, 0, 0], 0.0, M2),
+    (0.346, 61.4, [2, -3, 2, 1, 0], 0.0, M2),
+    (0.238, 128.1, [2, 0, 0, 0, 0], 0.0, None),
+    (0.141, 193.8, [1, 0, 1, 0, 0], -90.0, K1),
+    (0.110, 174.4, [1, -2, 1, 0, 0], 90.0, O1),
+    (0.080, 135.4, [2, -1, 2, -1, 0], 180.0, M2),
+    (0.076, 67.6, [2, -3, 4, -1, 0], 0.0, M2),
+    (0.064, 128.7, [2, 0, 2, 0, 0], 0.0, K2),
+    (0.048, 190.6, [1, 0, -1, 0, 0], 90.0, None),
+    (0.042, 37.1, [2, -4, 2, 2, 0], 0.0, M2),
+    (0.031, 135.8, [0, 0, 1, 0, 0], 0.0, None),
+    (0.027, 125.3, [2, -1, 0, 1, 0], 180.0, M2),
+    (0.022, 107.7, [2, 0, -1, 0, 1], 0.0, None),
+    (0.020, 155.2, [1, -3, 1, 1, 0], 90.0, O1),
+    (0.012, 48.3, [6, -6, 6, 0, 0], 0.0, Times(3)),
+    (0.012, 133.7, [0, 0, 2, 0, 0], 0.0, None),
+    (0.012, 86.4, [0, 2, -2, 0, 0], 0.0, None),
+    (0.009, 196.8, [1, 1, 1, -1, 0], -90.0, K1),
+    (0.008, 92.8, [4, -4, 4, 0, 0], 0.0, Times(2)),
+    (0.008, 42.8, [2, -4, 4, 0, 0], 0.0, M2),
+    (0.008, 160.4, [1, 0, 0, 0, 0], 0.0, None),
+    (0.006, 231.5, [1, 2, 1, 0, 0], -90.0, Oo1),
+    (0.006, 210.0, [1, -1, 1, 1, 0], -90.0, O1),
+    (0.005, 335.2, [2, 0, 1, 0, -1], 180.0, None),
+    (0.004, 143.0, [1, -3, 3, -1, 0], 90.0, O1),
+    (0.004, 68.4, [2, 2, -2, 0, 0], 0.0, M2),
+    (0.002, 174.5, [1, -4, 1, 2, 0], 90.0, O1),
+    (0.002, 42.9, [4, -5, 4, 1, 0], 0.0, Times(2)),
+];
+
 /// The tide around some moment, ready to be read at any time. The node factors
 /// are the ones of that moment, which is fine for months around it.
 #[derive(Clone, Debug)]
@@ -225,7 +259,7 @@ impl Tide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::place::{MONTEREY, OAHU, QUONNIE};
+    use crate::place::{BAR_HARBOR, MONTEREY, OAHU, QUONNIE};
 
     /// 1 December 2026 at 00:00 UTC.
     const DECEMBER: f64 = 1_796_083_200.0;
@@ -243,6 +277,12 @@ mod tests {
                 include_str!("../tests/noaa-monterey-2026-12.txt"),
             ),
             (&OAHU, 0.02, include_str!("../tests/noaa-oahu-2026-12.txt")),
+            // Of a range of up to 4.5 m, and L2 is larger still.
+            (
+                &BAR_HARBOR,
+                0.055,
+                include_str!("../tests/noaa-bar-harbor-2026-12.txt"),
+            ),
         ] {
             let tide = Tide::outside(place, DECEMBER);
             let mut worst: f64 = 0.0;

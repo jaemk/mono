@@ -1,7 +1,8 @@
 # tidepool-sim
 
 Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, in Pacific Grove
-on Monterey Bay, California, and at Makapuu on Oahu, Hawaii, for the browser and the terminal.
+on Monterey Bay, California, at Makapuu on Oahu, Hawaii, and at Otter Point near Bar Harbor, Maine, for
+the browser and the terminal.
 
 Everyone who looks sees the same animals doing the same things, without a server that keeps
 them: the pool is computed, minute by minute, from the new moon it began with, the clock, and what
@@ -63,6 +64,24 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
   crabs, shrimp, zebra blennies, convict tangs, brittle stars, and black sea cucumbers. Snowflake
   morays come by, and ruddy turnstones from November to April. The corals spawn soon after sunrise, two
   and three days after a full moon in spring.
+
+## What is real in Bar Harbor
+
+- The tide, from NOAA's constituents for the gauge there (station 8413320), within 5.5 cm of its hourly
+  predictions for December 2026. Its range is up to 4.5 m, so at high water the sea can stand
+  deeper over the pool than a person is tall.
+- The weather from the airport, and the water and the height of the sea from the gauge. It snows as hard
+  as the airport says.
+- The waves, from a buoy of the University of Maine 14 miles south, or from one off Monhegan Island
+  while that one is silent.
+- The rock is the pink granite of Mount Desert Island, which breaks into blocks along straight joints,
+  with cobbles at the bottom.
+- The animals and the algae are ones of the lower shore there: rockweed, Irish moss, sugar kelp,
+  breadcrumb sponges, northern red and brown anemones, barnacles, blue mussels, common and smooth
+  periwinkles, dogwhelks, limpets, green sea urchins, sea stars, blood stars, green crabs, hermit crabs,
+  shrimp, and rock gunnels. A young lobster comes in on some nights, most often when the water is warm,
+  and hides in a hole by day. Lumpfish come from late May to early November, and sea slugs and purple
+  sandpipers in the months between.
 
 ## What is not
 
@@ -147,8 +166,8 @@ notices when they do not.
 - `src/pose.rs` says where everything is between two minutes.
 - `src/pool.rs` keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
-  animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, and those of Oahu
-  in `reef.js`.
+  animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, those of Oahu
+  in `reef.js`, and those of Bar Harbor in `maine.js`.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.

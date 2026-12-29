@@ -14,6 +14,8 @@ pub enum Ground {
     Ledge,
     /// Old lava with round holes that stones have ground into it.
     Lava,
+    /// Pink granite that breaks into blocks, with round stones at the bottom.
+    Granite,
 }
 
 #[derive(Debug)]
@@ -172,8 +174,83 @@ pub static OAHU: Place = Place {
     gulls: false,
 };
 
+/// Otter Point on Mount Desert Island in Maine, a few miles south of Bar Harbor and open
+/// to the Gulf of Maine. The tide has a range of 3.5 meters, so the sea stands as high as
+/// a person over the pool.
+pub static BAR_HARBOR: Place = Place {
+    key: "bar-harbor",
+    zone: "America/New_York",
+    latitude: 44.31,
+    longitude: -68.19,
+    constituents: &tide::BAR_HARBOR,
+    mean: 1.728,
+    filling: 0.0,
+    rim: 1.72,
+    ground: Ground::Granite,
+    open: true,
+    seed: 0x0b4a,
+    needs: 4,
+    kinds: &[
+        Weed,
+        Barnacle,
+        Mussel,
+        Anemone,
+        Periwinkle,
+        Star,
+        Crab,
+        Hermit,
+        Shrimp,
+        Slug,
+        Shell,
+        Husk,
+        Limpet,
+        Lumpfish,
+        Sandpiper,
+        Moss,
+        Kelp,
+        Crumb,
+        Dahlia,
+        Smooth,
+        Dogwhelk,
+        GreenUrchin,
+        BloodStar,
+        Lobster,
+        Gunnel,
+    ],
+    first: &[
+        Kelp,
+        Weed,
+        Moss,
+        Crumb,
+        Dahlia,
+        Anemone,
+        Barnacle,
+        Mussel,
+        Shell,
+        GreenUrchin,
+        Star,
+        BloodStar,
+        Dogwhelk,
+        Periwinkle,
+        Smooth,
+        Limpet,
+        Crab,
+        Hermit,
+        Shrimp,
+        Gunnel,
+        Slug,
+        Lumpfish,
+    ],
+    shells: [Periwinkle, Dogwhelk],
+    bird: Sandpiper,
+    haste: 5.5,
+    cold: (314.0, 145.0),
+    usual: 9.0,
+    gulls: true,
+};
+
 /// In the order that the page counts them. New ones go last.
-pub static PLACES: [&Place; 3] = [&QUONNIE, &MONTEREY, &OAHU];
+pub static PLACES: [&Place; 4] = [&QUONNIE, &MONTEREY, &OAHU, &BAR_HARBOR];
 
 impl Place {
     pub fn has(&self, kind: Kind) -> bool {

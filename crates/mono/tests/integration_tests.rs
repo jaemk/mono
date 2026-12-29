@@ -1141,7 +1141,11 @@ async fn test_sites_of_files_serve() {
         response.assert_status(StatusCode::NOT_FOUND);
     }
     // SIDE-9: the other pools have pages of their own, with the files of the first.
-    for (place, name) in [("monterey", "Monterey"), ("oahu", "Oahu")] {
+    for (place, name) in [
+        ("monterey", "Monterey"),
+        ("oahu", "Oahu"),
+        ("bar-harbor", "Bar Harbor"),
+    ] {
         let page = server.get(&format!("/tidepool/{place}/")).await;
         page.assert_status_ok();
         let title = format!("<title>{name} tide pool</title>");

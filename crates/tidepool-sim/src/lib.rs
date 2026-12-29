@@ -1,7 +1,7 @@
-//! Tide pools in Quonochontaug Pond, Rhode Island, in Monterey, California, and on Oahu,
-//! Hawaii. What is
-//! in one is a function of the clock and of what was measured around it, and nothing
-//! else, so everyone who looks sees the same animals doing the same things.
+//! Tide pools in Quonochontaug Pond, Rhode Island, in Monterey, California, on Oahu, Hawaii,
+//! and near Bar Harbor, Maine. What is in one is a function of the clock and of what was
+//! measured around it, and nothing else, so everyone who looks sees the same animals doing
+//! the same things.
 
 pub mod animal;
 pub mod log;

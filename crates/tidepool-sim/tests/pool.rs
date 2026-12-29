@@ -1,6 +1,6 @@
 use tidepool_sim::animal::Kind;
 use tidepool_sim::log::What;
-use tidepool_sim::place::{MONTEREY, OAHU, PLACES, Place, QUONNIE};
+use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, PLACES, Place, QUONNIE};
 use tidepool_sim::pool::Pool;
 use tidepool_sim::pose;
 use tidepool_sim::readings::Reading;
@@ -297,6 +297,8 @@ fn a_pool_without_readings_is_as_it_was() {
         (&MONTEREY, 1_813_507_200, 0xd9d6_29bb_d1cb_e1b5),
         (&OAHU, 1_798_992_000, 0x343a_dd53_8298_c3e5),
         (&OAHU, 1_813_507_200, 0x5767_5537_5a3a_5f21),
+        (&BAR_HARBOR, 1_798_992_000, 0xa776_4cea_5485_909a),
+        (&BAR_HARBOR, 1_813_507_200, 0xda53_1081_6677_dbe8),
     ] {
         let mut pool = Pool::at(place, time);
         pool.go(pool.minute_of(time), u32::MAX);
@@ -724,6 +726,139 @@ fn life_goes_on_on_oahu_in_any_weather() {
     }
 }
 
+/// A year in Bar Harbor: what has to hold at any time, and what happens at some.
+#[test]
+fn life_goes_on_in_bar_harbor() {
+    use tidepool_sim::animal::Doing;
+    let mut happened = std::collections::HashSet::new();
+    let (mut lobsters, mut birds, mut on_sponges) = (0, 0, 0);
+    let (mut covered, mut hours, mut highest) = (0, 0, 0.0_f64);
+    for moon in 0..12 {
+        let mut pool = Pool::at(&BAR_HARBOR, CHRISTMAS + moon * 30 * DAY);
+        let mut poses = Vec::new();
+        while pool.world.minute < pool.minutes() {
+            pool.go(pool.world.minute + 60, u32::MAX);
+            let label = format!("pool {} at {}", pool.number, pool.world.minute);
+            let world = &pool.world;
+            let unix = ((pool.start + i64::from(world.minute)) * 60) as f64;
+            let level = pool.level(unix);
+            hours += 1;
+            covered += i32::from(level > 0.0);
+            highest = highest.max(level);
+            for (kind, least, most) in [
+                (Kind::Weed, 6, 8),
+                (Kind::Moss, 6, 9),
+                (Kind::Kelp, 2, 3),
+                (Kind::Crumb, 3, 4),
+                (Kind::Barnacle, 15, 70),
+                (Kind::Mussel, 5, 40),
+                (Kind::Anemone, 1, 8),
+                (Kind::Dahlia, 1, 3),
+                (Kind::Periwinkle, 5, 20),
+                (Kind::Smooth, 3, 16),
+                (Kind::Dogwhelk, 0, 9),
+                (Kind::GreenUrchin, 1, 7),
+                (Kind::Limpet, 1, 8),
+                (Kind::Star, 0, 2),
+                (Kind::BloodStar, 0, 2),
+                (Kind::Crab, 0, 3),
+                (Kind::Hermit, 1, 9),
+                (Kind::Gunnel, 0, 4),
+                (Kind::Lobster, 0, 1),
+                (Kind::Sandpiper, 0, 1),
+            ] {
+                let there = world.count(kind);
+                assert!((least..=most).contains(&there), "{label}: {there} {kind:?}");
+            }
+            pose::frame(&pool, 0.4, true, &mut poses);
+            for a in poses.chunks(pose::FIELDS) {
+                assert!(a.iter().all(|n| n.is_finite()), "{label}: {a:?}");
+            }
+            let sun = tidepool_sim::sky::sun_altitude(pool.place, unix);
+            for a in &world.animals {
+                assert!(pool.place.has(a.kind()), "{label}");
+                match a.kind() {
+                    // By day it only looks for a hole, or leaves.
+                    Kind::Lobster if sun > 0.0 => {
+                        assert!(!matches!(a.doing, Doing::Seek), "{label}: out by day");
+                    }
+                    Kind::BloodStar if a.doing == Doing::Graze => {
+                        let near = |b: &&tidepool_sim::animal::Animal| {
+                            b.kind() == Kind::Crumb && b.at.dist(a.at) < 90.0
+                        };
+                        assert!(world.animals.iter().any(|b| near(&b)), "{label}: no sponge");
+                        on_sponges += 1;
+                    }
+                    Kind::Sandpiper => {
+                        let depth = level as f32 - pool.rock.at(a.at);
+                        assert!(depth < 60.0, "{label}: a bird {depth} mm deep");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        lobsters += came(&pool, Kind::Lobster);
+        birds += came(&pool, Kind::Sandpiper);
+        for event in &pool.log {
+            let text = event.text();
+            assert!(text.ends_with('.') && !text.contains(['"', '\\']), "{text}");
+            assert!(text.starts_with(char::is_uppercase), "{text}");
+            assert!(!text.contains(", a ") && !text.contains("  "), "{text}");
+            let soft = text.contains("lumpfish") || text.contains("shrimp");
+            assert!(!soft || !text.contains("cracked"), "{text}");
+            happened.insert((
+                event.who.map(|w| w.kind as u8),
+                std::mem::discriminant(&event.what),
+            ));
+        }
+    }
+    let share = f64::from(covered) / f64::from(hours);
+    assert!((0.45..0.55).contains(&share), "{share}");
+    assert!((2_000.0..2_700.0).contains(&highest), "{highest} mm");
+    assert!((10..80).contains(&lobsters), "{lobsters} lobsters");
+    assert!((10..160).contains(&birds), "{birds} sandpipers");
+    assert!(on_sponges > 500, "{on_sponges}");
+    for (kind, what) in [
+        (Kind::Dogwhelk, What::Ate),
+        (Kind::Star, What::Ate),
+        (Kind::Lobster, What::Ate),
+        (Kind::Gunnel, What::Ate),
+        (Kind::Dahlia, What::Ate),
+        (Kind::Sandpiper, What::Ate),
+        (Kind::Crab, What::Molted),
+        (Kind::Hermit, What::Moved),
+        (Kind::Lumpfish, What::Came),
+        (Kind::BloodStar, What::Left),
+    ] {
+        let one = (Some(kind as u8), std::mem::discriminant(&what));
+        assert!(happened.contains(&one), "{kind:?} never {what:?}");
+    }
+}
+
+/// From ice on the shore to the warmest there is, with a storm in each.
+#[test]
+fn life_goes_on_in_bar_harbor_in_any_weather() {
+    for (time, water) in [(0, 70), (60, 15), (120, 50), (210, 150)] {
+        let pool = measured_in(&BAR_HARBOR, CHRISTMAS + time * DAY, mixed(water));
+        let label = format!("pool {} at {water}", pool.number);
+        stranded_in(pool);
+        let mut pool = measured_in(&BAR_HARBOR, CHRISTMAS + time * DAY, mixed(water));
+        pool.go(pool.minutes(), u32::MAX);
+        for (kind, least, most) in [
+            (Kind::Barnacle, 15, 70),
+            (Kind::Mussel, 5, 40),
+            (Kind::Periwinkle, 4, 20),
+            (Kind::Smooth, 3, 16),
+            (Kind::Anemone, 1, 9),
+            (Kind::Limpet, 1, 8),
+            (Kind::GreenUrchin, 1, 7),
+        ] {
+            let count = pool.world.count(kind);
+            assert!((least..=most).contains(&count), "{label}: {count} {kind:?}");
+        }
+    }
+}
+
 /// Hopkins' roses go up the coast in warm years, and are gone when it gets cold.
 #[test]
 fn roses_come_with_warm_water() {
@@ -748,6 +883,8 @@ fn each_place_has_its_own_waves() {
         (&MONTEREY, 0, 900, 1.0),
         (&OAHU, 900, 0, 0.0),
         (&OAHU, 0, 250, 0.5),
+        (&BAR_HARBOR, 900, 0, 0.0),
+        (&BAR_HARBOR, 0, 200, 0.5),
     ] {
         let mut pool = Pool::at(place, CHRISTMAS);
         pool.read(Reading {

@@ -45,4 +45,17 @@ export const PLACES = {
     /** Whether the sun can go by overhead, so that a picture of the sky has to look straight up. */
     overhead: true,
   },
+  "bar-harbor": {
+    zone: "America/New_York",
+    at: "on the coast",
+    gauge: "Bar Harbor",
+    airport: "Bar Harbor airport",
+    // The nearest one that works, of two.
+    buoy: "Gulf of Maine buoy",
+    wind: 225,
+    waves: 165,
+    open: true,
+    clear: 0.6,
+    ground: 3,
+  },
 };

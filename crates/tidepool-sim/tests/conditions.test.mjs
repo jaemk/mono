@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { conditions, inShort, latest, nextAsk, rain, rainOf, surge, waves, wavesFrom, wind, windFrom } from "../../../static/tidepool/conditions.js";
+import { conditions, inShort, latest, nextAsk, rain, rainOf, snow, snowOf, surge, waves, wavesFrom, wind, windFrom } from "../../../static/tidepool/conditions.js";
 import { PLACES } from "../../../static/tidepool/places.js";
 import { load } from "../../../static/tidepool/sim.js";
 
@@ -51,6 +51,7 @@ test("waves come from a buoy on the open coast, and from the wind in the pond", 
   assert.equal(wavesFrom(rows, 2 * HOUR, quonnie), 60);
   assert.deepEqual([monterey, oahu, quonnie].map((place) => wavesFrom([], 5, place)), [295, 65, 225]);
   assert.equal(conditions(rows, 2 * HOUR, oahu).at(-1).source, "Mokapu buoy");
+  assert.equal(conditions(rows, 2 * HOUR, PLACES["bar-harbor"]).at(-1).source, "Gulf of Maine buoy");
 });
 
 test("the next hour is asked for in the last minute of this one", () => {
@@ -118,7 +119,7 @@ test("rules go to the simulation whole, or not at all", async () => {
   assert.notEqual(sim.fingerprint(), before);
 });
 
-test("it rains as hard as the airport says", () => {
+test("it rains and snows as hard as the airport says", () => {
   for (const [sky, hard] of [
     [undefined, 0],
     ["Clear", 0],
@@ -137,6 +138,17 @@ test("it rains as hard as the airport says", () => {
     { from: 2 * HOUR },
   ];
   assert.deepEqual([rain([], 5), rain(rows, 60), rain(rows, HOUR + 300), rain(rows, 3 * HOUR)], [0, 0, 0.5, 1]);
+  for (const [sky, hard] of [
+    [undefined, 0],
+    ["Rain", 0],
+    ["Light Snow and Fog/Mist", 0.35],
+    ["Rain and Snow", 0.65],
+    ["Heavy Snow and Blowing Snow", 1],
+    ["Blowing Snow", 0],
+    ["Snow Showers in Vicinity", 0],
+  ])
+    assert.equal(snowOf(sky), hard, sky);
+  assert.equal(snow([{ from: 0, sky: "Rain" }, { from: HOUR, sky: "Heavy Snow" }], HOUR + 300), 0.5);
   // The wind turns the short way, past north.
   const from = [windFrom([], 5, quonnie), windFrom(rows, HOUR + 300, quonnie), windFrom(rows, 3 * HOUR, quonnie)];
   assert.deepEqual(from, [225, 10, 30]);

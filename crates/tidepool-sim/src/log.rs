@@ -57,7 +57,7 @@ impl Event {
                 if self.who.is_some_and(|w| {
                     matches!(
                         w.kind,
-                        Kind::Periwinkle | Kind::Turban | Kind::Nerite | Kind::Borer
+                        Kind::Periwinkle | Kind::Turban | Kind::Nerite | Kind::Borer | Kind::Smooth
                     )
                 }) =>
             {
@@ -96,7 +96,7 @@ impl Event {
                 let male = self.other.and_then(Who::name).unwrap_or("a male");
                 format!("{who} came in with the tide, and {male} was holding on to her.")
             }
-            What::Came if matches!(kind, Some(Kind::Octopus | Kind::Moray)) => {
+            What::Came if matches!(kind, Some(Kind::Octopus | Kind::Moray | Kind::Lobster)) => {
                 format!("{who} came in with the tide, in the dark.")
             }
             What::Laid if kind == Some(Kind::Rose) => format!("{who} laid a pink ribbon of eggs."),
@@ -105,7 +105,7 @@ impl Event {
             What::Came => format!("{who} came in with the tide."),
             What::Left => format!("{who} left with the tide."),
             What::Ate => match kind {
-                Some(Kind::Whelk | Kind::Drupe) => {
+                Some(Kind::Whelk | Kind::Drupe | Kind::Dogwhelk) => {
                     format!("{who} drilled into {other} and ate it.")
                 }
                 Some(
@@ -116,7 +116,8 @@ impl Event {
                     | Kind::Striped
                     | Kind::Oystercatcher
                     | Kind::Aama
-                    | Kind::Turnstone,
+                    | Kind::Turnstone
+                    | Kind::Lobster,
                 ) if self.other.is_some_and(|w| {
                     matches!(w.kind, Kind::Limpet | Kind::Chiton | Kind::Opihi)
                 }) =>
@@ -130,14 +131,30 @@ impl Event {
                     format!("{who} pried open {other} and ate it.")
                 }
                 Some(Kind::Sandpiper) => format!("{who} swallowed {other} whole."),
-                Some(Kind::Crab | Kind::ShoreCrab | Kind::Striped | Kind::Aama) => {
+                // Without a shell to crack.
+                Some(crab)
+                    if crab.is_crab()
+                        && self
+                            .other
+                            .is_some_and(|w| matches!(w.kind, Kind::Lumpfish | Kind::Shrimp)) =>
+                {
+                    format!("{who} caught and ate {other}.")
+                }
+                Some(Kind::Crab | Kind::ShoreCrab | Kind::Striped | Kind::Aama | Kind::Lobster) => {
                     format!("{who} cracked open {other} and ate it.")
                 }
                 Some(Kind::Octopus) if self.other.is_some_and(|w| w.kind == Kind::Turban) => {
                     format!("{who} drilled into {other} and ate it.")
                 }
                 Some(Kind::Octopus) => format!("{who} pounced on {other} and ate it."),
-                Some(Kind::Anemone | Kind::Green | Kind::Cluster | Kind::Moray) => {
+                Some(
+                    Kind::Anemone
+                    | Kind::Green
+                    | Kind::Cluster
+                    | Kind::Moray
+                    | Kind::Dahlia
+                    | Kind::Gunnel,
+                ) => {
                     format!("{who} caught and ate {other}.")
                 }
                 _ => format!("{who} ate {other}."),

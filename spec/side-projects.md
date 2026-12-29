@@ -1,12 +1,12 @@
 # Tidepool
 
-Simulated tide pools in Quonochontaug Pond, Rhode Island, in Monterey, California, and on Oahu,
-Hawaii, the same for everyone who looks. Their tides are worked out from NOAA's for the sea there, and
-they have the weather and the water that were measured nearby. The page (`static/tidepool`) works all of
-it out by itself, with the simulation in `crates/tidepool-sim` as wasm. `crates/tidepool` serves it and
-what it goes by, which is in its own database (`TIDEPOOL_DATABASE_URL`, migrations in
-`migrations/tidepool`), used only when `TIDEPOOL_ENABLED=true`. Without it the page shows the pools in
-average weather.
+Simulated tide pools in Quonochontaug Pond, Rhode Island, in Monterey, California, on Oahu, Hawaii, and
+near Bar Harbor, Maine, the same for everyone who looks. Their tides are worked out from NOAA's for the
+sea there, and they have the weather and the water that were measured nearby. The page
+(`static/tidepool`) works all of it out by itself, with the simulation in `crates/tidepool-sim` as wasm.
+`crates/tidepool` serves it and what it goes by, which is in its own database (`TIDEPOOL_DATABASE_URL`,
+migrations in `migrations/tidepool`), used only when `TIDEPOOL_ENABLED=true`. Without it the page shows
+the pools in average weather.
 
 ### SIDE-1
 `/tidepool/` serves the page, compressed. The same path without the last slash redirects (308) there,
@@ -22,10 +22,15 @@ at Westerly airport (KWST, from api.weather.gov), and the temperature and height
 Montauk with the predicted tide (NOAA station 8510560). For Monterey: the same from Monterey airport
 (KMRY) and the gauge in its harbor (9413450), and the height and direction of the waves at a buoy (NDBC
 station 46236). For Oahu: all of that from Kaneohe Bay airfield (PHNG), the gauge at Mokuoloe
-(1612480), and the buoy off Mokapu (51202). It is taken in the 8 minutes before its hour, and written
-once, at least 90 seconds before the hour. It never changes after that, so everyone who asks gets the
-same. A source that does not answer is tried again until 3 minutes before the hour, and then left out.
-An hour that nothing was measured for has no row and is not filled in later.
+(1612480), and the buoy off Mokapu (51202). For Bar Harbor: the airport there (KBHB), the gauge in the
+harbor (8413320), and buoy I01 of the University of Maine, whose waves come from data.neracoos.org. When
+that buoy has measured none for three hours, those of buoy E01 are taken. Wind that the weather service
+leaves out of an observation is read from the airport's own report in it.
+
+A reading is taken in the 8 minutes before its hour, and written once, at least 90 seconds before the
+hour. It never changes after that, so everyone who asks gets the same. A source that does not answer is
+tried again until 3 minutes before the hour, and then left out. An hour that nothing was measured for has
+no row and is not filled in later.
 
 ### SIDE-4
 `GET /tidepool/api/inputs?place=&from=&to=` (unix seconds, at most 45 days apart, else 400) gives the
@@ -51,7 +56,7 @@ SELECT place, date_trunc('hour', now(), 'UTC') + interval '2 hours', needs, 'roo
 FROM rules WHERE place = 'quonnie' ORDER BY starts DESC LIMIT 1;
 ```
 
-A place without a set, as Monterey and Oahu are, goes by the numbers that are built into the page, which
+A place without a set, as all but Quonnie are, goes by the numbers that are built into the page, which
 `cargo run -p tidepool-sim -- rules --place monterey` prints.
 
 When the rules need a newer page, deploy that one first.
@@ -70,7 +75,7 @@ five minutes before what they are about.
 
 ### SIDE-9
 Each place has a pool of its own, with its own tide, sky, rock, animals, readings, and rules. Quonnie's
-is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, and Oahu's at `/tidepool/oahu/`, and each page
-leads to the others. The times on a page are by the clock of its place. A change for one place leaves
-the pools of the others as they were. The table `places` has the key of each, and `readings` and
-`rules` refer to it.
+is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, Oahu's at `/tidepool/oahu/`, and Bar Harbor's
+at `/tidepool/bar-harbor/`, and each page leads to the others. The times on a page are by the clock of
+its place. A change for one place leaves the pools of the others as they were. The table `places` has the
+key of each, and `readings` and `rules` refer to it.

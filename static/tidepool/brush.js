@@ -1,4 +1,4 @@
-// What the drawings in draw.js, coast.js, and reef.js share.
+// What the drawings in draw.js, coast.js, reef.js, and maine.js share.
 
 export const TAU = Math.PI * 2;
 const { sin, cos, PI } = Math;
@@ -145,6 +145,51 @@ export function flower(c, a, scene, { coat: [foot, arm, mouth], edge, rings, dis
   c.beginPath();
   c.ellipse(x, y, r * 0.12 * open, r * 0.05 * open, dice(a.id) * PI, 0, TAU);
   c.stroke();
+}
+
+/** The head and feelers of a snail that is out of its shell, which goes on top. */
+export function snailHead(c, a, scene, [foot, feelers]) {
+  const s = a.size;
+  c.fillStyle = foot;
+  c.beginPath();
+  c.ellipse(s * 0.42, 0, s * 0.2, s * 0.18, 0, 0, TAU);
+  c.fill();
+  c.strokeStyle = feelers;
+  c.lineCap = "round";
+  c.lineWidth = s * 0.03;
+  c.beginPath();
+  for (const side of [1, -1]) {
+    const nod = 0.04 * sin(scene.time * 0.9 + a.id + side);
+    c.moveTo(s * 0.54, side * s * 0.08);
+    c.quadraticCurveTo(s * 0.7, side * s * 0.13, s * 0.84, side * s * (0.22 + nod));
+  }
+  c.stroke();
+}
+
+/** From the snout back, places along a body that swims or lies still. */
+export function spineOf(
+  a,
+  scene,
+  { points = 14, from = 0.5, long = 0.86, beat = 15, wave = 0.06, still = 0.01 },
+) {
+  const s = a.size;
+  const strong = a.moving ? wave : still;
+  return Array.from({ length: points + 1 }, (_, i) => {
+    const t = i / points;
+    return [s * (from - t * long), sin(t * 4.4 - scene.time * (a.moving ? beat : 1.1) + a.id) * s * strong * t * t];
+  });
+}
+
+/** Fills a body around its spine, `width` being half as wide as it is at 0 to 1. */
+export function bodyOf(c, spine, width, fill) {
+  const last = spine.length - 1;
+  c.fillStyle = fill;
+  c.beginPath();
+  for (const [i, [x, y]] of spine.entries()) c.lineTo(x, y - width(i / last));
+  for (const [i, [x, y]] of [...spine.entries()].reverse()) c.lineTo(x, y + width(i / last));
+  const [x, y] = spine[0];
+  c.quadraticCurveTo(x + width(0) * 1.3, y, x, y - width(0));
+  c.fill();
 }
 
 /** The five arms of a star: places along each, with the way it goes there and half its width. */

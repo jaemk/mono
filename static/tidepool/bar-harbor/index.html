@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- The scripts, styles, and api are those of the pool above. -->
+    <base href="../" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Bar Harbor tide pool</title>
+    <meta property="og:title" content="Bar Harbor tide pool" />
+    <meta
+      property="og:description"
+      content="A tide pool on the coast near Bar Harbor, Maine, that is the same for everyone who looks."
+    />
+    <meta
+      name="description"
+      content="A tide pool on the coast near Bar Harbor, Maine, that is the same for everyone who looks."
+    />
+    <meta name="theme-color" content="#12302f" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath fill='%239b2a6b' stroke='%239b2a6b' stroke-width='3' stroke-linejoin='round' d='M0-8 2-2.6 7.6-2.5 3.2 1.1 4.7 6.5 0 3.3-4.7 6.5-3.2 1.1-7.6-2.5-2-2.6z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body data-place="bar-harbor">
+    <canvas id="pool" tabindex="0" role="img" aria-label="The pool, seen from above"></canvas>
+    <div id="mark" hidden><span></span></div>
+
+    <header class="paper">
+      <h1>Bar Harbor tide pool</h1>
+      <p id="status"></p>
+      <button id="weather" aria-expanded="false" aria-controls="conditions" hidden></button>
+      <div id="sky" hidden>
+        <svg viewBox="0 0 300 64" role="img" aria-labelledby="sun">
+          <rect class="air" width="300" height="64" />
+          <path class="way" />
+          <g class="moon">
+            <circle r="6.5" />
+            <path />
+          </g>
+          <circle class="sun" r="7.5" />
+          <rect class="ground" y="52" width="300" height="12" />
+        </svg>
+        <div aria-hidden="true"><span>East</span><span>South</span><span>West</span></div>
+        <p id="sun"></p>
+      </div>
+      <p id="behind" role="status" hidden>
+        The latest readings did not load, so others may see the pool a little differently. Trying again.
+      </p>
+      <p id="hint"></p>
+      <button id="news" title="Watch it happen" hidden><time></time> <span></span></button>
+      <div id="actions">
+        <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
+        <button id="meet" hidden>Meet the animals</button>
+      </div>
+      <p id="elsewhere">
+        Other pools:
+        <a href="./">Quonnie Pond</a>
+        <a href="monterey/">Monterey</a>
+        <a href="oahu/">Oahu</a>
+      </p>
+    </header>
+
+    <div id="zoom" class="paper" role="group" aria-label="Zoom" hidden>
+      <button data-zoom="1.6" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button data-zoom="0.625" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+      <svg id="north" viewBox="0 0 44 52" role="img">
+        <title>North is down, as the picture of the sky looks south</title>
+        <path d="M22,33 L15,9 L22,13.5 L29,9 Z" />
+        <text x="22" y="47">N</text>
+      </svg>
+    </div>
+
+    <section id="story" class="paper" aria-label="The pool so far">
+      <p id="story-text" role="status">Loading the pool</p>
+      <p id="story-date"></p>
+      <progress max="1" value="0" aria-label="How far the replay is"></progress>
+      <button id="skip" hidden>Skip to now</button>
+    </section>
+
+    <aside id="log" class="paper" aria-label="Log" hidden>
+      <button class="close" aria-label="Close the log">Close</button>
+      <p>
+        This pool is in the pink granite of Otter Point, a few miles south of Bar Harbor in Maine, and
+        everyone who visits sees the same one. It follows the tide, sun, moon, weather, and waves there,
+        and nobody can change it. At each new moon the sea washes it clean and a new pool begins. Pick
+        anything below to watch it happen. There are other pools in
+        <a href="./">Quonnie Pond, Rhode Island</a>; <a href="monterey/">Monterey, California</a>; and
+        <a href="oahu/">Oahu, Hawaii</a>.
+      </p>
+      <ol></ol>
+    </aside>
+
+    <aside id="conditions" class="paper" aria-label="Conditions" hidden>
+      <button class="close" aria-label="Close the conditions">Close</button>
+      <h2>Conditions</h2>
+      <p id="conditions-when"></p>
+      <dl></dl>
+      <p id="conditions-none" hidden></p>
+      <p>
+        The pool lives by these. Waves from the open sea sweep the kelp and the rockweed along, and high
+        ones wash animals in and out. Clouds and fog dim the light that algae grow by. The water is cold
+        all year, and in winter so cold that most animals hardly move.
+      </p>
+      <p>
+        They are measured every hour as near as anyone does: by NOAA in Bar Harbor, at the airport a
+        dozen miles to the northwest, and by a buoy of the University of Maine, as far out at sea to the
+        south. When that buoy is silent, one off Monhegan Island stands in. The waves are lower by the
+        time they reach the rocks.
+      </p>
+    </aside>
+
+    <section id="card" class="paper" aria-label="An animal" hidden>
+      <div class="tour">
+        <button data-step="-1">Previous</button>
+        <button data-step="1">Next</button>
+        <span id="tour-place"></span>
+        <button class="close" aria-label="Close">Close</button>
+      </div>
+      <h2></h2>
+      <p id="card-now"></p>
+      <p id="card-facts"></p>
+      <ol></ol>
+    </section>
+
+    <footer class="paper">
+      <div id="clock">
+        <output id="when"></output>
+        <span id="replay" hidden>
+          <button id="pause">Pause</button>
+          <button data-speed="1">Real time</button>
+          <button data-speed="60">A minute a second</button>
+          <button data-speed="600">10 minutes a second</button>
+          <button id="now">Back to now</button>
+        </span>
+        <button id="play">Play the last day</button>
+      </div>
+      <div id="tide">
+        <svg preserveAspectRatio="none" aria-hidden="true">
+          <path class="water" />
+          <path class="line" />
+          <line class="rim" />
+        </svg>
+        <div id="later" aria-hidden="true"></div>
+        <div id="marks" aria-hidden="true"></div>
+        <div id="head" aria-hidden="true"></div>
+        <div id="peek" aria-hidden="true" hidden></div>
+        <input id="time" type="range" step="1" min="0" aria-label="Time" />
+      </div>
+      <div id="dates" aria-hidden="true"></div>
+    </footer>
+
+    <p id="trouble" class="paper" hidden></p>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

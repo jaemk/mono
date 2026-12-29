@@ -33,13 +33,13 @@ pub struct Reading {
     pub weather: Option<Weather>,
     pub water: Option<Water>,
     pub sea: Option<Sea>,
-    /// Only for a site with a buoy.
+    /// Only for a site with buoys.
     pub waves: Option<Waves>,
 }
 
 impl Reading {
     fn is_whole(&self, site: &Site) -> bool {
-        let waves = self.waves.is_some() || site.buoy.is_none();
+        let waves = self.waves.is_some() || site.buoys.is_empty();
         self.weather.is_some() && self.water.is_some() && self.sea.is_some() && waves
     }
 

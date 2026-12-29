@@ -30,6 +30,16 @@ export function rainOf(sky = "") {
   return Math.max(...sky.split(" and ").map(falls));
 }
 
+/** How hard it snows, in the same way. What the wind only lifts off the ground is not counted. */
+export function snowOf(sky = "") {
+  const falls = (part) => {
+    if (/vicinity|blowing|drifting/i.test(part) || !/snow/i.test(part)) return 0;
+    if (/heavy/i.test(part)) return 1;
+    return /light/i.test(part) ? 0.35 : 0.65;
+  };
+  return Math.max(...sky.split(" and ").map(falls));
+}
+
 /** What is only drawn changes within the first ten minutes of an hour, not all at once. */
 function turning(rows, time, name) {
   const i = rows.findLastIndex((r) => r.from <= time && r[name] !== undefined);
@@ -38,13 +48,16 @@ function turning(rows, time, name) {
   return { from: before[name], to: rows[i][name], part: Math.min(1, (time - rows[i].from) / 600) };
 }
 
-/** How hard it rains at a time, from 0 to 1. */
-export function rain(rows, time) {
+function falling(rows, time, of) {
   const sky = turning(rows, time, "sky");
   if (!sky) return 0;
-  const [from, to] = [rainOf(sky.from), rainOf(sky.to)];
+  const [from, to] = [of(sky.from), of(sky.to)];
   return from + (to - from) * sky.part;
 }
+
+/** How hard it rains or snows at a time, from 0 to 1. */
+export const rain = (rows, time) => falling(rows, time, rainOf);
+export const snow = (rows, time) => falling(rows, time, snowOf);
 
 /** Where something comes from at a time, in degrees, or `usual` when nobody says. */
 function comesFrom(rows, time, name, usual) {

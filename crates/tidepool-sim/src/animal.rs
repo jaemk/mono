@@ -57,11 +57,25 @@ pub enum Kind {
     Cucumber,
     Moray,
     Turnstone,
+    /// From here on, those of Bar Harbor. Irish moss, and sugar kelp.
+    Moss,
+    Kelp,
+    /// A sponge that smells like a struck match.
+    Crumb,
+    /// Northern red anemones.
+    Dahlia,
+    /// Smooth periwinkles, yellow, orange, or brown.
+    Smooth,
+    Dogwhelk,
+    GreenUrchin,
+    BloodStar,
+    Lobster,
+    Gunnel,
 }
 
 use Kind::*;
 
-pub const KINDS: [Kind; 47] = [
+pub const KINDS: [Kind; 57] = [
     Weed,
     Barnacle,
     Mussel,
@@ -109,6 +123,16 @@ pub const KINDS: [Kind; 47] = [
     Cucumber,
     Moray,
     Turnstone,
+    Moss,
+    Kelp,
+    Crumb,
+    Dahlia,
+    Smooth,
+    Dogwhelk,
+    GreenUrchin,
+    BloodStar,
+    Lobster,
+    Gunnel,
 ];
 
 impl Kind {
@@ -161,6 +185,16 @@ impl Kind {
             Cucumber => "black sea cucumber",
             Moray => "snowflake moray",
             Turnstone => "ruddy turnstone",
+            Moss => "Irish moss",
+            Kelp => "sugar kelp",
+            Crumb => "breadcrumb sponge",
+            Dahlia => "northern red anemone",
+            Smooth => "smooth periwinkle",
+            Dogwhelk => "dogwhelk",
+            GreenUrchin => "green sea urchin",
+            BloodStar => "blood star",
+            Lobster => "lobster",
+            Gunnel => "rock gunnel",
         }
     }
 
@@ -200,6 +234,13 @@ impl Kind {
                 | Tang
                 | Cucumber
                 | Moray
+                | Dahlia
+                | Smooth
+                | Dogwhelk
+                | GreenUrchin
+                | BloodStar
+                | Lobster
+                | Gunnel
         )
     }
 
@@ -226,6 +267,10 @@ impl Kind {
                 | Brittle
                 | Cucumber
                 | Moray
+                | GreenUrchin
+                | BloodStar
+                | Lobster
+                | Gunnel
         )
     }
 
@@ -244,6 +289,10 @@ impl Kind {
                 | Coral
                 | Borer
                 | Brittle
+                | Moss
+                | Kelp
+                | Crumb
+                | Dahlia
         )
     }
 
@@ -257,13 +306,18 @@ impl Kind {
         matches!(self, Limpet | Chiton | Opihi | Helmet | Cowrie)
     }
 
+    /// Those with claws, a lobster too.
     pub fn is_crab(self) -> bool {
-        matches!(self, Crab | ShoreCrab | Striped | Aama)
+        matches!(self, Crab | ShoreCrab | Striped | Aama | Lobster)
     }
 
     /// Rare enough to be news.
     pub fn is_visitor(self) -> bool {
-        self.is_bird() || matches!(self, Lumpfish | Horseshoe | Rose | Octopus | Moray)
+        self.is_bird()
+            || matches!(
+                self,
+                Lumpfish | Horseshoe | Rose | Octopus | Moray | Lobster
+            )
     }
 
     pub fn is_bird(self) -> bool {

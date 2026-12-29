@@ -1,4 +1,4 @@
-import { conditions, inShort, nextAsk, rain, wavesFrom, windFrom } from "./conditions.js";
+import { conditions, inShort, nextAsk, rain, snow, wavesFrom, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
 import { PLACES } from "./places.js";
 import { HEIGHT, WIDTH, load } from "./sim.js";
@@ -314,7 +314,9 @@ function minuteOf(time) {
 
 function paint(at, passed, part, live) {
   const seconds = calm.matches ? 0 : ((at - loaded) / 1000) % 3600;
-  const rains = show.opening ? 0 : rain(readings, show.time) * smooth(0, 1, settled);
+  const [rains, snows] = [rain, snow].map((of) =>
+    show.opening ? 0 : of(readings, show.time) * smooth(0, 1, settled),
+  );
   // The top of the screen is south, so east is left.
   const from = (wavesFrom(readings, show.time, place) * Math.PI) / 180;
   const way = [Math.sin(from), -Math.cos(from)];
@@ -384,6 +386,7 @@ function paint(at, passed, part, live) {
     rain: rains,
     // Drops in the air that do not move would only be in the way.
     falling: calm.matches ? 0 : rains,
+    snowing: calm.matches ? 0 : snows,
     calm: 0.16 + 0.2 * swell * (1 - flood) + flood * (0.5 + 0.5 * swell),
     sun: lights.sun,
     sunlight: lights.sunlight,
@@ -644,6 +647,7 @@ const TOUR = [
   "turnstone",
   "octopus",
   "moray",
+  "lobster",
   "horseshoe",
   "sandpiper",
   "crab",
@@ -656,7 +660,9 @@ const TOUR = [
   "sculpin",
   "blenny",
   "tang",
+  "gunnel",
   "star",
+  "bloodstar",
   "ochre",
   "brittle",
   "cucumber",
@@ -664,24 +670,31 @@ const TOUR = [
   "opal",
   "rose",
   "green",
+  "dahlia",
   "urchin",
+  "greenurchin",
   "helmet",
   "borer",
   "coral",
   "whelk",
+  "dogwhelk",
   "drupe",
   "cowrie",
   "limpet",
   "opihi",
   "chiton",
   "periwinkle",
+  "smooth",
   "turban",
   "nerite",
   "anemone",
   "cluster",
   "shrimp",
+  "crumb",
   "mussel",
   "barnacle",
+  "kelp",
+  "moss",
   "weed",
   "grass",
   "limu",
@@ -693,6 +706,9 @@ const ALIKE = [
   "mussel",
   "barnacle",
   "cluster",
+  "crumb",
+  "kelp",
+  "moss",
   "weed",
   "grass",
   "limu",
@@ -703,6 +719,9 @@ const ALIKE = [
   "husk",
   "shrimp",
 ];
+
+/** What is large, and lies over or under the rest. */
+const COVER = ["weed", "grass", "limu", "coral", "kelp", "moss", "crumb"];
 
 /** Whether an animal is off the screen or under a box. */
 const isCovered = (animal) =>
@@ -819,7 +838,7 @@ function animalAt(px, py) {
     const far = Math.hypot(animal.x - x, animal.y - y);
     if (far > reach) continue;
     // Something small on top of something large is what was meant.
-    const score = far / reach + reach / 100 + (["weed", "grass", "limu", "coral"].includes(animal.kind) ? 5 : 0);
+    const score = far / reach + reach / 100 + (COVER.includes(animal.kind) ? 5 : 0);
     if (!best || score < best.score) best = { animal, score };
   }
   return best?.animal;
