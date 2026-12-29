@@ -97,6 +97,12 @@ test("mono status reports ok and the deployed commit", async () => {
   if (VERSION) assert.equal(body.version, VERSION, "the live commit is not the expected one");
 });
 
+test("every site's database answers and takes writes", async () => {
+  const { sites } = await new Client().json("GET", "/status/databases");
+  for (const name of ["paste", "spot"]) assert.equal(sites[name], true, name);
+  assert.deepEqual(Object.keys(sites).filter((name) => !sites[name]), []);
+});
+
 test("homepage, robots, favicon, and both 404s", async () => {
   const c = new Client();
   const home = await expectStatus(await c.get("/"), 200, "homepage");

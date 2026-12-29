@@ -42,6 +42,14 @@ pub async fn init_pool_timed(
         .await
 }
 
+/// Whether `db` answers within `most`, and would take a write: the cluster's
+/// standbys and a primary that is cut off from them only read.
+pub async fn writable(db: &DbPool, most: Duration) -> bool {
+    let asked =
+        sqlx::query_scalar("SELECT current_setting('transaction_read_only') = 'off'").fetch_one(db);
+    matches!(tokio::time::timeout(most, asked).await, Ok(Ok(true)))
+}
+
 /// Options for `url`, for a pool or a dedicated connection.
 pub fn connect_options(url: &str) -> Result<PgConnectOptions, sqlx::Error> {
     Ok(PgConnectOptions::from_str(url)?.log_statements(log::LevelFilter::Debug))

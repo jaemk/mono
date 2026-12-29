@@ -2461,6 +2461,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spot",
+ "sqlx",
  "strata",
  "tera",
  "threeway",

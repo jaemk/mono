@@ -40,3 +40,4 @@ png.workspace = true
 
 [dev-dependencies]
 axum-test.workspace = true
+sqlx.workspace = true

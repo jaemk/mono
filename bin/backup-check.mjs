@@ -1,5 +1,5 @@
-// Fails when kom-db has no good backup from the last 26 hours (spec/database.md), for
-// .github/workflows/backup-check.yml. bin/backup-check-setup.sh makes the token.
+// Fails when kom-db has no good backup from the last 26 hours (spec/database.md), or when the watcher
+// is gone, for .github/workflows/backup-check.yml. bin/backup-check-setup.sh makes the token.
 //
 //   KOM_DB_BACKUP_TOKEN="FlyV1 ..." node bin/backup-check.mjs [HOURS]
 
@@ -12,6 +12,8 @@ export const LIST = ["flexctl", "backup", "list", "--json"];
 // backups are 24 hours apart, and one that fails is tried again for a while
 export const MOST_HOURS = 26;
 const HOUR = 60 * 60 * 1000;
+const WATCHER = "https://kom-watch.fly.dev/";
+const MOST_MINUTES = 10;
 
 /** When a backup started, from its id: `20261229T012949`, in UTC. */
 export function startedAt(id) {
@@ -83,10 +85,30 @@ export async function check({ fetcher = fetch, token, now = Date.now, most, paus
   return { ok: false, says: `can't tell whether kom-db is backed up: ${why}` };
 }
 
+/** Whether the watcher still looks (spec/watch.md, WATCH-7), as it can't tell that it stopped. */
+export async function checkWatcher({ fetcher = fetch, now = Date.now, pause = 20_000 } = {}) {
+  let why;
+  for (let tries = 0; tries < 3; tries++) {
+    if (tries) await sleep(pause);
+    try {
+      const res = await fetcher(WATCHER, { signal: AbortSignal.timeout(30_000) });
+      const minutes = Math.round((now() - Date.parse((await res.json()).looked)) / 60_000);
+      if (minutes <= MOST_MINUTES) return { ok: true, says: `the watcher last looked ${minutes} minutes ago` };
+      why = Number.isNaN(minutes) ? "it doesn't say when it last looked" : `it last looked ${minutes} minutes ago`;
+    } catch {
+      why = "it doesn't answer";
+    }
+  }
+  return { ok: false, says: `the watcher isn't watching: ${why}` };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const most = process.argv[2] ? Number(process.argv[2]) : MOST_HOURS;
   if (Number.isNaN(most)) throw new Error("HOURS is not a number");
-  const { ok, says } = await check({ token: process.env.KOM_DB_BACKUP_TOKEN, most });
-  console.log(ok || !process.env.GITHUB_ACTIONS ? says : `::error::${says}`);
-  process.exitCode = ok ? 0 : 1;
+  const token = process.env.KOM_DB_BACKUP_TOKEN;
+  const found = [await check({ token, most })];
+  // without the secret this is not the workflow, or it isn't set up
+  if (token) found.push(await checkWatcher());
+  for (const { ok, says } of found) console.log(ok || !process.env.GITHUB_ACTIONS ? says : `::error::${says}`);
+  process.exitCode = found.every(({ ok }) => ok) ? 0 : 1;
 }

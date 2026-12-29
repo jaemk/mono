@@ -67,6 +67,63 @@ async fn test_status() {
 }
 
 #[tokio::test]
+async fn test_every_site_with_a_database_says_whether_it_answers() {
+    let server = get_server().await;
+    let response = server.get("/status/databases").await;
+    response.assert_status_ok();
+    response.assert_json(&serde_json::json!({
+        "version": CONFIG.version,
+        "sites": {
+            "komino": true, "mapour": true, "nod": true, "paste": true,
+            "spot": true, "threeway": true, "tidepool": true,
+        }
+    }));
+}
+
+fn databases(sites: Vec<(&'static str, common::db::DbPool)>) -> TestServer {
+    TestServer::new(mono::databases::router::<()>(sites))
+}
+
+#[tokio::test]
+async fn test_databases_that_are_gone_or_only_read_are_not_ok() {
+    use sqlx::postgres::PgPoolOptions;
+    let url = threeway::Config::load().database_url;
+    let good = common::db::init_pool(&url).await.unwrap();
+    let read_only = common::db::connect_options(&url)
+        .unwrap()
+        .options([("default_transaction_read_only", "on")]);
+    let read_only = PgPoolOptions::new().connect_lazy_with(read_only);
+    // nothing listens there
+    let gone = PgPoolOptions::new()
+        .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+        .unwrap();
+    let server = databases(vec![
+        ("good", good),
+        ("read_only", read_only),
+        ("gone", gone),
+    ]);
+    let response = server.get("/status/databases").await;
+    response.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value = response.json();
+    assert_eq!(
+        body["sites"],
+        serde_json::json!({ "good": true, "read_only": false, "gone": false })
+    );
+}
+
+#[tokio::test]
+async fn test_asking_often_does_not_ask_the_databases_again() {
+    let url = threeway::Config::load().database_url;
+    let db = common::db::init_pool(&url).await.unwrap();
+    let server = databases(vec![("one", db.clone())]);
+    server.get("/status/databases").await.assert_status_ok();
+    // it would not be ok if it was asked now
+    db.close().await;
+    server.get("/status/databases").await.assert_status_ok();
+    assert!(!common::db::writable(&db, std::time::Duration::from_secs(1)).await);
+}
+
+#[tokio::test]
 async fn test_robots_txt() {
     let server = get_server().await;
     let response = server.get("/robots.txt").await;

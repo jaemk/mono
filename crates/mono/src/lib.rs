@@ -1,4 +1,5 @@
 pub mod config;
+pub mod databases;
 pub mod dev;
 pub mod flip;
 pub mod handlers;
@@ -114,6 +115,15 @@ pub fn app(
     // None when the tide pool has no readings (TIDEPOOL_ENABLED != true)
     tidepool_state: Option<tidepool::State>,
 ) -> Router {
+    let databases = [
+        Some(("spot", spot_state.pool.clone())),
+        Some(("paste", paste_state.db.clone())),
+        mapour_state.as_ref().map(|s| ("mapour", s.db.clone())),
+        komino_state.as_ref().map(|s| ("komino", s.db.clone())),
+        nod_state.as_ref().map(|s| ("nod", s.db.clone())),
+        threeway_state.as_ref().map(|s| ("threeway", s.db.clone())),
+        tidepool_state.as_ref().map(|s| ("tidepool", s.db.clone())),
+    ];
     let state = AppState {
         spot_state,
         paste_state,
@@ -166,6 +176,7 @@ pub fn app(
     router
         .route("/", get(handlers::root_handler))
         .route("/status", get(handlers::status_handler))
+        .merge(databases::router(databases.into_iter().flatten().collect()))
         .route("/favicon.ico", get(handlers::favicon_handler))
         .route("/outside/radar", get(outside::radar::index))
         .route(

@@ -35,9 +35,9 @@ test-tidepool:
 	cargo build -p tidepool-sim
 	node --test 'crates/tidepool-sim/tests/*.test.mjs'
 
-# The scripts in bin/ that have tests. Needs node on PATH.
+# The scripts in bin/ that have tests, and the watcher. Needs node on PATH.
 test-bin:
-	node --test 'bin/*.test.mjs'
+	node --test 'bin/*.test.mjs' 'watch/*.test.mjs'
 
 # Build the simulation for tidepool's page. CI builds it again and compares, so the compiler is a
 # fixed one: rustup toolchain install $(TIDEPOOL_RUST) -t wasm32-unknown-unknown

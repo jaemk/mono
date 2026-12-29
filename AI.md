@@ -37,7 +37,7 @@ make test
 reachable without a password (as in CI) or starts a throwaway `postgres:16` container, and
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH, and
-`make test-bin` the scripts in `bin/` that have tests. The four can be run apart.
+`make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The four can be run apart.
 
 `bin/santa-css.sh` rebuilds the santa-run page's `page.css` from the Tailwind classes on the page;
 run it after changing one.
@@ -55,8 +55,13 @@ postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
 with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
 14 days of threeway's puzzles are left. `.github/workflows/backup-check.yml` does the same when
-`kom-db` has no good backup from the last 26 hours (`spec/database.md`).
+`kom-db` has no good backup from the last 26 hours (`spec/database.md`), or when the watcher is gone.
 Fly deploys every push to main (the app's GitHub integration), so merging a PR is the release.
+
+`watch/` is another Fly app, `kom-watch`, which emails and starts a Claude session when a site or the
+database is in trouble (`spec/watch.md`). A push does not deploy it: run `bash bin/watch-setup.sh deploy`
+after a change. A new site with a database goes in `SITES` in `watch/checks.mjs`, and one with its own host
+in `PAGES`.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs
 `acceptance/live.test.mjs` against the live site: every mounted app, a paste round trip,

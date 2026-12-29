@@ -31,6 +31,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Threeway | done | [threeway.md](threeway.md) |
 | Tidepool | done | [side-projects.md](side-projects.md) |
 | Database backups | done | [database.md](database.md) |
+| Watch | done | [watch.md](watch.md) |
 
 ## Conventions
 
