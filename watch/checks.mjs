@@ -39,6 +39,18 @@ export const MOST_CONNECTIONS = 0.8;
 export const MOST_ARCHIVE_AGE = 2 * 60 * 60;
 /** The most hours since the last good backup began. */
 export const MOST_BACKUP_AGE = 26;
+/** So many answers of 500 or 504 in ten minutes are a problem. Other than in the outages there was 1. */
+export const ERRORS = 5;
+/** So many answers that take over a second in ten minutes are one too. A week had up to 5, an outage 11. */
+export const SLOW = 10;
+/** The most seconds of ten minutes that Fly keeps a machine from its cpu. 67 once slowed nobody down. */
+export const MOST_HELD_BACK = 120;
+/** The most that the database works, in connections at work all the time. Its machines have 2 shared cpus. */
+export const MOST_BUSY = 1;
+/** The most seconds that a transaction is open. The longest of the first day took 8. */
+export const MOST_OPEN = 5 * 60;
+/** So many connections that wait for a lock are a problem. */
+export const WAITING = 3;
 
 const named = (app, ...names) => `{app="${app}",__name__=~"${names.join("|")}"}`;
 export const METRICS = named(
@@ -51,6 +63,7 @@ export const DB_METRICS = named(
   DB_APP,
   "patroni_postgres_running",
   "patroni_primary",
+  "pg_activity_max_tx_duration",
   "pg_archiver_failed_time",
   "pg_archiver_finish_time",
   "pg_db_numbackends",
@@ -58,7 +71,21 @@ export const DB_METRICS = named(
   "pg_repl_replay_diff",
   "pg_setting_max_connections",
   "pg_size_bytes",
+  "pg_wait_count",
 );
+
+/** `query` with a label that says what it counts, as `or` takes two sums for the same. */
+const called = (what, query) => `label_replace(${query}, "what", "${what}", "", "")`;
+const grown = (name, more = "") => `increase(${name}{app="${APP}"${more}}[10m])`;
+const ANSWERS = `sum(${grown("fly_app_http_response_time_seconds_count")})`;
+/** What `APP` did in the last ten minutes. */
+export const TRAFFIC = [
+  called("answers", ANSWERS),
+  called("slow", `${ANSWERS} - sum(${grown("fly_app_http_response_time_seconds_bucket", ',le="1"')})`),
+  called("errors", `sum(${grown("fly_edge_http_responses_count", ',status=~"500|504"')})`),
+  called("held back", `max by (instance) (${grown("fly_instance_cpu_throttle")}) / 100`),
+].join(" or ");
+export const DB_BUSY = called("busy", `sum by (instance) (rate(pg_db_active_time{app="${DB_APP}"}[10m]))`);
 
 const percent = (share) => `${Math.round(share * 100)}%`;
 const list = (parts) => (parts.length ? parts.join("; ") : null);
@@ -93,8 +120,14 @@ export function sources({ fetcher = fetch, fly }) {
     app: () => fly.machines(APP),
     releases: () => fly.releases(APP),
     metrics: () => fly.latest(METRICS),
+    traffic: async () => {
+      const found = await fly.latest(TRAFFIC);
+      // the watcher itself asks every minute, so there always are some
+      if (counted(found, "answers").length === 0) throw new Error("the count of answers is missing");
+      return found;
+    },
     dbMetrics: async () => {
-      const found = await fly.latest(DB_METRICS);
+      const found = await fly.latest(`${DB_METRICS} or ${DB_BUSY}`);
       // without these a check would find no primary where there is one
       for (const name of ["patroni_primary", "patroni_postgres_running"]) {
         if (!found.some((s) => s.metric.__name__ === name)) throw new Error(`${name} is missing`);
@@ -125,6 +158,12 @@ export async function look(from) {
 const values = (metrics, name) =>
   metrics
     .filter((s) => s.metric.__name__ === name && Number.isFinite(s.value))
+    .map((s) => ({ ...s.metric, value: s.value }));
+
+/** The same for what [`called`] named. */
+const counted = (metrics, what) =>
+  metrics
+    .filter((s) => s.metric.what === what && Number.isFinite(s.value))
     .map((s) => ({ ...s.metric, value: s.value }));
 
 const memory = (metrics) => {
@@ -227,6 +266,42 @@ const CHECKS = [
     },
   },
   {
+    id: "db busy",
+    source: "dbMetrics",
+    rounds: 5,
+    judge: (metrics) =>
+      list(
+        counted(metrics, "busy")
+          .filter((s) => s.value > MOST_BUSY)
+          .map((s) => `${DB} ${s.instance} has ${s.value.toFixed(1)} connections at work all the time`),
+      ),
+  },
+  {
+    id: "db transactions",
+    source: "dbMetrics",
+    rounds: 5,
+    judge: (metrics) => {
+      const longest = new Map();
+      for (const s of values(metrics, "pg_activity_max_tx_duration")) {
+        if (s.value > Math.max(MOST_OPEN, longest.get(s.datname) ?? 0)) longest.set(s.datname, s.value);
+      }
+      return list([...longest].map(([name, s]) => `a transaction in ${name} is open for ${Math.round(s / 60)} minutes`));
+    },
+  },
+  {
+    id: "db locks",
+    source: "dbMetrics",
+    rounds: 5,
+    judge: (metrics) => {
+      const waiting = byMachine(metrics, "pg_wait_count", (s) => s.event === "Lock");
+      return list(
+        [...waiting]
+          .filter(([, count]) => count >= WAITING)
+          .map(([id, count]) => `${count} connections of ${DB} ${id} wait for a lock`),
+      );
+    },
+  },
+  {
     id: "db disk",
     source: "dbMetrics",
     rounds: 5,
@@ -273,6 +348,41 @@ const CHECKS = [
   { id: "app checks", source: "app", rounds: 5, judge: failing },
   { id: "app memory", source: "metrics", rounds: 5, judge: memory },
   {
+    id: "app errors",
+    source: "traffic",
+    rounds: 2,
+    judge: (traffic) =>
+      list(
+        counted(traffic, "errors")
+          .filter((s) => s.value >= ERRORS)
+          .map((s) => `${APP} answered ${Math.round(s.value)} requests with an error in ten minutes`),
+      ),
+  },
+  {
+    id: "app speed",
+    source: "traffic",
+    rounds: 3,
+    judge: (traffic) => {
+      const [all] = counted(traffic, "answers");
+      return list(
+        counted(traffic, "slow")
+          .filter((s) => s.value >= SLOW)
+          .map((s) => `${APP} took over a second for ${Math.round(s.value)} of ${Math.round(all.value)} requests in ten minutes`),
+      );
+    },
+  },
+  {
+    id: "app cpu",
+    source: "traffic",
+    rounds: 5,
+    judge: (traffic) =>
+      list(
+        counted(traffic, "held back")
+          .filter((s) => s.value > MOST_HELD_BACK)
+          .map((s) => `Fly kept ${APP} ${s.instance} from its cpu for ${Math.round(s.value)} seconds of ten minutes`),
+      ),
+  },
+  {
     id: "app release",
     source: "releases",
     rounds: 2,
@@ -299,6 +409,7 @@ const NAMES = {
   app: `the machines of ${APP}`,
   releases: `the releases of ${APP}`,
   metrics: `the metrics of ${APP}`,
+  traffic: `how ${APP} answers`,
   dbMetrics: `the metrics of ${DB}`,
   backups: `the backups of ${DB}`,
 };
