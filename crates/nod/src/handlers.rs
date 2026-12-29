@@ -1000,6 +1000,7 @@ pub async fn set_partner_rules(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let changes = rules::set_for_partner(&state.db, &me, req).await?;
+    state.kick();
     Ok((jar, Json(json!({ "changes": changes }))).into_response())
 }
 
@@ -1657,6 +1658,8 @@ pub async fn set_quiet_hours(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     hearing::set_quiet(&state.db, &me, req.read(&me)?).await?;
+    // what waited for them to end may be due now
+    state.kick();
     hearing_response(&state, &me, jar).await
 }
 

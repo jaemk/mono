@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakePush, nod, JAMES } from "../helpers.mjs";
+import { boot, fakePush, nod, req, theirs, JAMES } from "../helpers.mjs";
 
 const KEY = "AQID_-8";
 const ON = "https://fcm.googleapis.com/fcm/send/device-1";
@@ -186,6 +186,34 @@ test("a push shows on the page that is open", async (t) => {
   t.after(page.stop);
   await push.message();
   assert.equal(page.callsTo("GET /nod/api/home").length, 2);
+});
+
+test("a tap on a notification goes there in the open page, which asks about what isn't saved (NOD-28)", async (t) => {
+  const push = fakePush();
+  const page = await boot({ push, routes: {
+    "GET /nod/api/requests/10": [200, req()],
+    "GET /nod/api/requests/20": [200, theirs()],
+  } });
+  t.after(page.stop);
+  assert.deepEqual(await push.message({ type: "open", url: "/nod/r/20" }), ["going"]);
+  assert.equal(page.path(), "/nod/r/20");
+  assert.match(page.text(), /Stand mixer/);
+
+  await page.app.go("/nod/r/10");
+  await page.click("edit");
+  await page.type("[name=title]", "Keyboard");
+  let leave = false;
+  page.env.confirm = (msg) => {
+    page.confirms.push(msg);
+    return leave;
+  };
+  // the worker hears it's taken care of either way, or it would go there itself
+  assert.deepEqual(await push.message({ type: "open", url: "/nod/r/20" }), ["going"]);
+  assert.deepEqual(page.confirms, ["Leave without saving your changes?"]);
+  assert.equal(page.q("[name=title]").value, "Keyboard");
+  leave = true;
+  await push.message({ type: "open", url: "/nod/r/20" });
+  assert.equal(page.path(), "/nod/r/20");
 });
 
 test("a new password sends the subscription for the new session", async (t) => {

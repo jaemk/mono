@@ -641,7 +641,9 @@ hasn't shown (each subscription keeps its own place, starting after the newest n
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the settings for a
 change of rules or categories or a partner joining, the stats for a recap, the page of no-buys for one of those, the
-account page for an app that was connected, a reset link, or an email address, or the first page for a partner who left) in an open nod window, or a new one. The
+account page for an app that was connected, a reset link, or an email address, or the first page for a partner who left) in an open nod window, or a new one. An
+open page goes there itself, and asks first about what isn't saved on it (NOD-60); one that doesn't
+answer is sent there. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
 service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
@@ -781,7 +783,8 @@ keyboard is open. `mine`, `decide`, and a request's page refresh
 every minute while visible and untouched, keeping the scroll position, and keep what they show when
 the server can't be reached. A new page starts at the top, and going back returns to where the page
 was left; a page's `back` goes to the page they came from, or to the page of the bar it is under when it was
-opened from outside. What is shown dims when the page that replaces it is slow to load. The app is light or
+opened from outside. A new page also gets the focus, unless it is the first one opened, and is named by
+its heading, which `mine`, `decide`, `ask`, and `more` have only for a screen reader. What is shown dims when the page that replaces it is slow to load. The app is light or
 dark as the device is set.
 
 ### NOD-31
@@ -832,8 +835,8 @@ again, with a way to start over. Sending, logging, or cancelling it forgets it. 
 the app starts a new one. Edits and asking again are not kept (NOD-60).
 
 ### NOD-60
-Leaving an edit, asking again, the rules form, or the form for what they are saving for or want (NOD-65) with changes not saved asks first, whether by a link
-or the browser's back; staying keeps what was typed. `cancel` doesn't ask. A background refresh never
+Leaving an edit, asking again, the rules form, or the form for what they are saving for or want (NOD-65) with changes not saved asks first, whether by a link,
+the browser's back, or a tap on a notification; staying keeps what was typed. `cancel` doesn't ask. A background refresh never
 redraws the page while an action is being sent.
 
 ### NOD-66

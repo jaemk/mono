@@ -19,8 +19,9 @@ test("typed prices become cents within range", () => {
   assert.equal(parseDollars(" $1,200.05 "), 120005);
   assert.equal(parseDollars(".99"), 99);
   assert.equal(parseDollars("12."), 1200);
+  assert.equal(parseDollars("12,345"), 1234500);
   assert.equal(parseDollars("100000"), 10000000);
-  for (const bad of ["", "0", "0.00", "abc", "1.234", "-5", "100000.01", "1e3"]) {
+  for (const bad of ["", "0", "0.00", "abc", "1.234", "-5", "100000.01", "1e3", "12,50", "1,2,3", "1234,567", "1,200,5", ",500"]) {
     assert.equal(parseDollars(bad), null, bad);
   }
 });
@@ -53,7 +54,11 @@ test("time left rounds up to the minute and the hour", () => {
   assert.equal(left(3 * H), "3 h");
   assert.equal(left(D), "1 day");
   assert.equal(left(D + 4 * H - 1), "1 day 4 h");
+  assert.equal(left(3 * D - 2 * H), "2 days 22 h");
+  // from there on the nearest day says enough
   assert.equal(left(3 * D), "3 days");
+  assert.equal(left(13 * D + 23 * H), "14 days");
+  assert.equal(left(5 * D + 3 * H), "5 days");
 });
 
 test("time since reads like speech", () => {
@@ -71,6 +76,17 @@ test("devices are named by browser and system", () => {
   assert.equal(deviceName("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0"), "Edge on Windows");
   assert.equal(deviceName("Mozilla/5.0 (Macintosh; Intel Mac OS X 14.0; rv:133.0) Gecko/20100101 Firefox/133.0"), "Firefox on Mac");
   assert.equal(deviceName("Mozilla/5.0 (X11; Linux x86_64)"), "Linux");
+  // others are Chrome or Safari underneath, and say that too
+  const ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  assert.equal(deviceName(ios + " CriOS/131.0 Mobile/15E148 Safari/604.1"), "Chrome on iPhone");
+  assert.equal(deviceName(ios + " FxiOS/133.0 Mobile/15E148 Safari/605.1.15"), "Firefox on iPhone");
+  assert.equal(deviceName(ios + " Version/17.0 EdgiOS/131.0 Mobile/15E148 Safari/604.1"), "Edge on iPhone");
+  assert.equal(deviceName(ios.replace("iPhone;", "iPad;") + " Version/18.1 Mobile/15E148 Safari/604.1"), "Safari on iPad");
+  const android = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko)";
+  assert.equal(deviceName(android + " SamsungBrowser/27.0 Chrome/125.0 Mobile Safari/537.36"), "Samsung Internet on Android");
+  assert.equal(deviceName(android + " Chrome/131.0 Mobile Safari/537.36 EdgA/131.0"), "Edge on Android");
+  assert.equal(deviceName(android + " Chrome/131.0 Mobile Safari/537.36 OPR/86.0"), "Opera on Android");
+  assert.equal(deviceName("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"), "Chrome on Chromebook");
   assert.equal(deviceName("curl/8.0"), "a browser");
   assert.equal(deviceName(null), "a browser");
 });

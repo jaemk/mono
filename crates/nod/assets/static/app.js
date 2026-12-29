@@ -144,9 +144,11 @@
   }
 
   /** A typed price ("12", "12.5", "$1,200.00") in cents, or null; zero only
-   *  where `min` allows it. */
+   *  where `min` allows it. A comma is only for thousands: "12,50" could be
+   *  either $12.50 or a slip, and isn't $1,250. */
   function parseDollars(text, min = 1) {
-    const t = String(text).trim().replace(/^\$\s*/, "").replace(/,/g, "");
+    const typed = String(text).trim().replace(/^\$\s*/, "");
+    const t = /^\d{1,3}(,\d{3})+(\.|$)/.test(typed) ? typed.replace(/,/g, "") : typed;
     if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(t)) return null;
     const [whole, frac = ""] = t.split(".");
     const cents = Number(whole || "0") * 100 + Number((frac + "00").slice(0, 2));
@@ -190,11 +192,13 @@
     return wait;
   }
 
-  /** Time left: "1 day 4 h", "3 h", "20 min". */
+  /** Time left: "6 days", "1 day 4 h", "3 h", "20 min". From three days on
+   *  the hours say nothing. */
   function left(ms) {
     if (ms <= MIN) return "a minute";
     if (ms <= 59 * MIN) return Math.ceil(ms / MIN) + " min";
     const hours = Math.ceil(ms / HOUR);
+    if (hours >= 72) return Math.round(hours / 24) + " days";
     const days = Math.floor(hours / 24);
     const rest = hours % 24;
     if (!days) return hours + " h";
@@ -215,10 +219,12 @@
   /** A browser's user agent as a device: "Chrome on Android". */
   function deviceName(agent) {
     const a = agent || "";
-    const os = /Android/.test(a) ? "Android" : /iPhone|iPad/.test(a) ? "iPhone" : /Windows/.test(a) ? "Windows"
-      : /Mac OS/.test(a) ? "Mac" : /Linux/.test(a) ? "Linux" : null;
-    const browser = /Edg\//.test(a) ? "Edge" : /Firefox\//.test(a) ? "Firefox" : /Chrome\//.test(a) ? "Chrome"
-      : /Safari\//.test(a) ? "Safari" : null;
+    const os = /Android/.test(a) ? "Android" : /iPad/.test(a) ? "iPad" : /iPhone/.test(a) ? "iPhone" : /Windows/.test(a) ? "Windows"
+      : /CrOS/.test(a) ? "Chromebook" : /Mac OS/.test(a) ? "Mac" : /Linux/.test(a) ? "Linux" : null;
+    // most say they are Chrome or Safari too, and on an iPhone each has a
+    // name of its own
+    const browser = /Edg(A|iOS)?\//.test(a) ? "Edge" : /OPR\/|OPT\//.test(a) ? "Opera" : /SamsungBrowser\//.test(a) ? "Samsung Internet"
+      : /(Firefox|FxiOS)\//.test(a) ? "Firefox" : /(Chrome|CriOS)\//.test(a) ? "Chrome" : /Safari\//.test(a) ? "Safari" : null;
     if (browser && os) return browser + " on " + os;
     return browser || os || "a browser";
   }
@@ -382,6 +388,8 @@
     let pushSynced = false;
     // the path last drawn, so only a new one scrolls
     let shownAt = null;
+    // whether any page was drawn yet
+    let drawn = false;
     // which of this tab's nod pages is open, counted from the first, and how
     // far down each was left, so going back returns to the same place
     let depth = 0;
@@ -431,22 +439,37 @@
     function price(cents, cls, every) {
       const text = dollars(cents).slice(1);
       const [whole, frac] = text.split(".");
-      return el("span", { class: cls, "aria-label": perText(cents, every) }, el("span", { class: "d" }, "$"), whole,
+      // read as one, or "$32.50" comes out as 3250
+      return el("span", { class: cls, role: "img", "aria-label": perText(cents, every) }, el("span", { class: "d" }, "$"), whole,
         frac ? el("span", { class: "c" }, frac) : null, every ? el("span", { class: "u" }, " a " + every) : null);
     }
 
     /** Draw a page. A page drawn again where it was (a refresh, or after an
      *  action on it) keeps its scroll; a new one starts at the top, and one
      *  gone back to where it was left. A refresh gives way to someone who
-     *  started on the page while it loaded. */
+     *  started on the page while it loaded.
+     *
+     *  A new one gets the focus, and is named by its heading: a screen reader
+     *  says where it is, and the tab key goes on from its top. */
     function show(...kids) {
       const main = $("view");
       if (quietSeq === seq && !untouched()) return;
       main.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
       const at = win.location.pathname + win.location.search;
+      const heading = main.querySelector("h1");
+      main.setAttribute("aria-label", heading ? heading.textContent : NAME);
+      // the first page of all is read from its top anyway
+      if (drawn && at !== shownAt) main.focus({ preventScroll: true });
+      drawn = true;
       if (at !== shownAt && win.scrollTo) win.scrollTo(0, place);
       shownAt = at;
       place = 0;
+    }
+
+    /** The name of a page that shows what it is without one, for a screen
+     *  reader. */
+    function pageName(text) {
+      return el("h1", { class: "unseen" }, text);
     }
 
     /** Show a message for a moment, with an `undo` button if it's given what
@@ -530,6 +553,13 @@
       const d = new Date(now() + days * DAY);
       const part = (opts) => fmt(d, { ...opts, timeZone: me && me.tz });
       return `${part({ year: "numeric" })}-${part({ month: "2-digit" })}-${part({ day: "2-digit" })}`;
+    }
+
+    /** How long ago something was, or its day once that says more: "2 hours
+     *  ago", "Nov 3". */
+    function sinceText(iso) {
+      const ms = now() - Date.parse(iso);
+      return ms < 30 * DAY ? ago(ms) : dateText(iso);
     }
 
     function whenText(iso) {
@@ -1903,7 +1933,7 @@
           say(`Nudged ${p}.`);
           await render();
         }, nudge));
-        return tag(r, checking(r) ? "done, to be checked" : "asked " + ago(now() - Date.parse(r.asked_at)), null, [nudge, edit(r)]);
+        return tag(r, checking(r) ? "done, to be checked" : "asked " + sinceText(r.asked_at), null, [nudge, edit(r)]);
       });
       const toDo = by("todo", "asked_at").map((r) => tag(r, [el("span", { class: "go" }, "yes"), `, once this is done${r.todo_check ? ` and ${p} checked it` : ""}`],
         null, null, todoList(r, () => render())));
@@ -1917,6 +1947,7 @@
       const open = approved.length + toDo.length + waiting.length + cooling.length + parked.length;
       const subs = d.subs || [];
       return show(
+        pageName("Mine"),
         setup,
         // the one with a deadline first
         keepingIt(d.returns_due || []),
@@ -1946,6 +1977,7 @@
       const p = partnerName();
       const row = (path, name, about) => nav(BASE + path, el("span", { class: "k" }, name, el("small", {}, about)), { class: "setting" });
       return show(
+        pageName("More"),
         el("nav", { class: "panel", "aria-label": "Looking back and ahead" },
           row("/wants", "Things you want", "a list to keep, without asking"),
           row("/history", "History", "what was asked for, and how it ended"),
@@ -2028,7 +2060,7 @@
     }
 
     function sub(r, who) {
-      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}asked ${ago(now() - Date.parse(r.asked_at))}`);
+      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}asked ${sinceText(r.asked_at)}`);
     }
 
     /** A button to the shop, for a request with a link (NOD-13): green once
@@ -2386,7 +2418,7 @@
       const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents, r.every),
-        el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
+        el("h2", { class: "name" }, nav(`${BASE}/r/${r.id}`, r.title)),
         sub(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
         shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render(), mine)));
@@ -2420,6 +2452,7 @@
           r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null], null, give);
       });
       return show(
+        pageName("To decide"),
         d.partner_no_buy ? el("section", { class: "group summary" }, noBuyLine(d.partner_no_buy, p)) : null,
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
           : el("p", { class: "empty" }, "Nothing to decide."),
@@ -2856,7 +2889,7 @@
         const w = d.wants.find((x) => String(x.id) === want);
         // asked for, or removed, by now
         if (!w) return go(BASE + "/wants", true);
-        return show(nav(BASE + "/wants", "back", { class: "back" }),
+        return show(nav(BASE + "/wants", "back", { class: "back" }), pageName("Ask"),
           askForm(rr, { start: { ...wantFields(w), why: w.note || "", want } }));
       }
       const shared = sharedAsk(route.params);
@@ -2866,7 +2899,7 @@
         keepDraft(null);
         render();
       });
-      return show(nav(HOME, "back", { class: "back" }),
+      return show(nav(HOME, "back", { class: "back" }), pageName("Ask"),
         draft ? el("p", { class: "resumed" }, "Picked up where you left off.", over) : null,
         askForm(rr, { start: shared || draft }));
     }
@@ -3019,7 +3052,8 @@
 
     /** Put the form to change my request `r` where its card is (NOD-15). */
     async function editForm(r, wrap) {
-      const rr = await api("GET", "/rules");
+      const rr = await load("/rules");
+      if (!rr) return;
       // a form, not a card: without the card's shadow
       wrap.className = "";
       wrap.replaceChildren(askForm(rr, { r }));
@@ -3079,7 +3113,8 @@
           // it comes back by itself, so this is for asking sooner
           if (r.state === "parked") extras.append(nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn small" }));
         } else if (r.state === "approved") {
-          const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents), "aria-label": "What it cost" });
+          const costs = r.every ? `What it costs a ${r.every}` : "What it cost";
+          const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents), "aria-label": costs });
           const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
           const costHint = "Type what it cost, like 32 or 31.99.";
           const sendBack = button("send it back", "dusk", (b) => {
@@ -3117,7 +3152,7 @@
           // and a purchase may be returnable for a while (NOD-61)
           const back = r.every ? null : input({ type: "date", min: dayValue(1), max: dayValue(365) });
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
-            el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
+            el("p", { class: "tell", "aria-hidden": "true" }, costs), el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
             first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null,
             back ? field("Last day to return it", back, "optional; nod asks 3 days before whether you're keeping it") : null);
           // the way to the shop comes first, and is the green one
@@ -3277,7 +3312,7 @@
       wrap.append(el("article", { class: "card " + look(r) },
         el("span", { class: "state " + look(r) }, stateText(r)),
         bigPrice(currentCents(r), r.every),
-        el("h3", {}, r.title),
+        el("h1", { class: "name" }, r.title),
         sub(r, r.mine ? null : r.requester),
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
         r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
@@ -3727,7 +3762,7 @@
         }, end));
         // each acts in one household
         const where = homes.length > 1 && g.here !== undefined ? (g.with ? `with ${g.with}, ` : "without a partner, ") : "";
-        return el("div", { class: "setting" }, el("span", { class: "k" }, g.name, el("small", {}, where + "used " + ago(now() - Date.parse(g.last_used)))), end);
+        return el("div", { class: "setting" }, el("span", { class: "k" }, g.name, el("small", {}, where + "used " + sinceText(g.last_used))), end);
       });
       return el("section", { class: "group", id: "agents" }, el("h2", {}, "Agents", el("small", {}, "apps that use nod for you")),
         rows.length ? el("div", { class: "panel" }, rows) : null,
@@ -3864,7 +3899,7 @@
       if (pending && on) {
         const code = input({ name: "code", maxlength: "20", autocapitalize: "none", spellcheck: "false", autocomplete: "one-time-code", required: true });
         const confirm = form("email-confirm-form", el("p", {}, `nod sent a code to ${pending}. If it doesn't come, look in spam.`),
-          field("Code", code), button("confirm address"));
+          field("Code", code, CODE_HINT), button("confirm address"));
         send(confirm, async () => {
           await api("POST", "/account/email/confirm", { code: code.value });
           await render();
@@ -4019,8 +4054,8 @@
         }, nameForm.querySelector("button"));
       });
       const pw = el("form", { class: "form", id: "password-form" },
-        field("Current password", input({ name: "current", type: "password", autocomplete: "current-password" })),
-        field("New password", input({ name: "new", type: "password", minlength: "8", autocomplete: "new-password" }), PASSWORD_HINT),
+        field("Current password", input({ name: "current", type: "password", autocomplete: "current-password", required: true })),
+        field("New password", input({ name: "new", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
         el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "save new password")));
       pw.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -4040,7 +4075,7 @@
           say("Signed out.");
           await render();
         }, end));
-        return el("div", { class: "setting" }, el("span", { class: "k" }, deviceName(d.agent), el("small", {}, "used " + ago(now() - Date.parse(d.last_used)))), end);
+        return el("div", { class: "setting" }, el("span", { class: "k" }, deviceName(d.agent), el("small", {}, "used " + sinceText(d.last_used))), end);
       }));
       const others = el("button", { class: "btn small quiet", type: "button", hidden: a.devices.length < 2 }, "sign out everywhere else");
       others.addEventListener("click", () => act(async () => {
@@ -4603,6 +4638,14 @@
       return untouched() ? render(true) : undefined;
     }
 
+    /** The worker says that a push came in, or where a tap on a notification
+     *  leads, which it waits to hear is taken care of. */
+    function heard({ data, ports }) {
+      if (!data || data.type !== "open") return refresh();
+      ports[0].postMessage("going");
+      return leaving() ? go(data.url) : undefined;
+    }
+
     /** What waits for me in my other households, as it is now. */
     async function countOthers() {
       const m = await load("/me").catch(() => null);
@@ -4616,7 +4659,7 @@
       if (acting) return false;
       const view = $("view");
       const active = doc.activeElement;
-      if (active && active !== doc.body && view.contains(active)) return false;
+      if (active && active !== view && view.contains(active)) return false;
       if (view.querySelector(".drawer:not([hidden]), #ask-form")) return false;
       const comment = $("comment");
       return !(comment && comment.value);
@@ -4648,9 +4691,8 @@
         e.preventDefault();
         offered(e);
       });
-      // the worker says when a push came in
       const sw = win.navigator.serviceWorker;
-      if (sw && sw.addEventListener) on(sw, "message", refresh);
+      if (sw && sw.addEventListener) on(sw, "message", heard);
       ticker = win.setInterval(refresh, REFRESH_MS);
       await render();
     }

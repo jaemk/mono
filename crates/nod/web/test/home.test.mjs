@@ -226,6 +226,57 @@ test("the page dims while the next one loads, but not for a refresh", async (t) 
   assert.equal(busy(), null);
 });
 
+test("a new page is named and gets the focus, and a refresh leaves it alone (NOD-30)", async (t) => {
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ mine: MINE, decide: [theirs()] })],
+    "GET /nod/api/requests/3": [200, MINE[2]],
+    "GET /nod/api/requests/404": [404, { code: "not_found", message: "not found" }],
+  } });
+  t.after(page.stop);
+  const view = page.$("view");
+  const heading = () => [view.getAttribute("aria-label"), page.qa("#view h1").map((h) => h.textContent)];
+  const focused = () => page.doc.activeElement === view;
+  // the first is read from its top without it
+  assert.equal(focused(), false);
+  assert.deepEqual(heading(), ["Mine", ["Mine"]]);
+  for (const [path, name] of [["/nod/decide", "To decide"], ["/nod/ask", "Ask"], ["/nod/more", "More"], ["/nod/settings", "Settings"], ["/nod/r/3", "Kindle Scribe"]]) {
+    page.doc.activeElement.blur();
+    await page.app.go(path);
+    assert.deepEqual(heading(), [name, [name]], path);
+    assert.ok(focused(), path);
+  }
+  // one without a heading is still nod's
+  await page.app.go("/nod/r/404");
+  assert.equal(view.getAttribute("aria-label"), "nod");
+
+  // having it isn't being in the middle of something
+  await page.app.go("/nod/decide");
+  const asked = page.callsTo("GET /nod/api/home").length;
+  page.route("GET /nod/api/home", [200, home({ decide: [theirs({ title: "Bread machine" })] })]);
+  await page.app.refresh();
+  assert.equal(page.callsTo("GET /nod/api/home").length, asked + 1);
+  assert.match(page.text(), /Bread machine/);
+  // and what they moved to since stays where they are
+  page.q('#tabs [data-tab="ask"]').focus();
+  await page.app.refresh();
+  assert.equal(page.doc.activeElement, page.q('#tabs [data-tab="ask"]'));
+});
+
+test("a request that waited for months says the day it was asked", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: [
+    req({ id: 3, title: "Kindle Scribe", asked_at: at(-29 * D) }), req({ id: 4, title: "Keyboard", asked_at: at(-43 * D) })] })] } });
+  t.after(page.stop);
+  assert.match(page.text('.tag-wrap[data-id="3"]'), /asked 29 days ago/);
+  assert.match(page.text('.tag-wrap[data-id="4"]'), /asked Nov 3/);
+});
+
+test("a price is read as one number", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: [req({ id: 3, price_cents: 3250 })] })] } });
+  t.after(page.stop);
+  const price = page.q('.tag-wrap[data-id="3"] .price');
+  assert.deepEqual([price.getAttribute("role"), price.getAttribute("aria-label")], ["img", "$32.50"]);
+});
+
 test("what happens soonest comes first in each group", async (t) => {
   const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: [...MINE,
     req({ id: 6, title: "Drill", state: "cooling", decide_after: at(H) }),

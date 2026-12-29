@@ -615,6 +615,7 @@ test("the account page changes the password", async (t) => {
   await page.click("change password");
   assert.equal(page.$("password-form").hidden, false);
   assert.equal(page.doc.activeElement.name, "current");
+  assert.equal(page.$("password-form").checkValidity(), false);
   page.$("password-form").elements.current.value = "old one!";
   page.$("password-form").elements.new.value = "new one!!";
   await page.submit("#password-form");
@@ -683,7 +684,7 @@ test("an email address is added with the code sent to it", async (t) => {
   await page.submit("#email-form");
   assert.deepEqual(page.last("POST /nod/api/account/email").body, { address: "me@mail.test", password: "correct horse" });
   assert.equal(page.toast(), "Code sent.");
-  assert.match(page.text("#email-confirm-form"), /^nod sent a code to me@mail.test./);
+  assert.match(page.text("#email-confirm-form"), /^nod sent a code to me@mail.test..* Code .*two groups of four letters and digits/);
   // for when it was typed wrong
   assert.equal(page.$("email-form").hidden, true);
   await page.click("use another address");

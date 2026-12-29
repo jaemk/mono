@@ -11,6 +11,8 @@
   const BASE = self.location.pathname.replace(/\/sw\.js$/, "");
   const HOME = BASE || "/";
   const API = BASE + "/api";
+  // how long an open page has to say that it goes where a tap leads
+  const ANSWER_MS = 700;
   const LOOK = { icon: BASE + "/static/icon-192.png", badge: BASE + "/static/badge-96.png" };
 
   function show(title, options) {
@@ -127,13 +129,33 @@
     await tellPages();
   }
 
+  /** Whether `path` is one of nod's. */
+  function ours(path) {
+    return path === HOME || path.startsWith(BASE + "/");
+  }
+
+  /** Have the page in `w` go to `url` itself, which asks first about what
+   *  isn't saved on it: whether it answered. The public page doesn't, nor
+   *  does one from before a deploy. */
+  function tell(w, url) {
+    return new Promise((resolve) => {
+      const { port1, port2 } = new self.MessageChannel();
+      const wait = self.setTimeout(() => resolve(false), ANSWER_MS);
+      port1.onmessage = () => {
+        self.clearTimeout(wait);
+        resolve(true);
+      };
+      w.postMessage({ type: "open", url }, [port2]);
+    });
+  }
+
   async function open(url) {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const w of windows) {
-      if (new URL(w.url).pathname.startsWith(HOME)) {
+      if (ours(new URL(w.url).pathname)) {
         try {
           await w.focus();
-          await w.navigate(url);
+          if (!(await tell(w, url))) await w.navigate(url);
           return;
         } catch (e) {
           // a window this worker doesn't control can't be navigated

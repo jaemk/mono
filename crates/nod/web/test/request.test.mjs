@@ -514,6 +514,20 @@ test("an open request of mine is edited in place", async (t) => {
   assert.equal(page.toast(), "Saved.");
 });
 
+test("a request left while its form loads is not drawn over the next page", async (t) => {
+  let release;
+  const page = await boot({ path: "/nod/r/10", routes: { "GET /nod/api/requests/10": [200, req()] } });
+  t.after(page.stop);
+  page.route("GET /nod/api/rules", () => new Promise((r) => (release = r)));
+  await page.click("edit");
+  await page.app.go("/nod/decide");
+  release([200, rules()]);
+  await flush();
+  assert.equal(page.path(), "/nod/decide");
+  assert.equal(page.$("ask-form"), null);
+  assert.equal(page.toast(), null);
+});
+
 test("withdrawing asks first", async (t) => {
   const r = req({ state: "waiting" });
   const page = await boot({ path: "/nod/r/10", confirmAnswer: false, routes: {
@@ -548,6 +562,8 @@ test("an approved request is marked bought at what it cost", async (t) => {
   await page.click("I bought it");
   const drawer = page.q('[data-drawer="bought"]');
   assert.equal(drawer.hidden, false);
+  assert.match(page.text('[data-drawer="bought"]'), /^What it cost save/);
+  assert.equal(drawer.querySelector("input").getAttribute("aria-label"), "What it cost");
   assert.equal(drawer.querySelector("input").value, "180");
   drawer.querySelector("input").value = "nope";
   await page.click("save", drawer);

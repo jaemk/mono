@@ -24,7 +24,7 @@
 .try .card { transform-origin: 29px 43px; }
 
 .answer { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 18px; }
-.answer .btn { position: relative; padding-inline: 6px; }
+.answer .btn { position: relative; padding-inline: 6px; white-space: nowrap; }
 .answer input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .answer .btn:has(:focus-visible) { outline: 3px solid var(--dusk); outline-offset: 2px; }
 /* the one picked stands out, and yes no more than the others once it isn't */

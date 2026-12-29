@@ -125,6 +125,7 @@ test("an approved subscription is started, paid now or when a trial ends", async
   t.after(p.stop);
   assert.match(p.text(".state"), /left to start$/);
   await p.click("I started it");
+  assert.match(p.text('[data-drawer="bought"]'), /^What it costs a year save/);
   await p.click("save");
   assert.deepEqual(p.last("POST /nod/api/requests/10/bought").body, { actual_cents: 4000 });
   assert.equal(p.toast(), "Started.");

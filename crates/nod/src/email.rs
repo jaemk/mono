@@ -551,12 +551,15 @@ pub fn tell_password(state: &State, member: i64) {
 fn tell_moved(state: &State, member: i64, address: String) {
     let state = state.clone();
     tokio::spawn(async move {
-        let text = "This address was just taken off a nod account, so codes to set its password \
-                    don't come here anymore.\n\n\
-                    If that wasn't you, sign in to nod and change your password, then add the \
-                    address again.";
+        let text = format!(
+            "This address was just taken off a nod account, so codes to set its password don't \
+             come here anymore.\n\n\
+             If that wasn't you, sign in at {} and change your password, then add the address \
+             again.",
+            state.site.url("/account")
+        );
         let subject = "Your address was taken off nod";
-        notice(&state, member, &address, subject, text).await;
+        notice(&state, member, &address, subject, &text).await;
     });
 }
 
