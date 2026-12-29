@@ -54,8 +54,8 @@ run it after changing one.
 postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
 with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
-14 days of threeway's puzzles are left. `.github/workflows/backup-check.yml` does the same when
-`kom-db` has no good backup from the last 26 hours (`spec/database.md`), or when the watcher is gone.
+14 days of threeway's puzzles are left. `.github/workflows/watch-check.yml` does the same when
+the watcher is gone.
 Fly deploys every push to main (the app's GitHub integration), so merging a PR is the release.
 
 `watch/` is another Fly app, `kom-watch`, which emails and starts a Claude session when a site or the
