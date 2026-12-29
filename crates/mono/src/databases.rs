@@ -1,6 +1,6 @@
 //! Whether each site's database answers, for the watcher (WATCH-1).
 
-use crate::CONFIG;
+use crate::{startup::Waiting, CONFIG};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use common::db::DbPool;
 use std::{
@@ -20,13 +20,16 @@ type Answers = BTreeMap<&'static str, bool>;
 
 struct Databases {
     sites: Vec<(&'static str, DbPool)>,
+    waiting: Waiting,
     last: Mutex<Option<(Instant, Answers)>>,
 }
 
-/// `/status/databases`, about `sites`: their names and pools.
-pub fn router<S>(sites: Vec<(&'static str, DbPool)>) -> Router<S> {
+/// `/status/databases`, about `sites`: their names and pools. One that is `waiting` isn't fine
+/// though its database may answer, as its migrations can have failed.
+pub fn router<S>(sites: Vec<(&'static str, DbPool)>, waiting: Waiting) -> Router<S> {
     let databases = Arc::new(Databases {
         sites,
+        waiting,
         last: Mutex::new(None),
     });
     Router::new()
@@ -56,7 +59,8 @@ impl Databases {
         }
         let mut asked = JoinSet::new();
         for (name, db) in self.sites.clone() {
-            asked.spawn(async move { (name, common::db::writable(&db, LONGEST).await) });
+            let waits = self.waiting.has(name);
+            asked.spawn(async move { (name, !waits && common::db::writable(&db, LONGEST).await) });
         }
         let answers: Answers = asked.join_all().await.into_iter().collect();
         *last = Some((Instant::now(), answers.clone()));

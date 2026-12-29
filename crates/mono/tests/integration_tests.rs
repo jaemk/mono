@@ -2,19 +2,29 @@ use axum::http::{header, StatusCode};
 use axum::Router;
 use axum_extra::extract::cookie::Cookie;
 use axum_test::TestServer;
-use mono::{app, CONFIG};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use mono::{
+    app,
+    startup::{self, Pace, Site, Waiting},
+    AppState, CONFIG,
+};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 
-/// Build the full app using ephemeral config loaded from the current
-/// environment (set by bin/test-db.sh during `make test`).
-async fn get_server() -> TestServer {
+fn set_workspace_root() {
     let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent() // crates/
         .unwrap()
         .parent() // workspace root
         .unwrap();
     std::env::set_current_dir(workspace_root).unwrap();
+}
+
+/// Build the full app using ephemeral config loaded from the current
+/// environment (set by bin/test-db.sh during `make test`).
+async fn get_server() -> TestServer {
+    set_workspace_root();
 
     let spot_state = spot::service::init(spot::Config::load())
         .await
@@ -44,15 +54,16 @@ async fn get_server() -> TestServer {
         .await
         .expect("failed to initialize tidepool state");
 
-    TestServer::new(app(
+    let state = AppState {
         spot_state,
         paste_state,
-        Some(mapour_state),
-        Some(komino_state),
-        Some(nod_state),
-        Some(threeway_state),
-        Some(tidepool_state),
-    ))
+        mapour_state: Some(mapour_state),
+        komino_state: Some(komino_state),
+        nod_state: Some(nod_state),
+        threeway_state: Some(threeway_state),
+        tidepool_state: Some(tidepool_state),
+    };
+    TestServer::new(app(state, &Waiting::default()))
 }
 
 #[tokio::test]
@@ -81,14 +92,14 @@ async fn test_every_site_with_a_database_says_whether_it_answers() {
 }
 
 fn databases(sites: Vec<(&'static str, common::db::DbPool)>) -> TestServer {
-    TestServer::new(mono::databases::router::<()>(sites))
+    TestServer::new(mono::databases::router::<()>(sites, Waiting::default()))
 }
 
 #[tokio::test]
 async fn test_databases_that_are_gone_or_only_read_are_not_ok() {
     use sqlx::postgres::PgPoolOptions;
     let url = threeway::Config::load().database_url;
-    let good = common::db::init_pool(&url).await.unwrap();
+    let good = common::db::init_pool(&url).unwrap();
     let read_only = common::db::connect_options(&url)
         .unwrap()
         .options([("default_transaction_read_only", "on")]);
@@ -114,13 +125,353 @@ async fn test_databases_that_are_gone_or_only_read_are_not_ok() {
 #[tokio::test]
 async fn test_asking_often_does_not_ask_the_databases_again() {
     let url = threeway::Config::load().database_url;
-    let db = common::db::init_pool(&url).await.unwrap();
+    let db = common::db::init_pool(&url).unwrap();
     let server = databases(vec![("one", db.clone())]);
     server.get("/status/databases").await.assert_status_ok();
     // it would not be ok if it was asked now
     db.close().await;
     server.get("/status/databases").await.assert_status_ok();
     assert!(!common::db::writable(&db, std::time::Duration::from_secs(1)).await);
+}
+
+const QUICK: Pace = Pace {
+    away: Duration::from_millis(200),
+    most: Duration::from_secs(60),
+    first: Duration::from_millis(20),
+    later: Duration::from_millis(50),
+    broken: Duration::from_millis(50),
+};
+
+/// `url` by way of a door, which drops who comes while it isn't `open`, as Fly's proxy does when
+/// the database behind it is gone.
+async fn through_a_door(url: &str, open: &Arc<AtomicBool>) -> String {
+    let (user, rest) = url.split_once('@').unwrap();
+    let (to, database) = rest.split_once('/').unwrap();
+    let door = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    let (to, open) = (to.to_string(), open.clone());
+    tokio::spawn(async move {
+        loop {
+            let (mut from, _) = door.accept().await.unwrap();
+            if open.load(Ordering::SeqCst) {
+                let to = to.clone();
+                tokio::spawn(async move {
+                    let mut to = TcpStream::connect(to).await.unwrap();
+                    tokio::io::copy_bidirectional(&mut from, &mut to).await.ok();
+                });
+            }
+        }
+    });
+    format!("{user}@127.0.0.1:{port}/{database}")
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer() {
+    set_workspace_root();
+    let open = Arc::new(AtomicBool::new(false));
+    let mut spot = spot::Config::load();
+    spot.db_url = through_a_door(&spot.db_url, &open).await;
+    let mut paste = paste::Config::load();
+    paste.database_url = through_a_door(&paste.database_url, &open).await;
+    let mut mapour = mapour::Config::load();
+    mapour.database_url = through_a_door(&mapour.database_url, &open).await;
+    let mut komino = komino::Config::load();
+    komino.database_url = through_a_door(&komino.database_url, &open).await;
+    let mut nod = nod::Config::load();
+    nod.database_url = through_a_door(&nod.database_url, &open).await;
+    nod.own_origin = "https://needanod.test".to_string();
+    let mut threeway = threeway::Config::load();
+    threeway.database_url = through_a_door(&threeway.database_url, &open).await;
+    let mut tidepool = tidepool::Config::load();
+    tidepool.database_url = through_a_door(&tidepool.database_url, &open).await;
+    // it measures once it is open, and not at the real sources
+    for source in [
+        &mut tidepool.weather_url,
+        &mut tidepool.gauge_url,
+        &mut tidepool.buoy_url,
+    ] {
+        *source = "http://127.0.0.1:1".to_string();
+    }
+
+    let nod = nod::service::init(nod).await.unwrap();
+    let state = AppState {
+        spot_state: spot::service::init(spot).await.unwrap(),
+        paste_state: paste::service::init(paste).await.unwrap(),
+        mapour_state: Some(mapour::service::init(mapour).await.unwrap()),
+        komino_state: Some(komino::service::init(komino).await.unwrap()),
+        nod_state: Some(nod.clone()),
+        threeway_state: Some(threeway::service::init(threeway).await.unwrap()),
+        tidepool_state: Some(tidepool::service::init(tidepool).await.unwrap()),
+    };
+    let sites = state.sites();
+    let names: Vec<_> = sites.iter().map(|site| site.name).collect();
+    assert_eq!(names.len(), 7);
+    let pools: Vec<_> = sites.iter().map(|s| (s.name, s.db.clone())).collect();
+    let waiting = Waiting::on(&sites);
+    let server = TestServer::new(mono::with_nod(app(state, &waiting), &nod, &waiting));
+    // each its own, as an answer is given again for a while
+    let databases = || {
+        TestServer::new(mono::databases::router::<()>(
+            pools.clone(),
+            waiting.clone(),
+        ))
+    };
+    let own = |path: &str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "needanod.test")
+            .add_header(header::ACCEPT, "text/html")
+    };
+
+    startup::run(sites, waiting.clone(), Some("migrations".into()), QUICK)
+        .await
+        .unwrap();
+    for path in ["/", "/status", "/tick", "/flip", "/threeway/", "/tidepool/"] {
+        server.get(path).await.assert_status_ok();
+    }
+    let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/nod"];
+    let from_databases = ["/threeway/api/days", "/tidepool/api/inputs?from=0&to=3600"];
+    for path in sites_pages
+        .iter()
+        .chain(&from_databases)
+        .chain(&NOD_WELL_KNOWN)
+    {
+        let response = server.get(path).await;
+        response.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        response.assert_header(header::RETRY_AFTER, "10");
+        response.assert_header(header::CACHE_CONTROL, "no-store");
+        assert_eq!(response.json::<serde_json::Value>()["code"], 503, "{path}");
+    }
+    for page in [
+        own("/").await,
+        server
+            .get("/spot")
+            .add_header(header::ACCEPT, "text/html")
+            .await,
+    ] {
+        page.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        assert!(page.text().contains("<h1>Back soon</h1>"));
+    }
+    let answer = databases().get("/status/databases").await;
+    answer.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+    let said: serde_json::Value = answer.json();
+    assert!(
+        names.iter().all(|name| said["sites"][name] == false),
+        "{said}"
+    );
+
+    open.store(true, Ordering::SeqCst);
+    let opened = async {
+        while names.iter().any(|name| waiting.has(name)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), opened)
+        .await
+        .expect("they open");
+    for path in sites_pages.iter().chain(&from_databases) {
+        let response = server.get(path).await;
+        match *path {
+            // its pages are at its own host
+            "/nod" => response.assert_status(StatusCode::PERMANENT_REDIRECT),
+            _ => response.assert_status_ok(),
+        };
+    }
+    own("/").await.assert_status_ok();
+    databases()
+        .get("/status/databases")
+        .await
+        .assert_status_ok();
+}
+
+/// A site named `name`, and whether it was started.
+fn site(name: &'static str, url: &str, needed: bool) -> (Site, Arc<AtomicBool>) {
+    let started = Arc::new(AtomicBool::new(false));
+    let start = started.clone();
+    let db = common::db::init_pool(url).unwrap();
+    let start = move || start.store(true, Ordering::SeqCst);
+    (Site::new(name, &db, needed, start), started)
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_a_site_opens_once_its_migrations_are_applied() {
+    set_workspace_root();
+    let url = paste::Config::load().database_url;
+    let db = common::db::init_pool(&url).unwrap();
+    let is_there = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'pastes' AND column_name = 'date_queued')",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap()
+    };
+    let reverted = std::process::Command::new("migrant")
+        .args(["apply", "--down"])
+        .current_dir("migrations/paste")
+        .status()
+        .unwrap();
+    assert!(reverted.success() && !is_there().await);
+
+    let (paste, started) = site("paste", &url, true);
+    let sites = vec![paste];
+    let waiting = Waiting::on(&sites);
+    startup::run(sites, waiting.clone(), Some("migrations".into()), QUICK)
+        .await
+        .unwrap();
+    assert!(is_there().await);
+    assert!(!waiting.has("paste") && started.load(Ordering::SeqCst));
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_a_broken_site_that_is_needed_stops_the_start() {
+    let good = threeway::Config::load().database_url;
+    let (server, _) = good.rsplit_once('/').unwrap();
+    let missing = format!("{server}/no_such_database");
+    // one that isn't, and one whose settings can't be read
+    let migrations = std::env::temp_dir().join(format!("mono-startup-{}", std::process::id()));
+    std::fs::create_dir_all(migrations.join("unreadable")).unwrap();
+    std::fs::write(migrations.join("unreadable/Migrant.toml"), "= what").unwrap();
+    for (name, url, migrations, why) in [
+        ("missing", &missing, None, "does not exist"),
+        (
+            "nowhere",
+            &good,
+            Some(migrations.clone()),
+            "migrant setup in ",
+        ),
+        (
+            "unreadable",
+            &good,
+            Some(migrations.clone()),
+            "migrant setup: ",
+        ),
+    ] {
+        let (needed, started) = site(name, url, true);
+        let sites = vec![needed];
+        let waiting = Waiting::on(&sites);
+        let said = startup::run(sites, waiting.clone(), migrations.clone(), QUICK)
+            .await
+            .unwrap_err();
+        assert!(
+            said.starts_with(&format!("{name}: ")) && said.contains(why),
+            "{said}"
+        );
+        assert!(waiting.has(name) && !started.load(Ordering::SeqCst));
+
+        // one that isn't stays shut
+        let (other, started) = site(name, url, false);
+        let sites = vec![other];
+        let waiting = Waiting::on(&sites);
+        startup::run(sites, waiting.clone(), migrations, QUICK)
+            .await
+            .unwrap();
+        assert!(waiting.has(name) && !started.load(Ordering::SeqCst));
+    }
+    std::fs::remove_dir_all(migrations).unwrap();
+
+    // and the others open
+    let (missing, _) = site("missing", &missing, false);
+    let (fine, started) = site("fine", &good, true);
+    let sites = vec![missing, fine];
+    let waiting = Waiting::on(&sites);
+    startup::run(sites, waiting.clone(), None, QUICK)
+        .await
+        .unwrap();
+    assert!(waiting.has("missing") && !waiting.has("fine"));
+    assert!(started.load(Ordering::SeqCst));
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_it_does_not_wait_forever_for_a_site() {
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let (one, _) = site(
+        "one",
+        &format!("postgres://nobody@127.0.0.1:{port}/none"),
+        true,
+    );
+    let sites = vec![one];
+    let waiting = Waiting::on(&sites);
+    let most = Duration::from_millis(100);
+    let run = startup::run(sites, waiting.clone(), None, Pace { most, ..QUICK });
+    tokio::time::timeout(Duration::from_secs(3), run)
+        .await
+        .expect("it goes on")
+        .unwrap();
+    assert!(waiting.has("one"));
+}
+
+/// The program as the image starts it, listening at `port`, with `url` for spot's database.
+fn program(port: u16, url: &str) -> tokio::process::Command {
+    set_workspace_root();
+    let mut program = tokio::process::Command::new(env!("CARGO_BIN_EXE_mono"));
+    program
+        .env("SKIP_DOT_ENV", "true")
+        .env("HOST", "127.0.0.1")
+        .env("PORT", port.to_string())
+        .env("LOG_LEVEL", "warn,mono=info")
+        .env("MIGRATE", "true")
+        .env("SPOT_DATABASE_URL", url)
+        .env("NOD_ENABLED", "true")
+        .env("KOMINO_ENABLED", "true")
+        .env("KOMINO_SIGNING_KEY", "k".repeat(32))
+        .env("KOMINO_ECDH_KEY", format!("00{}", "11".repeat(65)))
+        .env("THREEWAY_ENABLED", "true")
+        .env("TIDEPOOL_ENABLED", "true");
+    // not at the real sources
+    for source in ["WEATHER", "GAUGE", "BUOY"] {
+        program.env(format!("TIDEPOOL_{source}_URL"), "http://127.0.0.1:1");
+    }
+    program
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    program
+}
+
+/// DB-7
+#[tokio::test]
+async fn test_the_program_starts_with_a_database_away_and_not_with_one_that_is_missing() {
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+
+    // nothing listens there
+    let away = "postgres://nobody@127.0.0.1:1/none";
+    let _running = program(port, away).spawn().unwrap();
+    let status = |path: &'static str| async move {
+        let answer = reqwest::get(format!("http://127.0.0.1:{port}{path}")).await;
+        answer.map(|answer| answer.status().as_u16()).ok()
+    };
+    let started = async {
+        while status("/status").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), started)
+        .await
+        .expect("it listens");
+    assert_eq!(status("/").await, Some(200));
+    assert_eq!(status("/spot").await, Some(503));
+    for path in ["/paste", "/komino", "/threeway/api/days"] {
+        assert_eq!(status(path).await, Some(200), "{path}");
+    }
+
+    let good = spot::Config::load().db_url;
+    let (server, _) = good.rsplit_once('/').unwrap();
+    let ended = program(port, &format!("{server}/no_such_database")).output();
+    let ended = tokio::time::timeout(Duration::from_secs(60), ended)
+        .await
+        .expect("it ends")
+        .unwrap();
+    assert_eq!(ended.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&ended.stdout);
+    assert!(said.contains("can't start: spot: "), "{said}");
 }
 
 #[tokio::test]
@@ -666,7 +1017,7 @@ async fn test_nod_has_its_own_host() {
     };
     let state = nod::service::init(config).await.unwrap();
     let rest = Router::new().fallback(|| async { "another site" });
-    let server = TestServer::new(mono::with_nod(rest, &state));
+    let server = TestServer::new(mono::with_nod(rest, &state, &Waiting::default()));
     let at = |host: &'static str, path: &str| server.get(path).add_header(header::HOST, host);
 
     // the public page to someone signed out, and the app (NOD-77)
@@ -704,7 +1055,7 @@ async fn test_nod_has_its_own_host() {
     };
     let state = nod::service::init(none).await.unwrap();
     let rest = Router::new().fallback(|| async { "another site" });
-    let server = TestServer::new(mono::with_nod(rest, &state));
+    let server = TestServer::new(mono::with_nod(rest, &state, &Waiting::default()));
     let page = server
         .get("/")
         .add_header(header::HOST, "needanod.test")
@@ -869,12 +1220,7 @@ fn test_production_logs_what_the_sites_it_enables_say() {
 /// of the app still works.
 #[tokio::test]
 async fn test_mapour_disabled() {
-    let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    std::env::set_current_dir(workspace_root).unwrap();
+    set_workspace_root();
 
     let spot_state = spot::service::init(spot::Config::load())
         .await
@@ -882,7 +1228,16 @@ async fn test_mapour_disabled() {
     let paste_state = paste::service::init(paste::Config::load())
         .await
         .expect("failed to initialize paste state");
-    let server = TestServer::new(app(spot_state, paste_state, None, None, None, None, None));
+    let state = AppState {
+        spot_state,
+        paste_state,
+        mapour_state: None,
+        komino_state: None,
+        nod_state: None,
+        threeway_state: None,
+        tidepool_state: None,
+    };
+    let server = TestServer::new(app(state, &Waiting::default()));
 
     server
         .get("/mapour")

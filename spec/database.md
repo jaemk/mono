@@ -8,7 +8,7 @@ and user. It takes over from the Fly app `kom-db`, which stays, read only, as th
 
 ### DB-4
 A site has one setting, the secret `<NAME>_DATABASE_URL`, for its pool and for its migrations
-(`bin/start.sh`). `bin/site-db.sh NAME` creates the database and the user, and stages the secret.
+(`migrations/<name>`). `bin/site-db.sh NAME` creates the database and the user, and stages the secret.
 Every user can read and write every database, as Fly has no narrower role. The user tells who is
 connected and keeps nobody out.
 
@@ -18,11 +18,28 @@ timeouts belong to a session. Postgres takes 112 connections and needs about 20 
 pools and dedicated connections are at most 34. A pool replaces a connection after 10 minutes and
 closes one that nothing used for 5, before Fly's proxy does.
 
+### DB-7
+The program starts without its databases (`crates/mono/src/startup.rs`). For each site, all at the same
+time, it asks the database whether it takes writes, applies the site's migrations (one site after the
+other, and only with `MIGRATE=true`, which the image sets), begins the site's background work, and opens
+the site. It listens once that is done, or for ten seconds when a database is away, and two minutes at most.
+
+A site that isn't open answers 503 with `Retry-After`: a page that says "Back soon" and loads itself again,
+or JSON with `code` and `message` for what doesn't ask for html. threeway and tidepool still give their
+files, and answer so only where they need the database. The program tries again every five seconds, and opens
+the site when it works. Sites without a database don't notice.
+
+A database that answers but turns the site down (its user, password, or name is wrong), or a migration that
+fails, three times in a row, is no passing trouble. The program ends then, so a release that breaks a site
+fails and the old one stays. threeway and tidepool are never needed: they stay shut, and are tried again
+every minute.
+
 ## Backups
 
 ### DB-6
 Fly backs `kom-pg` up by itself, archives its log as it goes, and keeps both for 10 days. `fly mpg restore`
-makes a new cluster from a backup or as of a moment (`watch/runbook.md`). The watcher tells when the last
+makes a new cluster from a backup or as of a moment. That was tried on 2026-12-29 and had every row
+(`watch/runbook.md`, which has the steps). The watcher tells when the last
 good backup is over 26 hours old and when the log isn't archived (`spec/watch.md`, WATCH-2).
 
 ### DB-1, DB-2, DB-3

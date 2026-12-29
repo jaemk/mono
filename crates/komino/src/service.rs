@@ -167,16 +167,18 @@ async fn lead(state: &State) -> Result<(), sqlx::Error> {
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
     let server_key = crate::sealed::ServerKey::from_hex(&config.ecdh_key)?;
-    let db = common::db::init_pool_sized(&config.database_url, POOL_SIZE).await?;
-    info!(" ** Established komino database connection pool **");
-    let state = Arc::new(crate::Resources {
+    let db = common::db::init_pool_sized(&config.database_url, POOL_SIZE)?;
+    Ok(Arc::new(crate::Resources {
         db,
         config,
         hub: Default::default(),
         server_key,
         limiter: Default::default(),
-    });
+    }))
+}
+
+/// Begin the background work, which needs the database.
+pub fn start(state: &State) {
     init_listener(state.clone());
     init_sweeper(state.clone());
-    Ok(state)
 }

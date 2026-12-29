@@ -150,6 +150,32 @@ pub async fn fallback_handler(headers: HeaderMap) -> Response {
         .into_response()
 }
 
+/// How soon to ask a site again that waits for its database, in seconds.
+const SOON: &str = "10";
+
+/// What a site answers while it waits for its database (DB-7): a page that loads itself again, and
+/// what the sites' own scripts show as the reason.
+pub async fn back_soon(headers: HeaderMap) -> Response {
+    let mut body = axum::Json(serde_json::json!({
+        "code": 503,
+        "message": "This site is back soon. Try again in a minute.",
+    }))
+    .into_response();
+    if wants_html(&headers) {
+        let mut context = tera::Context::new();
+        context.insert("seconds", SOON);
+        match TERA.render("back_soon.html", &context) {
+            Ok(page) => body = Html(page).into_response(),
+            Err(e) => tracing::error!("tera render error: {e}"),
+        }
+    }
+    let headers = [
+        (header::RETRY_AFTER, SOON),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    (StatusCode::SERVICE_UNAVAILABLE, headers, body).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

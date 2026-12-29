@@ -16,12 +16,17 @@ const STATEMENT: Duration = Duration::from_secs(5);
 const SOURCE: Duration = Duration::from_secs(15);
 
 pub async fn init(config: Config) -> common::Result<State> {
-    let db = common::db::init_pool_timed(&config.database_url, CONNECTIONS, STATEMENT).await?;
+    let db = common::db::init_pool_timed(&config.database_url, CONNECTIONS, STATEMENT)?;
     let http = reqwest::Client::builder()
         .user_agent("tidepool-web")
         .timeout(SOURCE)
         .build()?;
     Ok(Arc::new(Resources { config, db, http }))
+}
+
+/// Begins the background work, which needs the database.
+pub fn start(state: &State) {
+    readings::init(state.clone());
 }
 
 /// The page's files, and its api when there is a `state`.

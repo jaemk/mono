@@ -351,10 +351,8 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
     if mailer.is_none() {
         info!("nod email is off: no NOD_RESEND_API_KEY or NOD_EMAIL_FROM");
     }
-    let db =
-        common::db::init_pool_timed(&config.database_url, POOL_SIZE, STATEMENT_TIMEOUT).await?;
-    info!(" ** Established nod database connection pool **");
-    let state = State::new(crate::Resources {
+    let db = common::db::init_pool_timed(&config.database_url, POOL_SIZE, STATEMENT_TIMEOUT)?;
+    Ok(State::new(crate::Resources {
         db,
         config,
         limiter: Default::default(),
@@ -368,10 +366,13 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         mailer,
         pushes: Default::default(),
         push,
-    });
+    }))
+}
+
+/// Begin the background work, which needs the database.
+pub fn start(state: &State) {
     if state.config.sweep {
         init_sweeper(state.clone());
     }
     crate::push::init_pusher(state.clone());
-    Ok(state)
 }

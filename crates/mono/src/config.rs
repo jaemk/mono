@@ -13,6 +13,8 @@ pub struct Config {
     pub log_level: String,
     pub log_json: bool,
     pub ssl: bool,
+    // whether to run the sites' migrations before opening them (DB-7)
+    pub migrate: bool,
     // ugh
     pub start_date: Timestamp,
     // IANA zone that decides which calendar day it is
@@ -49,6 +51,7 @@ impl Config {
             log_level: env_or("LOG_LEVEL", "info,sqlx=warn"),
             log_json: env_or("LOG_JSON", "false") == "true",
             ssl: env_or("SSL", "false") == "true",
+            migrate: env_or("MIGRATE", "false") == "true",
             start_date,
             ugh_tz,
         }

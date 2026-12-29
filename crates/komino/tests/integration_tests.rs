@@ -18,6 +18,7 @@ async fn get_state() -> State {
     let state = service::init(Config::load())
         .await
         .expect("failed to initialize komino state");
+    service::start(&state);
     komino::test_utils::clean_komino_db(&state.db).await;
     state
 }

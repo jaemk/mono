@@ -7,6 +7,7 @@ pub mod holidays;
 pub mod homepage;
 pub mod middleware;
 pub mod outside;
+pub mod startup;
 pub mod ugh;
 
 use axum::{
@@ -14,9 +15,10 @@ use axum::{
     http::{header, HeaderValue, Uri},
     middleware as axum_middleware,
     response::Redirect,
-    routing::get,
+    routing::{any, get},
     Router,
 };
+use startup::{Site, Waiting};
 use tera::Tera;
 use tower::Layer;
 use tower_http::{
@@ -63,6 +65,49 @@ pub struct AppState {
     pub komino_state: Option<komino::State>,
     // None when nod is disabled (NOD_ENABLED != true)
     pub nod_state: Option<nod::State>,
+    // None when threeway has no database (THREEWAY_ENABLED != true)
+    pub threeway_state: Option<threeway::State>,
+    // None when the tide pool has no readings (TIDEPOOL_ENABLED != true)
+    pub tidepool_state: Option<tidepool::State>,
+}
+
+impl AppState {
+    /// The sites with a database, for [`startup::run`].
+    pub fn sites(&self) -> Vec<Site> {
+        let (spot, paste) = (self.spot_state.clone(), self.paste_state.clone());
+        let mut sites = vec![
+            Site::new("spot", &spot.pool.clone(), true, move || {
+                spot::service::start(&spot)
+            }),
+            Site::new("paste", &paste.db.clone(), true, move || {
+                paste::service::start(&paste)
+            }),
+        ];
+        if let Some(state) = self.mapour_state.clone() {
+            sites.push(Site::new("mapour", &state.db.clone(), true, move || {
+                mapour::service::start(&state)
+            }));
+        }
+        if let Some(state) = self.komino_state.clone() {
+            sites.push(Site::new("komino", &state.db.clone(), true, move || {
+                komino::service::start(&state)
+            }));
+        }
+        if let Some(state) = self.nod_state.clone() {
+            sites.push(Site::new("nod", &state.db.clone(), true, move || {
+                nod::service::start(&state)
+            }));
+        }
+        if let Some(state) = &self.threeway_state {
+            sites.push(Site::new("threeway", &state.db, false, || {}));
+        }
+        if let Some(state) = self.tidepool_state.clone() {
+            sites.push(Site::new("tidepool", &state.db.clone(), false, move || {
+                tidepool::service::start(&state)
+            }));
+        }
+        sites
+    }
 }
 
 impl FromRef<AppState> for spot::SpotState {
@@ -104,36 +149,30 @@ impl FromRef<AppState> for nod::State {
     }
 }
 
-pub fn app(
-    spot_state: spot::SpotState,
-    paste_state: paste::State,
-    mapour_state: Option<mapour::State>,
-    komino_state: Option<komino::State>,
-    nod_state: Option<nod::State>,
-    // None when threeway has no database (THREEWAY_ENABLED != true)
-    threeway_state: Option<threeway::State>,
-    // None when the tide pool has no readings (TIDEPOOL_ENABLED != true)
-    tidepool_state: Option<tidepool::State>,
-) -> Router {
-    let databases = [
-        Some(("spot", spot_state.pool.clone())),
-        Some(("paste", paste_state.db.clone())),
-        mapour_state.as_ref().map(|s| ("mapour", s.db.clone())),
-        komino_state.as_ref().map(|s| ("komino", s.db.clone())),
-        nod_state.as_ref().map(|s| ("nod", s.db.clone())),
-        threeway_state.as_ref().map(|s| ("threeway", s.db.clone())),
-        tidepool_state.as_ref().map(|s| ("tidepool", s.db.clone())),
-    ];
-    let state = AppState {
-        spot_state,
-        paste_state,
-        mapour_state,
-        komino_state,
-        nod_state,
-    };
+/// All the sites. Those that are `waiting` say that they are back soon.
+pub fn app(state: AppState, waiting: &Waiting) -> Router {
+    let databases = state.sites().into_iter().map(|site| (site.name, site.db));
+    let databases = databases::router(databases.collect(), waiting.clone());
+    let soon = || Router::new().fallback(handlers::back_soon);
+    let threeway = waiting.gate(
+        "threeway",
+        threeway::service::router(state.threeway_state.clone()),
+        files_only(threeway::service::router(None)),
+    );
+    let tidepool = waiting.gate(
+        "tidepool",
+        tidepool::service::router(state.tidepool_state.clone()),
+        files_only(tidepool::service::router(None)),
+    );
     let mut router = Router::new()
-        .nest("/spot", spot::service::router(state.clone()))
-        .nest("/paste", paste::service::router(state.clone()))
+        .nest(
+            "/spot",
+            waiting.gate("spot", spot::service::router(state.clone()), soon()),
+        )
+        .nest(
+            "/paste",
+            waiting.gate("paste", paste::service::router(state.clone()), soon()),
+        )
         .nest("/tick", tick::router())
         .route(
             "/tick/",
@@ -150,8 +189,8 @@ pub fn app(
             }),
         )
         .merge(flip::router())
-        .merge(pages("threeway", threeway::service::router(threeway_state)))
-        .merge(pages("tidepool", tidepool::service::router(tidepool_state)))
+        .merge(pages("threeway", threeway))
+        .merge(pages("tidepool", tidepool))
         // The files' own redirect for a folder does not know that they are under /tidepool.
         .route(
             "/tidepool/monterey",
@@ -159,20 +198,24 @@ pub fn app(
         )
         .merge(pages("strata", strata::service::without_sign_in()));
     if state.mapour_state.is_some() {
-        router = router.nest("/mapour", mapour::service::router(state.clone()));
+        let mapour = mapour::service::router(state.clone());
+        router = router.nest("/mapour", waiting.gate("mapour", mapour, soon()));
     }
     if state.komino_state.is_some() {
+        let komino = komino::service::router(state.clone());
         router = router
-            .nest("/komino", komino::service::router(state.clone()))
+            .nest("/komino", waiting.gate("komino", komino, soon()))
             .route(
                 "/komino/",
                 get(|| async { axum::response::Redirect::permanent("/komino") }),
             );
     }
     if state.nod_state.is_some() {
+        let nod = nod::service::router(state.clone());
+        let well_known = nod::service::well_known(state.clone());
         router = router
-            .nest("/nod", nod::service::router(state.clone()))
-            .merge(nod::service::well_known(state.clone()))
+            .nest("/nod", waiting.gate("nod", nod, soon()))
+            .merge(waiting.gate("nod", well_known, soon()))
             .route(
                 "/nod/",
                 get(|| async { axum::response::Redirect::permanent("/nod") }),
@@ -181,7 +224,7 @@ pub fn app(
     router
         .route("/", get(handlers::root_handler))
         .route("/status", get(handlers::status_handler))
-        .merge(databases::router(databases.into_iter().flatten().collect()))
+        .merge(databases)
         .route("/favicon.ico", get(handlers::favicon_handler))
         .route("/outside/radar", get(outside::radar::index))
         .route(
@@ -218,6 +261,17 @@ fn pages(name: &str, files: Router) -> Router<AppState> {
         .nest_service(&at, CompressionLayer::new().layer(files))
 }
 
+/// What a site of files answers while it waits for its database: its page, which takes a 503 for
+/// something that passes.
+fn files_only(files: Router) -> Router {
+    let soon = any(handlers::back_soon);
+    Router::new()
+        .route("/login", soon.clone())
+        .route("/callback", soon.clone())
+        .route("/api/{*rest}", soon)
+        .fallback_service(files)
+}
+
 /// `app`, with detente answering on its own host, where none of the others are (DWEB-2).
 pub fn with_detente(app: Router, state: detente::State) -> Router {
     detente::service::on_hosts(app, state, |site| {
@@ -227,7 +281,7 @@ pub fn with_detente(app: Router, state: detente::State) -> Router {
 
 /// `app`, with nod also answering on its own host, if it has one, where none of the others are.
 /// That host with `www.` leads to it (NOD-73).
-pub fn with_nod(app: Router, state: &nod::State) -> Router {
+pub fn with_nod(app: Router, state: &nod::State, waiting: &Waiting) -> Router {
     let Some(state) = state.on_own_host() else {
         return app;
     };
@@ -240,8 +294,10 @@ pub fn with_nod(app: Router, state: &nod::State) -> Router {
         let page = uri.path_and_query().map_or("/", |p| p.as_str());
         Redirect::permanent(&format!("{origin}{page}"))
     });
-    let site =
-        nod::service::own_site(state).layer(axum_middleware::from_fn(middleware::trace_middleware));
+    let soon = Router::new().fallback(handlers::back_soon);
+    let site = waiting
+        .gate("nod", nod::service::own_site(state), soon)
+        .layer(axum_middleware::from_fn(middleware::trace_middleware));
     let app = detente::service::by_host(app, format!("www.{host}"), www);
     detente::service::by_host(app, host, site)
 }

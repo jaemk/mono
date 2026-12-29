@@ -37,6 +37,7 @@ async fn get_server_with(config: Config) -> (TestServer, State) {
     let state = service::init(config)
         .await
         .expect("failed to initialize paste state");
+    service::start(&state);
     let router = service::router(state.clone()).with_state(state.clone());
     (TestServer::new(router), state)
 }

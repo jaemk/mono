@@ -168,8 +168,7 @@ pub async fn sweep_expired_orgs(state: &State) -> anyhow::Result<usize> {
 }
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
-    let db = common::db::init_pool(&config.database_url).await?;
-    info!(" ** Established mapour database connection pool **");
+    let db = common::db::init_pool(&config.database_url)?;
 
     let s3 = storage::create_client(&config.s3_endpoint, &config.s3_region).await;
     info!(
@@ -177,7 +176,10 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         config.s3_endpoint
     );
 
-    let state = Arc::new(crate::Resources::new(db, config, s3));
+    Ok(Arc::new(crate::Resources::new(db, config, s3)))
+}
+
+/// Begin the background work, which needs the database.
+pub fn start(state: &State) {
     init_expiry_sweeper(state.clone());
-    Ok(state)
 }

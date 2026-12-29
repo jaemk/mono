@@ -8,7 +8,8 @@ dependencies, and `bin/watch-setup.sh` sets it up and deploys it.
 `https://kominick.com/status/databases` says, by site, whether its database answers within five seconds
 and takes writes: `{"version": "...", "sites": {"nod": true, ...}}`, with status 503 when one doesn't. It
 uses each site's own connections. An answer is given again for ten seconds, so asking often costs the
-databases nothing. `/status` doesn't ask them: it only says that the program runs.
+databases nothing. A site that isn't open yet (`spec/database.md`, DB-7) is `false`. `/status` doesn't ask
+them: it only says that the program runs.
 
 ### WATCH-2
 These are looked at every minute. The limits are in `watch/checks.mjs`; those of memory are from the

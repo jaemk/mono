@@ -161,8 +161,7 @@ pub fn init_sweeper(state: State) {
 }
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
-    let db_pool = common::db::init_pool(&config.database_url).await?;
-    info!(" ** Established paste database connection pool **");
+    let db_pool = common::db::init_pool(&config.database_url)?;
 
     let s3 = crate::storage::create_client(&config.s3_endpoint, &config.s3_region).await;
     info!(
@@ -177,6 +176,10 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
 
     let state = Arc::new(Resources::new(tera, db_pool, config, s3, deletion_tx));
     init_deletion_worker(state.clone(), deletion_rx);
-    init_sweeper(state.clone());
     Ok(state)
+}
+
+/// Begin the background work, which needs the database.
+pub fn start(state: &State) {
+    init_sweeper(state.clone());
 }

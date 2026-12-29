@@ -28,7 +28,7 @@ const STATEMENT: Duration = Duration::from_secs(5);
 const GITHUB: Duration = Duration::from_secs(20);
 
 pub async fn init(config: Config) -> common::Result<State> {
-    let db = common::db::init_pool_timed(&config.database_url, CONNECTIONS, STATEMENT).await?;
+    let db = common::db::init_pool_timed(&config.database_url, CONNECTIONS, STATEMENT)?;
     let http = reqwest::Client::builder()
         .user_agent("threeway-web")
         .timeout(GITHUB)

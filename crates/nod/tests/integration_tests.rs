@@ -28,6 +28,7 @@ async fn get_state_with(config: Config) -> State {
     let state = service::init(config)
         .await
         .expect("failed to initialize nod state");
+    service::start(&state);
     nod::test_utils::clean_nod_db(&state.db).await;
     state
 }
@@ -5529,12 +5530,13 @@ async fn test_a_server_sweeps_in_the_background() {
     let keyboard = id(&ask(&james, "keyboard", 18_000).await);
     let sql = "UPDATE requests SET decide_after = now() - interval '1 minute' WHERE id = $1";
     exec(&state, sql, keyboard).await;
-    let _server = service::init(Config {
+    let server = service::init(Config {
         sweep: true,
         ..config()
     })
     .await
     .unwrap();
+    service::start(&server);
     for _ in 0..100 {
         if home(&james).await["mine"][0]["state"] == "waiting" {
             return;

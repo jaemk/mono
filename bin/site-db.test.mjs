@@ -83,6 +83,13 @@ test("what is there already is kept", async () => {
   assert.deepEqual((await run("newsite")).calls, SECRET);
 });
 
+test("a site can be led to another cluster", async () => {
+  there.databases.push("newsite");
+  there.users.push("newsite");
+  const { calls } = await run("newsite", "0123456789abcdef");
+  assert.deepEqual(calls, [SECRET[0], SECRET[1].replace("kyzl60x3ekl0pj9g", "0123456789abcdef")]);
+});
+
 test("a password that can't be read leaves the secret alone", async () => {
   there.password = undefined;
   const { code, calls } = await run("newsite");
@@ -90,8 +97,8 @@ test("a password that can't be read leaves the secret alone", async () => {
   assert.ok(!calls.some((call) => call.startsWith("secrets")));
 });
 
-test("only a plain name is taken", async () => {
-  for (const args of [[], ["New"], ["a b"], ["x;y"], ["-a"]]) {
+test("only a plain name and a cluster's id are taken", async () => {
+  for (const args of [[], ["New"], ["a b"], ["x;y"], ["-a"], ["newsite", "kom-pg"], ["newsite", "../../v1/apps/x"]]) {
     const { code, said, calls } = await run(...args);
     assert.equal(code, 2);
     assert.match(said, /^usage: /);
