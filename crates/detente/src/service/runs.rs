@@ -2,6 +2,7 @@
 //! approve (DWEB-64).
 
 use super::*;
+use crate::workflow::{self, Startable};
 
 /// How many runs are listed, and how many hundreds of a run's jobs are read.
 const LISTED: usize = 50;
@@ -20,6 +21,10 @@ pub fn routes() -> Router<State> {
         )
         .route("/api/repo/{owner}/{repo}/runs", get(runs))
         .route("/api/repo/{owner}/{repo}/workflows", get(workflows))
+        .route(
+            "/api/repo/{owner}/{repo}/startable",
+            get(startable).post(start),
+        )
         .route("/api/repo/{owner}/{repo}/run/{id}", get(run))
         .route("/api/repo/{owner}/{repo}/run/{id}/act", post(act))
         .route("/api/repo/{owner}/{repo}/job/{id}/log", get(job_log))
@@ -234,6 +239,111 @@ async fn workflows(
         json!({ "workflows": on })
     });
     answer(&state, jar, listed)
+}
+
+/// The branch or tag that workflows are started at: the default branch when it does not say.
+#[derive(Deserialize)]
+struct At {
+    r#ref: Option<String>,
+}
+
+/// The workflows that can be started by hand as they are at a ref, by name, for one who may
+/// (DWEB-152). `environments` are named when an input asks for one.
+async fn startable(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(at): Query<At>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    let at = at.r#ref.filter(|at| !at.is_empty());
+    if !named.ok() || at.as_deref().is_some_and(|at| ref_path(at).is_none()) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let token = &session.token;
+    let at = at.as_deref().unwrap_or("HEAD");
+    let variables = json!({
+        "owner": named.owner, "name": named.repo, "at": format!("{at}:.github/workflows"),
+    });
+    let read = github::graphql(&state, token, github::WORKFLOW_FILES, variables).await;
+    let read = match read {
+        Ok(read) => read,
+        Err(e) => return refused(&state, jar, e),
+    };
+    let r = &read["repository"];
+    let writes = matches!(
+        r["viewerPermission"].as_str(),
+        Some("ADMIN" | "MAINTAIN" | "WRITE")
+    );
+    if !writes || r["isArchived"] == true {
+        return answer(&state, jar, Ok(json!({ "workflows": [] })));
+    }
+    let files = r["object"]["entries"].as_array().into_iter().flatten();
+    let mut found: Vec<Startable> = files
+        .filter_map(|file| {
+            let name = file["name"].as_str()?;
+            let runs = name.ends_with(".yml") || name.ends_with(".yaml");
+            let text = file["object"]["text"].as_str().filter(|_| runs)?;
+            workflow::startable(name, text)
+        })
+        .collect();
+    found.sort_by_key(|w| w.name.to_lowercase());
+    let mut inputs = found.iter().flat_map(|w| &w.inputs);
+    let environments = match inputs.any(|input| input.kind.as_deref() == Some("environment")) {
+        true => {
+            let path = format!("{}/environments?per_page=100", named.repo_path());
+            // Without them the name is typed.
+            let read = (github::get(&state, token, &path).await).unwrap_or_default();
+            let all = read["environments"].as_array().into_iter().flatten();
+            all.map(|e| e["name"].clone()).collect()
+        }
+        false => Vec::new(),
+    };
+    let found = json!({ "workflows": found, "environments": environments });
+    answer(&state, jar, Ok(found))
+}
+
+/// A workflow to start, by its file, at a branch or tag.
+#[derive(Deserialize)]
+struct Start {
+    file: String,
+    r#ref: String,
+    #[serde(default)]
+    inputs: serde_json::Map<String, Value>,
+}
+
+/// Starts a workflow by hand (DWEB-152), and says which run it became.
+async fn start(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(start): Json<Start>,
+) -> Response {
+    let named = repo.named();
+    let file = segment(&start.file);
+    let Some(file) = file.filter(|_| named.ok() && ref_path(&start.r#ref).is_some()) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
+    let long = |value: &Value| {
+        value
+            .as_str()
+            .is_none_or(|text| text.chars().count() > LONGEST)
+    };
+    if start.inputs.len() > 25 || start.inputs.values().any(long) {
+        return bad(jar, "What was filled in is too long.");
+    }
+    let path = format!("{}/actions/workflows/{file}/dispatches", named.repo_path());
+    let sent = json!({ "ref": start.r#ref, "inputs": start.inputs });
+    let post = reqwest::Method::POST;
+    let done = github::stacked(&state, &session.token, post, &path, Some(sent)).await;
+    answer(
+        &state,
+        jar,
+        done.map(|done| json!({ "run": done["workflow_run_id"] })),
+    )
 }
 
 /// What a run left to download, from GitHub's page of it: it takes a sign in there.

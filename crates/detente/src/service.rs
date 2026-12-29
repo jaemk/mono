@@ -142,6 +142,7 @@ pub fn router(state: State) -> Router {
         .route("/api/repo/{owner}/{repo}/rendered", get(rendered))
         .route("/api/repo/{owner}/{repo}/latest", get(latest))
         .route("/api/repo/{owner}/{repo}/refs", get(refs))
+        .route("/api/repo/{owner}/{repo}/owners/{sha}", get(owners))
         .route("/api/repo/{owner}/{repo}/labels", get(repo_labels))
         .route("/api/repo/{owner}/{repo}/raw", get(repo_raw))
         .route("/commit/{owner}/{repo}/{sha}", get(index))
@@ -173,6 +174,7 @@ pub fn router(state: State) -> Router {
         .route("/logout", post(logout))
         .route("/forget", post(forget))
         .route("/api/me", get(me))
+        .route("/api/replies", get(replies))
         .route("/api/pulls", get(pulls))
         .route("/api/pull/{owner}/{repo}/{number}", get(pull))
         .route("/api/pull/{owner}/{repo}/{number}/said", get(pull_said))
@@ -685,7 +687,7 @@ async fn login(
         .append_pair("code_challenge_method", "S256");
     if wide {
         // An OAuth app asks for what it may do; a GitHub App's permissions are its own.
-        url.query_pairs_mut().append_pair("scope", "repo");
+        url.query_pairs_mut().append_pair("scope", "repo read:user");
     }
     let signing_in = SigningIn {
         state: nonce,
@@ -1067,6 +1069,25 @@ async fn me(
         "missing": missing, "wide": session.wide, "wider": state.config.wider(),
     });
     (signed_in.jar, Json(me)).into_response()
+}
+
+/// The replies the user saved on GitHub, the last changed first (DWEB-155): none where the sign in
+/// may not read them, as one from before `read:user` was asked for.
+async fn replies(
+    AxumState(state): AxumState<State>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let read = github::graphql(&state, &session.token, github::REPLIES, json!({})).await;
+    let found = match read {
+        Err(github::Error::Failed(_) | github::Error::NotInstalled) => Ok(json!([])),
+        read => read.map(|read| {
+            let saved = &read["viewer"]["savedReplies"]["nodes"];
+            let saved = saved.as_array().into_iter().flatten();
+            let whole = |r: &&Value| r["body"].as_str().is_some_and(|body| !body.is_empty());
+            json!(saved.filter(whole).collect::<Vec<_>>())
+        }),
+    };
+    answer(&state, jar, found)
 }
 
 /// How many sign ins there were since the server started, so use and abuse show (DWEB-56).
@@ -1523,6 +1544,35 @@ async fn files(
         Err(error) => Err(error),
     };
     answer(&state, jar, read)
+}
+
+#[derive(Deserialize)]
+struct RepoAt {
+    owner: String,
+    repo: String,
+    sha: String,
+}
+
+/// The text of the `CODEOWNERS` file at a commit, or null without one (DWEB-154).
+async fn owners(
+    AxumState(state): AxumState<State>,
+    Path(RepoAt { owner, repo, sha }): Path<RepoAt>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = Repo { owner, repo }.named();
+    if !named.ok() || !sha_ok(&sha) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let variables = json!({
+        "owner": named.owner, "name": named.repo, "hub": format!("{sha}:.github/CODEOWNERS"),
+        "root": format!("{sha}:CODEOWNERS"), "docs": format!("{sha}:docs/CODEOWNERS"),
+    });
+    let read = github::graphql(&state, &session.token, github::OWNERS, variables).await;
+    let found = read.map(|read| {
+        let texts = ["hub", "root", "docs"].map(|at| read["repository"][at]["text"].as_str());
+        json!({ "text": texts.into_iter().flatten().next() })
+    });
+    answer(&state, jar, found)
 }
 
 /// A commit named in a query: 7 to 40 hex digits.

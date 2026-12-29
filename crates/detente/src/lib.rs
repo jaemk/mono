@@ -4,6 +4,7 @@ pub mod config;
 pub mod github;
 pub mod service;
 pub mod session;
+mod workflow;
 
 pub use config::Config;
 use std::collections::HashMap;

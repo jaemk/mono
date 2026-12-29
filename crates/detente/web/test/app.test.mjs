@@ -4445,6 +4445,144 @@ test("a failed check says what it noted, and its log starts near the first error
   assert.equal([...failed.querySelectorAll("a")].at(-1).href, "https://coverage.example/1");
 });
 
+test("a file's code owners are those of the last rule that matches it", async () => {
+  const { made } = await page("/about", {});
+  const of = (text, path) => made.ownersIn(text)(path).join(" ");
+  // From GitHub's own example.
+  const text = `# a comment
+*       @global-owner1 @global-owner2 # said after them
+
+*.js    @js-owner #inline
+*.go docs@example.com
+/build/logs/ @doctocat
+docs/* docs@example.com
+apps/ @octocat
+/docs/ @doctocat
+/scripts/ @doctocat @octocat
+**/logs @octo-org/octocats
+/apps/github
+!no.txt @nobody
+[ab].txt @nobody
+`;
+  for (const [path, owners] of [
+    ["a.rs", "@global-owner1 @global-owner2"], ["src/deep/a.rs", "@global-owner1 @global-owner2"], ["src/a.js", "@js-owner"],
+    ["a.go", "docs@example.com"], ["docs/a.md", "@doctocat"], ["docs/in/a.js", "@doctocat"], ["in/apps/a.rs", "@octocat"],
+    ["apps/a.js", "@octocat"], ["scripts/a", "@doctocat @octocat"], ["build/logs/a.txt", "@octo-org/octocats"],
+    ["deeply/nested/logs/a.txt", "@octo-org/octocats"], ["apps/github/a.rs", ""], ["no.txt", "@global-owner1 @global-owner2"],
+    ["a.txt", "@global-owner1 @global-owner2"],
+  ]) assert.equal(of(text, path), owners, path);
+  for (const [pattern, path, matches] of [
+    ["docs/*", "docs/a.md", true], ["docs/*", "docs/in/a.md", false], ["docs/*", "in/docs/a.md", false], ["docs/**", "docs/in/a.md", true],
+    ["a/**/b.rs", "a/b.rs", true], ["a/**/b.rs", "a/x/y/b.rs", true], ["src/lib.rs", "in/src/lib.rs", false], ["lib.rs", "src/lib.rs", true],
+    ["lib.rs", "src/lib.rss", false], ["li?.rs", "lib.rs", true], ["a.b", "axb", false], ["logs/", "logs", false], ["/logs", "in/logs/a", false],
+    ["with\\ space/", "with space/a", true], ["Lib.rs", "lib.rs", false], ["*a*b", "xaxxb", true], ["*a*b", "xaxxc", false],
+  ]) assert.equal(of(`${pattern} @o`, path) === "@o", matches, `${pattern} for ${path}`);
+  // One written to take long does not.
+  const began = Date.now();
+  assert.equal(of(`${"*a".repeat(60)}b @o\n${"**/".repeat(60)}b @o`, `${"a".repeat(3000)}/${"a/".repeat(100)}c`), "");
+  assert.ok(Date.now() - began < 2000);
+});
+
+test("the files of one code owner are listed", async () => {
+  const given = answers(pull({ changedFiles: 4, baseRefOid: "ba5e" }), [file("web/a.js"), file("web/b.js"), file("src/a.rs"), file("notes.md")]);
+  given["/api/who"] = { login: "Me" };
+  const at = "/api/repo/o/r/owners/ba5e";
+  const listed = (view) => [...view.querySelectorAll(".files a, .files button")].map((e) => e.textContent).filter((said) => /\.(js|rs|md)/.test(said)).map((said) => /[\w/]+\.(js|rs|md)/.exec(said)[0]);
+  const { view, window } = await page("/pr/o/r/7", { ...given, [at]: { text: "web/ @o/web\nsrc/ @me @o/web\n" } });
+  await settle(window);
+  const pick = view.querySelector('select[aria-label="Files of an owner"]');
+  assert.equal(pick.hidden, false);
+  assert.deepEqual([...pick.options].map((o) => o.textContent), ["Every owner", "You (1)", "@o/web (3)", "No owner (1)"]);
+  const all = listed(view);
+  assert.equal(all.length, 4);
+  const choose = (value) => {
+    pick.value = value;
+    pick.dispatchEvent(new window.Event("change"));
+    return listed(view).sort();
+  };
+  assert.deepEqual(choose("@me"), ["src/a.rs"]);
+  assert.deepEqual(choose("@o/web"), ["src/a.rs", "web/a.js", "web/b.js"]);
+  assert.equal(pick.selectedOptions[0].textContent, "@o/web (3)");
+  assert.deepEqual(choose("(none)"), ["notes.md"]);
+  assert.equal(choose("").length, 4);
+  // All of one owner, or without the file, there is nothing to choose.
+  for (const text of ["* @o/web", null]) {
+    const none = await page("/pr/o/r/7", { ...given, [at]: { text } });
+    await settle(none.window);
+    assert.equal(none.view.querySelector('select[aria-label="Files of an owner"]').hidden, true);
+  }
+});
+
+test("a reply saved on GitHub is written where the cursor is", async () => {
+  const given = answers(pull(), [file("a.rs")]);
+  given["/api/replies"] = [{ title: "Thanks", body: "Thank\r\nyou" }, { title: "Tests", body: "Add a test" }];
+  const { view, window, asked } = await page("/pr/o/r/7", given);
+  const box = view.querySelector(".compose");
+  const [text, holder] = [box.querySelector("textarea"), box.querySelector(".saved")];
+  assert.deepEqual([holder.hidden, asked.includes("GET /api/replies")], [true, false], "not asked for until something is written");
+  text.focus();
+  await settle(window);
+  const pick = holder.querySelector("select");
+  assert.deepEqual([holder.hidden, [...pick.options].map((o) => o.textContent)], [false, ["Saved reply", "Thanks", "Tests"]]);
+  text.value = "So: x!";
+  text.setSelectionRange(4, 5);
+  pick.value = "0";
+  pick.dispatchEvent(new window.Event("change"));
+  assert.deepEqual([text.value, text.selectionStart, pick.value], ["So: Thank\nyou!", 13, ""]);
+  // Asked for once for all boxes, and hidden when there are none or they are refused.
+  for (const answer of [[], [502, { error: "no" }]]) {
+    const none = await page("/pr/o/r/7", { ...given, "/api/replies": answer });
+    const other = none.view.querySelector(".compose");
+    other.querySelector("textarea").focus();
+    await settle(none.window);
+    assert.equal(other.querySelector(".saved").hidden, true);
+  }
+});
+
+test("a check without a log says what it noted", async () => {
+  const check = { __typename: "CheckRun", name: "macos", status: "COMPLETED", conclusion: "CANCELLED", databaseId: 15, detailsUrl: "https://github.com/o/r/actions/runs/5/job/15", checkSuite: { workflowRun: { databaseId: 5 } } };
+  const p = pull({ commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: 1, nodes: [check] } } } }] } });
+  const given = answers(p, [file("a.rs")]);
+  given["/api/pull/o/r/7/log/15"] = [404, { error: "Not found" }];
+  given["/api/repo/o/r/check/15"] = { title: null, summaryHTML: null, notes: [{ path: null, line: null, level: "failure", title: "", message: "No runner took it" }] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const row = view.querySelector(".check");
+  button(row, "Log").click();
+  await settle(window);
+  assert.match(row.textContent, /No runner took it.*There is no log to show\. Open on GitHub/);
+  given["/api/repo/o/r/check/15"] = { title: null, summaryHTML: null, notes: [] };
+  const none = await page("/pr/o/r/7", given);
+  button(none.view.querySelector(".check"), "Log").click();
+  await settle(none.window);
+  assert.match(none.view.querySelector(".check").textContent, /Not found Open on GitHub/);
+});
+
+test("what a pull request is deployed to is led to", async () => {
+  const at = (environment, state, environmentUrl) => ({ environment, latestStatus: state && { state, environmentUrl } });
+  const deployed = (...nodes) => pull({ deployed: { nodes: [{ commit: { deployments: { nodes } } }] } });
+  const shown = async (p) => {
+    const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+    const card = [...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith("Deployments"));
+    return { view, card, pills: [...view.querySelectorAll(".glance > *")].filter((e) => /review$|^\d previews$/.test(e.textContent) && !/since/.test(e.textContent)) };
+  };
+  // The latest of each environment, and only an address of the web.
+  const one = await shown(deployed(at("site", "SUCCESS", "https://old.example"), at("site", "SUCCESS", "https://new.example"),
+    at("docs", "FAILURE", "https://docs.example"), at("odd", "SUCCESS", "javascript:alert(1)"), at("gone", "INACTIVE", "https://gone.example"), at("none", null)));
+  assert.equal(one.card.querySelector("summary").textContent, "Deployments (3)");
+  assert.deepEqual([...one.card.querySelectorAll(".check")].map((c) => c.textContent), ["site deployed", "docs failed", "odd deployed"]);
+  assert.deepEqual([...one.card.querySelectorAll("a")].map((a) => a.href), ["https://new.example/"]);
+  assert.deepEqual(one.pills.map((e) => [e.tagName, e.textContent, e.href, e.target, e.rel]), [["A", "Preview", "https://new.example/", "_blank", "noopener noreferrer"]]);
+  const two = await shown(deployed(at("a", "SUCCESS", "https://a.example"), at("b", "SUCCESS", "https://b.example")));
+  assert.deepEqual(two.pills.map((e) => e.textContent), ["2 previews"]);
+  two.pills[0].click();
+  assert.equal(two.card.open, true);
+  // Without any, or where GitHub does not say, there is nothing of them.
+  for (const p of [deployed(), pull({ deployed: { nodes: [{ commit: { deployments: null } }] } }), pull()]) {
+    const no = await shown(p);
+    assert.deepEqual([no.card, no.pills], [undefined, []]);
+  }
+});
+
 test("an approval stands though its author commented since, and what is left out is told", async () => {
   const review = (state, login, databaseId) => ({ state, author: login && { login }, databaseId });
   const run = (name, extra) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion: "FAILURE", databaseId: 1, ...extra });
@@ -8461,6 +8599,108 @@ test("the runs of a workflow and a branch are listed, and older ones asked for",
   const few = await page("/runs/o/r", { ...given, "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI" }] }, "/api/repo/o/r/refs": [502, { error: "no" }] });
   await settle(few.window);
   assert.deepEqual([...few.view.querySelectorAll("select.quick")].map((s) => s.hidden), [true, true]);
+});
+
+test("a workflow is started by hand, with what it asks for", async () => {
+  const refs = { default: "main", branches: ["fix/a", "main"], tags: ["v1"], canWrite: true };
+  const input = (name, more) => ({ name, description: null, required: false, kind: null, default: null, options: [], ...more });
+  const release = { name: "release", file: "b.yml", inputs: [
+    input("version", { description: "What to release", required: true }), input("dry", { kind: "boolean", default: "true" }),
+    input("level", { kind: "choice", options: ["patch", "minor"] }), input("at", { kind: "environment" }),
+    input("note", { default: "none" }), input("times", { kind: "number" }),
+  ] };
+  const can = "/api/repo/o/r/startable";
+  const given = {
+    "/api/repo/o/r/runs": { runs: [aRun()], more: false }, "/api/repo/o/r/refs": refs,
+    "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI", file: "a.yml" }, { id: 2, name: "release", file: "b.yml" }] },
+    [`${can}?ref=main`]: { workflows: [{ name: "CI", file: "a.yml", inputs: [] }, release], environments: ["test"] },
+    [`${can}?ref=v1`]: { workflows: [], environments: [] },
+    [`${can}?ref=fix%2Fa`]: { workflows: [release], environments: [] },
+    [`POST ${can}`]: { run: 31 },
+  };
+  const { view, window, sent, left } = await page("/runs/o/r", given);
+  await settle(window);
+  const start = button(view, "Run workflow");
+  assert.deepEqual([start.hidden, start.getAttribute("aria-expanded"), view.querySelector("form.starts")], [false, "false", null]);
+  start.click();
+  const form = view.querySelector("form.starts");
+  const [which, from] = form.querySelectorAll("select");
+  const change = async (list, value) => {
+    list.value = value;
+    list.dispatchEvent(new window.Event("change"));
+    await settle(window);
+  };
+  assert.equal(start.getAttribute("aria-expanded"), "true");
+  assert.deepEqual([[...which.options].map((o) => o.textContent), [...from.options].map((o) => o.value)], [["CI", "release"], ["main", "fix/a", "v1"]]);
+  assert.equal(form.querySelectorAll("[name]").length, 0, "CI asks for nothing");
+  await change(which, "b.yml");
+  const box = (name) => form.querySelector(`[name=${name}]`);
+  assert.deepEqual([...form.querySelectorAll("[name]")].map((b) => [b.name, b.type, b.required]), [["version", "text", true], ["dry", "checkbox", false],
+    ["level", "select-one", false], ["at", "select-one", false], ["note", "text", false], ["times", "text", false]]);
+  assert.match(box("version").closest("label").textContent, /^What to release \(required\)/);
+  assert.deepEqual([box("dry").checked, box("note").value, [...box("at").options].map((o) => o.value)], [true, "none", ["", "test"]]);
+
+  // Without what it needs, nothing is sent.
+  button(form, "Run").click();
+  await settle(window);
+  const posted = () => sent.filter(({ url }) => url === can).map(({ body }) => body);
+  assert.deepEqual(posted(), []);
+  // What was filled in stays while it is looked at on another branch.
+  box("version").value = "1.0";
+  box("version").dispatchEvent(new window.Event("input"));
+  box("dry").click();
+  await change(from, "v1");
+  assert.match(form.textContent, /None can be started by hand from v1\./);
+  assert.equal(button(form, "Run").disabled, true);
+  await change(from, "fix/a");
+  assert.deepEqual([which.value, box("version").value, box("dry").checked, box("at").type, button(form, "Run").disabled], ["b.yml", "1.0", false, "text", false]);
+  box("note").value = "";
+  button(form, "Run").click();
+  await settle(window);
+  assert.deepEqual(posted(), [{ file: "b.yml", ref: "fix/a", inputs: { version: "1.0", dry: "false", note: "" } }]);
+  assert.equal(left.length, 1, "its run is opened");
+  button(form, "Cancel").click();
+  assert.equal(view.querySelector("form.starts"), null);
+
+  // The workflow and branch whose runs are shown are chosen at first, also named by its id.
+  const some = await page("/runs/o/r?workflow=2&branch=fix/a", { ...given, "/api/repo/o/r/runs?workflow=2&branch=fix%2Fa": { runs: [], more: false },
+    [`${can}?ref=fix%2Fa`]: { workflows: [{ name: "CI", file: "a.yml", inputs: [] }, release], environments: [] },
+    [`POST ${can}`]: [422, { error: "GitHub refused: no such ref" }] });
+  await settle(some.window);
+  button(some.view, "Run workflow").click();
+  assert.deepEqual([...some.view.querySelectorAll("form.starts label > select")].slice(0, 2).map((s) => s.value), ["b.yml", "fix/a"]);
+  some.view.querySelector("[name=version]").value = "2";
+  button(some.view.querySelector("form.starts"), "Run").click();
+  await settle(some.window);
+  assert.match(some.view.querySelector("form.starts").textContent, /no such ref/);
+
+  // For one who may not, or where none can be, there is no button.
+  for (const less of [{ "/api/repo/o/r/refs": { ...refs, canWrite: false } }, { [`${can}?ref=main`]: { workflows: [], environments: [] } }, { [`${can}?ref=main`]: [502, { error: "no" }] }]) {
+    const none = await page("/runs/o/r", { ...given, ...less });
+    await settle(none.window);
+    assert.equal(button(none.view, "Run workflow").hidden, true);
+  }
+});
+
+test("a job that no machine took says why it was cancelled", async () => {
+  const why = "The job was not acquired by Runner of type hosted even after multiple attempts";
+  const job = { id: 15, name: "check (macos)", state: "CANCELLED", startedAt: "2026-12-20T01:00:00Z", completedAt: "2026-12-20T01:15:00Z", url: "https://github.com/o/r/actions/runs/9/job/15", steps: [] };
+  const given = {
+    "/api/repo/o/r/run/9": { run: aRun({ state: "FAILURE" }), jobs: [JOBS[0], job], gates: [], artifacts: [], canWrite: false },
+    "/api/repo/o/r/check/15": { title: null, summaryHTML: null, notes: [{ path: null, line: null, level: "failure", title: "", message: why }] },
+    "/api/repo/o/r/job/15/log": [404, { error: "Not found" }],
+  };
+  const { view, window } = await page("/run/o/r/9", given);
+  await settle(window);
+  const box = view.querySelector("details.card[open]");
+  assert.match(box.textContent, /check \(macos\) cancelled.*It did not start\./);
+  assert.equal(box.querySelector(".noted.bad .message").textContent, why);
+  assert.match(box.textContent, /There is no log to show\./);
+  assert.equal([...box.querySelectorAll("a")].at(-1).href, job.url);
+  // Without a word of why, what went wrong with the log is said.
+  const none = await page("/run/o/r/9", { ...given, "/api/repo/o/r/check/15": { title: null, summaryHTML: null, notes: [] } });
+  await settle(none.window);
+  assert.match(none.view.querySelector("details.card[open]").textContent, /Not found/);
 });
 
 test("a run that ended says how long it took, what started it, and what it left", async () => {

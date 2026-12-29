@@ -253,7 +253,8 @@ details.card[open] > summary::before, .quiet[open] > summary::before { transform
 /* How it stands, each a tap from where that is shown. */
 .glance { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .glance:empty { display: none; }
-.glance button[type] {
+.glance > a { display: inline-flex; align-items: center; border: 1px solid; color: var(--accent); text-decoration: none; }
+.glance > a, .glance button[type] {
   min-height: 40px; padding: 4px 11px; border-color: color-mix(in srgb, currentColor 45%, transparent); border-radius: 20px;
   font-size: 14px; font-weight: 600;
 }
@@ -335,6 +336,13 @@ input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; he
 }
 .reactions > .reactors[hidden] { display: none; }
 .react[aria-pressed=true] { border-color: var(--accent); }
+.starts label { display: block; margin-top: 12px; }
+.starts > label:first-child { margin-top: 0; }
+.starts label > span { overflow-wrap: anywhere; }
+.starts label > :is(select, input[type=text]) { display: block; width: 100%; margin-top: 4px; }
+.starts .tick-row { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.starts .tick-row > input { flex: none; }
+.starts > .buttons { margin-top: 16px; }
 .install > input { display: block; width: 100%; margin-top: 12px; }
 .install > :is(div, input) + div { margin-top: 16px; }
 .install .sure > span { flex: 1 0 100%; }
@@ -345,6 +353,7 @@ p[role=status]:empty { display: none; }
 /* Asked in place of what was pressed, and brought into view over the bar. */
 .sure, .rest, .bad[role=status] { scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .sure > span { font-weight: 600; }
+.sure:focus-visible { outline-offset: 6px; border-radius: 4px; }
 /* The lines a commit puts in a file, all of them in reach over its buttons. */
 .puts { flex: 0 0 100%; min-width: 0; max-height: 40vh; overflow: auto; font-size: 16px; }
 .puts:empty { display: none; }
@@ -835,13 +844,15 @@ h1.crumbs a { text-decoration: none; }
   padding: 6px 0; font-size: 14px;
 }
 .files .buttons { margin-bottom: 8px; }
-.files input { width: 100%; margin-top: 8px; }
+.files input, .files .body > select { width: 100%; margin-top: 8px; }
+.files .body > select { margin-bottom: 8px; }
 .files .to .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
 .event, .lull { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .lull { padding: 0; }
 .lull:nth-child(1 of .lull, .said, .event) { border-top: 0; }
 .event:first-child { border-top: 0; }
 .event code { font-size: 12px; }
+.event > .when { white-space: nowrap; }
 
 .thread {
   margin: 8px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px;
@@ -915,10 +926,15 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .aids { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
 .aids > button { min-height: 44px; padding: 8px 6px; }
 .aids > button:last-child { margin-right: -6px; }
+/* The system's own list, under the icon. */
+.marks > .saved { position: relative; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+.marks > .saved[hidden] { display: none; }
+.saved > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.saved:focus-within { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: 10px; }
 .marks { display: flex; flex-wrap: wrap; margin: 0 auto 0 -8px; }
 .marks + button { margin-left: auto; }
 .marks > button { flex: none; width: 36px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--muted); }
-.marks > :last-child:has(> span) { color: var(--accent); }
+.marks > button:has(> span) { color: var(--accent); }
 .marks span { display: none; }
 @media (max-width: 339px) { .marks > button { width: 31px; } }
 @media (min-width: 380px) {

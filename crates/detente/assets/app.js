@@ -30,6 +30,7 @@
   const ICONS = {
     search: `${dot(11, 11, 7)}M20.5 20.5 16 16`,
     refresh: "M19.5 9A8 8 0 1 0 20 13M20 4v5h-5",
+    reply: "M9 6 4 11l5 5M4 11h10a6 6 0 0 1 6 6v2",
     github: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
     code: "M8 7l-5 5 5 5M16 7l5 5-5 5",
     issues: `${dot(12, 12, 9)}${dot(12, 12, 1)}`,
@@ -2703,6 +2704,7 @@
               : pull.isDraft ? null : pull.mergeStateStatus === "CLEAN" && stacked?.held?.length ? ["wait", "Held up below"]
                 : { CLEAN: ready, HAS_HOOKS: ready, UNSTABLE: ["good", "Can be merged"],
                   BEHIND: ["wait", `Behind ${pull.baseRefName}`], BLOCKED: ["wait", "Merging blocked"] }[pull.mergeStateStatus];
+      const seen = deployed(pull).filter(({ url }) => url);
       // Reviewed since on this page, there is nothing new.
       const since = !pull.viewerDidAuthor && page.since?.of === pull.viewerLatestReview?.commit?.oid && page.since;
       holder.replaceChildren(...present([
@@ -2712,6 +2714,8 @@
         (here.length || threads.length) > 0 && page.nextThread
           && pill("wait", here.length ? plural(here.length, "open thread") + theirs : `${plural(threads.length, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
+        seen.length === 1 ? el("a", { href: seen[0].url, target: "_blank", rel: "noopener noreferrer", title: seen[0].name }, "Preview")
+          : seen.length > 1 && pill("", plural(seen.length, "preview"), go(() => unfolded("Deployments"))),
       ]));
     };
     draw();
@@ -2791,6 +2795,76 @@
     const tally = [...words].map(([word, count]) => `${count} ${word}`).join(", ");
     return card(title, false, more, ...loud,
       el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
+  }
+
+  /** Whether `text` is as `glob` says, in which `*` is any characters and `?` one. */
+  function globbed(glob, text) {
+    let [g, t, star, from] = [0, 0, -1, 0];
+    while (t < text.length) {
+      if (glob[g] === "*") [star, from, g] = [g, t, g + 1];
+      else if (g < glob.length && (glob[g] === "?" || glob[g] === text[t])) [g, t] = [g + 1, t + 1];
+      else if (star >= 0) [from, t, g] = [from + 1, from + 1, star + 1];
+      else return false;
+    }
+    return /^\**$/.test(glob.slice(g));
+  }
+
+  /**
+   * Who owns a file as the `CODEOWNERS` file `text` says (DWEB-154): what gives the owners of a path, those of the last
+   * rule that matches it, which may name none. GitHub skips a line it does not take, and so does this.
+   */
+  function ownersIn(text) {
+    const rules = [];
+    for (const line of text.split("\n")) {
+      const [whole, written] = /^\s*((?:\\.|[^\\\s])*)/.exec(line);
+      const pattern = written.replace(/\\(.)/g, "$1");
+      if (!pattern || /^[#!]/.test(pattern) || /[[\]]/.test(pattern)) continue;
+      const names = line.slice(whole.length).split(/\s+/).filter(Boolean);
+      const said = names.findIndex((name) => name.startsWith("#"));
+      const name = pattern.replace(/\/+$/, "");
+      const parts = name.replace(/^\//, "").split("/");
+      rules.unshift({
+        owners: said < 0 ? names : names.slice(0, said),
+        folder: pattern.endsWith("/"),
+        // `docs/*` is of the files right in it.
+        only: name.endsWith("/*"),
+        // With a slash before its end it is from the root, else in any folder.
+        parts: name.includes("/") ? parts : ["**", ...parts],
+      });
+    }
+    const matches = ({ folder, only, parts }, path) => {
+      // How much of the path the parts so far can take.
+      let at = new Set([0]);
+      for (const part of parts) {
+        const next = new Set();
+        if (part === "**") for (let i = Math.min(...at); i <= path.length; i++) next.add(i);
+        else for (const i of at) if (i < path.length && globbed(part, path[i])) next.add(i + 1);
+        if (!next.size) return false;
+        at = next;
+      }
+      return only ? at.has(path.length) : !folder || Math.min(...at) < path.length;
+    };
+    return (path) => {
+      const parts = path.split("/");
+      return rules.find((rule) => matches(rule, parts))?.owners || [];
+    };
+  }
+
+  /** What the last commit was deployed to, the latest of each environment, with where it is to be seen (DWEB-153). */
+  function deployed(pull) {
+    const all = pull.deployed?.nodes?.[0]?.commit?.deployments?.nodes || [];
+    const latest = new Map(present(all).map(({ environment, latestStatus }) => [environment, latestStatus]));
+    return [...latest].filter(([, status]) => status && status.state !== "INACTIVE").map(([name, { state: stands, environmentUrl }]) => {
+      const url = stands === "SUCCESS" && /^https?:\/\//.test(environmentUrl) ? environmentUrl : null;
+      return { name: name || "deployment", stands, url };
+    });
+  }
+
+  function deployments(pull) {
+    const all = deployed(pull);
+    if (!all.length) return null;
+    return card(`Deployments (${all.length})`, false, all.map(({ name, stands, url }) =>
+      el("div", { class: "check" }, url ? outside(url, name) : name, " ", stands === "SUCCESS" ? el("span", { class: "good" }, "deployed") : state(stands))));
   }
 
   /** Says `what` could not be read of a page that shows without it, which `again` asks for (DWEB-145). */
@@ -2935,6 +3009,9 @@
     return button;
   }
 
+  /** Said under what a job noted when its log is not to be had, as of one that no machine took. */
+  const logless = (url) => el("p", { class: "small muted" }, "There is no log to show. ", outside(url, "Open on GitHub"));
+
   /** What a check that failed or was cancelled says, and its job's log if it is one. */
   function failed(check, page) {
     const status = el("span", { class: "small", role: "status" });
@@ -2949,10 +3026,11 @@
       }), status, holder);
     }
     const show = shows("Log", holder, status, async () => {
-      const [said, read] = await Promise.all([notes().catch(() => []), ask(`${page.api}/log/${check.databaseId}`).catch(there)]);
+      const [said, read] = await Promise.all([notes().catch(() => []), ask(`${page.api}/log/${check.databaseId}`).catch((error) => ({ error }))]);
+      if (read.error) return holder.replaceChildren(...(said.length ? [...said, logless(check.detailsUrl)] : there(read.error)));
       const log = logBox(read);
       holder.replaceChildren(...said, log.element);
-      log.aim();
+      return log.aim();
     });
     return el("div", { class: "beside" }, show, status, holder);
   }
@@ -4131,7 +4209,7 @@
         return element;
       }
       const [, ...what] = happened(same[0], pull, same);
-      return el("div", { class: "event small" }, ...what, " ", el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)));
+      return el("div", { class: "event small" }, ...what, " ", el("span", { class: "muted when", title: new Date(when).toLocaleString() }, ago(when, now)));
     });
     const older = (left > 0 && !place) || pull.reviews?.totalCount > pull.reviews?.nodes.length;
     const before = pull.timelineItems?.pageInfo?.hasPreviousPage;
@@ -4391,7 +4469,29 @@
     } }, icon(look), ...said);
     return el("div", { class: "marks", role: "group", "aria-label": "Mark up" },
       mark("Code", "code", code), mark("Quote", "quote", starting("> ")), mark("List", "list", starting("- ")), mark("Link", "link", link),
-      suggest && mark("Suggest a change", "suggest", suggestion, el("span", {}, "Suggest")));
+      suggest && mark("Suggest a change", "suggest", suggestion, el("span", {}, "Suggest")), savedIn(text, chosen, put));
+  }
+
+  let saved = null;
+  /** The replies the reader saved on GitHub, asked for once (DWEB-155). */
+  const savedReplies = () => (saved ||= ask("/api/replies").catch(() => []));
+
+  /** The choice of a saved reply to write in `text`, there once it is written in and there are any. */
+  function savedIn(text, chosen, put) {
+    let all = [];
+    const pick = el("select", { "aria-label": "Saved reply", title: "Saved reply", on: { change: () => {
+      const reply = all[pick.value];
+      pick.value = "";
+      if (reply) chosen((_, from, to) => put(reply.body.replace(/\r\n/g, "\n"), from, to))();
+    } } });
+    const holder = el("span", { class: "saved", hidden: true }, icon("reply"), pick);
+    text.addEventListener("focus", async () => {
+      all = await savedReplies();
+      pick.replaceChildren(el("option", { value: "" }, "Saved reply"), ...all.map(({ title }, i) => el("option", { value: i }, title)));
+      pick.value = "";
+      holder.hidden = !all.length;
+    }, { once: true });
+    return holder;
   }
 
   /** The people whose names go on from the `@` being written in `text`, each a tap to finish it (DWEB-82). */
@@ -6328,14 +6428,39 @@
       } } });
     // More of the files being read makes this anew.
     wanted.value = index.querySelector("input")?.value || "";
+    const NOBODY = "(none)";
+    const owned = el("select", { "aria-label": "Files of an owner", hidden: true, on: { change: () => {
+      page.owner = owned.value;
+      drawIndex();
+    } } });
+    /** Offers the files of each of the code owners, where they do not all have the same. */
+    const byOwner = () => {
+      const files = new Map();
+      for (const { file } of sections) {
+        const own = page.owners(file.path);
+        for (const name of own.length ? own : [NOBODY]) files.set(name, (files.get(name) || 0) + 1);
+      }
+      const mine = `@${page.reader}`.toLowerCase();
+      const order = (name) => (name.toLowerCase() === mine ? 0 : name === NOBODY ? 2 : 1);
+      const names = [...files.keys()].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+      if (!names.includes(page.owner)) page.owner = "";
+      owned.replaceChildren(el("option", { value: "" }, "Every owner"), ...names.map((name) =>
+        el("option", { value: name, selected: name === page.owner }, `${name === NOBODY ? "No owner" : order(name) ? name : "You"} (${files.get(name)})`)));
+      owned.hidden = names.length < 2 && !names.some((name) => files.get(name) < sections.length);
+    };
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
-      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && pull.id && markAll, fold, status), wanted, all)));
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && pull.id && markAll, fold, status), wanted, owned, all)));
     const drawIndex = () => {
+      if (page.owners) byOwner();
       summary.textContent = `Files (${sections.length})${range ? "" : `, ${sections.length - files().length} viewed`}`;
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
       markAll.disabled = !files().length;
       const words = wanted.value.toLowerCase().split(/\s+/).filter(Boolean);
-      const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)));
+      const theirs = (path) => {
+        const own = page.owners(path);
+        return page.owner === NOBODY ? !own.length : own.includes(page.owner);
+      };
+      const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)) && (!page.owner || theirs(file.path)));
       all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
         return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), changesOf(s.file),
@@ -6362,6 +6487,7 @@
       if (row) page.go(belowName(s, row));
       return Boolean(row);
     };
+    page.count = () => drawIndex();
     refresh = () => {
       drawIndex();
       page.glance?.();
@@ -6857,6 +6983,7 @@
       stackMap(page),
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
+      live(page, () => deployments(pull), () => JSON.stringify(deployed(pull))),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
       el("div", { class: "columns" }, index, el("div", {}, unmarked, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
@@ -6876,6 +7003,14 @@
     readStack(page, stacking);
     if (wasReadOnly()) readOnly();
     settled();
+    if (pull.changedFiles > 1) {
+      ask(`/api/repo/${repoShown()}/owners/${pull.baseRefOid}`).then(async ({ text: rules }) => {
+        if (!rules) return;
+        page.reader = await login();
+        page.owners = ownersIn(rules);
+        page.count?.();
+      }).catch(() => {});
+    }
 
     // The files hold the threads, so they are made once those are here.
     // Where it can not be read, what is here stays (DWEB-47).
@@ -7235,15 +7370,109 @@
       list.replaceChildren(list.firstChild, ...options.map(([value, label]) => el("option", { value, selected: String(value) === on }, label)));
       list.hidden = !on && options.length < 2;
     };
+    const starter = startByHand(at, kept);
     show(
-      el("header", { class: "pad" },
-        el("h1", {}, "Actions"),
-        el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
-          el("a", { href: to({ state }), "aria-current": state === (kept.state || "") ? "page" : undefined }, label)), workflow, branch)),
-      rows);
+      el("header", { class: "pad heading" }, el("h1", {}, "Actions"), starter.button),
+      el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
+        el("a", { href: to({ state }), "aria-current": state === (kept.state || "") ? "page" : undefined }, label)), workflow, branch),
+      starter.holder, rows);
     // GitHub's address of its runs names a workflow by its file.
-    ask(`${api}/workflows`).then(({ workflows }) => fill(workflow, workflows.map(({ id, name, file }) => [file === kept.workflow ? file : id, name])), () => {});
-    ask(`${api}/refs`).then(({ branches }) => fill(branch, [...new Set([...branches, ...(kept.branch ? [kept.branch] : [])])].map((name) => [name, name])), () => {});
+    const listed = ask(`${api}/workflows`).then(({ workflows }) => {
+      fill(workflow, workflows.map(({ id, name, file }) => [file === kept.workflow ? file : id, name]));
+      return workflows.find(({ id, file }) => [String(id), file].includes(kept.workflow))?.file;
+    }).catch(() => {});
+    ask(`${api}/refs`).then(async (refs) => {
+      fill(branch, [...new Set([...refs.branches, ...(kept.branch ? [kept.branch] : [])])].map((name) => [name, name]));
+      await starter.offer(refs);
+      starter.choose(await listed);
+    }).catch(() => {});
+  }
+
+  /**
+   * Starting a workflow of `at` by hand (DWEB-152): its button, there once one can be started by the reader, and
+   * where its form shows. The workflow and branch the runs shown are of (`kept`) are chosen in it at first.
+   */
+  function startByHand(at, kept) {
+    const api = `/api/repo/${at}/startable`;
+    const holder = el("div", {});
+    const status = el("p", { class: "small", role: "status" });
+    const button = el("button", { type: "button", class: "primary", hidden: true, "aria-expanded": "false" }, "Run workflow");
+    let read = null;
+    const which = el("select", { "aria-label": "Workflow to run" });
+    const from = el("select", { "aria-label": "Branch or tag to run it from" });
+    const fields = el("div", {});
+    // What was filled in stays when another branch or workflow is looked at, for the inputs of the same name.
+    const filled = new Map();
+    const chosen = () => read.workflows.find((w) => w.file === which.value);
+
+    /** The box for `input`, with what it gives: null for GitHub to take the default. */
+    const field = (input) => {
+      const { name, description, required, options } = input;
+      const kind = input.kind === "environment" && !read.environments.length ? "string" : input.kind || "string";
+      const was = filled.get(name) ?? input.default ?? "";
+      const keeps = (value) => filled.set(name, value);
+      const label = [description || name, required && kind !== "boolean" && el("span", { class: "muted" }, " (required)")];
+      if (kind === "boolean") {
+        const box = el("input", { type: "checkbox", name, checked: was === "true", on: { change: () => keeps(String(box.checked)) } });
+        return { row: el("label", { class: "tick-row" }, box, el("span", {}, ...present(label))), gives: () => String(box.checked) };
+      }
+      const choices = kind === "choice" ? options : kind === "environment" ? read.environments : null;
+      const box = choices
+        ? el("select", { name, required, on: { change: () => keeps(box.value) } },
+          !(kind === "choice" && (required || input.default)) && el("option", { value: "" }, "None"),
+          choices.map((value) => el("option", { value, selected: value === was }, value)))
+        : el("input", { type: "text", name, required, value: was, inputmode: kind === "number" ? "decimal" : undefined, on: { input: () => keeps(box.value) } });
+      return { row: el("label", {}, el("span", {}, ...present(label)), box), gives: () => (box.value || input.default ? box.value : null) };
+    };
+    let boxes = [];
+    const draw = () => {
+      const inputs = chosen()?.inputs || [];
+      boxes = inputs.map((input) => [input.name, field(input)]);
+      fields.replaceChildren(...boxes.map(([, { row }]) => row));
+      go.disabled = !chosen();
+    };
+    const list = () => {
+      const on = which.value || kept.workflow;
+      which.replaceChildren(...read.workflows.map(({ file, name }) => el("option", { value: file, selected: file === on }, name)));
+      which.hidden = !read.workflows.length;
+      draw();
+    };
+    const go = el("button", { class: "primary" }, "Run");
+    const close = el("button", { type: "button", class: "plain", on: { click: () => { toggle(false); button.focus(); } } }, "Cancel");
+    const form = el("form", { class: "install starts", "aria-label": "Run workflow", on: { submit: (event) => {
+      event.preventDefault();
+      const inputs = Object.fromEntries(boxes.map(([name, { gives }]) => [name, gives()]).filter(([, value]) => value !== null));
+      act([go, close], status, async () => {
+        const { run } = await send(api, { file: which.value, ref: from.value, inputs });
+        if (run) location.assign(`/run/${at}/${run}`);
+        return "Started. It shows here in a moment.";
+      });
+    } } }, el("label", {}, el("span", {}, "Workflow"), which), el("label", {}, el("span", {}, "From"), from), fields, el("div", { class: "buttons" }, go, close), status);
+    const toggle = (on) => {
+      button.setAttribute("aria-expanded", String(on));
+      holder.replaceChildren(...(on ? [form] : []));
+      if (on) (which.hidden ? from : which).focus();
+    };
+    button.addEventListener("click", () => toggle(!holder.childNodes.length));
+    which.addEventListener("change", draw);
+    from.addEventListener("change", () => act([go], status, async () => {
+      const at = from.value;
+      const now = await ask(`${api}?${new URLSearchParams({ ref: at })}`);
+      if (from.value !== at) return "";
+      read = now;
+      list();
+      return read.workflows.length ? "" : `None can be started by hand from ${at}.`;
+    }).then(() => { go.disabled = !chosen(); }));
+    const offer = async (refs) => {
+      const names = [refs.default, ...refs.branches.filter((name) => name !== refs.default), ...refs.tags];
+      if (!refs.canWrite || !refs.default) return;
+      const on = names.includes(kept.branch) ? kept.branch : refs.default;
+      from.replaceChildren(...names.map((name) => el("option", { value: name, selected: name === on }, name)));
+      read = await ask(`${api}?${new URLSearchParams({ ref: on })}`);
+      list();
+      button.hidden = !read.workflows.length;
+    };
+    return { button, holder, offer, choose: (file) => { if (file && read) { which.value = file; draw(); } } };
   }
 
   /** A workflow run: its jobs, and what it waits for a person to approve (DWEB-64). */
@@ -7341,6 +7570,8 @@
     const calm = (step) => ["SUCCESS", "SKIPPED", "NEUTRAL", "QUEUED"].includes(stateOf(step));
     const stepRow = (step) => el("div", { class: "check" }, step.name, " ", state(stateOf(step)), " ",
       step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt)));
+    /** Whether a job was cancelled before a machine took it: what it noted says why. */
+    const unstarted = (job) => job.state === "CANCELLED" && !job.steps.length;
     /** A job's card, which stays on the page with the log read in it while the run is read again. */
     const jobCard = () => {
       let [job, drawn, asked] = [null, null, false];
@@ -7357,7 +7588,12 @@
         try {
           const [notes, read] = await Promise.all([
             broke(job.state) || job.state === "CANCELLED" ? noted(job.id, found.run.head).catch(() => []) : [],
-            ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
+            ask(`${api}/job/${job.id}/log`).catch((error) => ({ error }))]);
+          if (read.error && notes.length) {
+            holder.replaceChildren(...notes, logless(job.url));
+            return;
+          }
+          if (read.error) throw Object.assign(read.error, { github: job.url });
           const log = logBox(read);
           holder.replaceChildren(...notes, log.element);
           log.aim();
@@ -7371,7 +7607,7 @@
       const show = el("button", { type: "button", on: { click: readLog } }, "Log");
       const box = card(title, false, steps, said, holder, tools, rest);
       /** Reads the log of one that failed once its card is open: that is what one opens it for. */
-      const look = () => { if (box.open && broke(job.state) && ran() && !asked) readLog(); };
+      const look = () => { if (box.open && (broke(job.state) || unstarted(job)) && ran() && !asked) readLog(); };
       box.addEventListener("toggle", look);
       const draw = (now) => {
         const is = JSON.stringify([now, goes(), found.canWrite]);
@@ -7380,7 +7616,7 @@
         [job, drawn] = [now, is];
         title.replaceChildren(...present([job.name, " ", state(job.state), " ",
           job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))]));
-        steps.replaceChildren(...(job.steps.length ? job.steps.filter((step) => !calm(step)).map(stepRow) : [el("p", { class: "muted small" }, "No steps.")]));
+        steps.replaceChildren(...(job.steps.length ? job.steps.filter((step) => !calm(step)).map(stepRow) : [el("p", { class: "muted small" }, unstarted(job) ? "It did not start." : "No steps.")]));
         const quiet = job.steps.filter(calm);
         const counted = new Map();
         for (const step of quiet) counted.set(stateOf(step), (counted.get(stateOf(step)) || 0) + 1);
@@ -7417,7 +7653,7 @@
       }
       if (on !== document.activeElement && jobs.contains(on)) on.focus({ preventScroll: true });
       const [first] = inOrder();
-      if (first && broke(first.state) && !cards.has(led)) {
+      if (first && (broke(first.state) || unstarted(first)) && !cards.has(led)) {
         led = first.id;
         cards.get(led).box.open = true;
       }
@@ -9409,5 +9645,5 @@
   const started = start({ back: CAME === "back_forward" });
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
-  return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };
+  return { started, ownersIn, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };
 });

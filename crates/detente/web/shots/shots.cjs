@@ -50,6 +50,9 @@ const COMMITS = [
 ].map(([sha, message, author, hours]) => ({ sha, message, author, date: new Date(Date.now() - hours * 3600e3).toISOString() }));
 const BODY = "Every skill asked for the whole tree of the repository, which for github/awesome-copilot is 2.4 MB each time.\n\nThe tree is now read once and shared by all of them. See https://github.com/cli/cli/issues/12.";
 fixture.pull.commits = { ...fixture.pull.commits, totalCount: COMMITS.length };
+fixture.pull.deployed = { nodes: [{ commit: { deployments: { nodes: [
+  { environment: "Preview – cli-manual", latestStatus: { state: "SUCCESS", environmentUrl: "https://cli-manual.example" } },
+  { environment: "Preview – a-storybook-of-a-rather-long-name", latestStatus: { state: "FAILURE", environmentUrl: null } }] } } }] };
 
 // It is in a stack at its address with a number of its own, and in a chain at another.
 const STACKED = 15250;
@@ -253,6 +256,18 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? waiting : [RUN, { ...ENDED, state: "IN_PROGRESS" }, ENDED, { ...ENDED, id: 6, state: "FAILURE", branch: "dependabot/go_modules/github.com/google/go-containerregistry-0.21.0" }], more: true };
   }
   if (at.endsWith("/workflows")) return { workflows: ["ci", "Code Scanning", "Deployment", "PR Automation: close stale pull requests"].map((name, id) => ({ id: id + 1, name })) };
+  if (at.endsWith("/startable")) return { environments: ["production", "staging"], workflows: [{ name: "Deployment", file: "deployment.yml", inputs: [
+    { name: "tag_name", description: "The tag to release, e.g. v2.90.0", required: true, kind: "string", default: null, options: [] },
+    { name: "environment", description: null, required: false, kind: "environment", default: "production", options: [] },
+    { name: "platforms", description: "Which platforms to build for", required: false, kind: "choice", default: "all", options: ["all", "linux", "macos"] },
+    { name: "release", description: "Whether to publish it", required: false, kind: "boolean", default: "true", options: [] }] }] };
+  if (/\/owners\/\w+$/.test(at)) return { text: "* @cli/code-reviewers\n/internal/skills/ @cli/skill-reviewers @me\n/internal/skills/installer/ @BagToad\n" };
+  if (at === "/api/replies") return [{ title: "Needs a test", body: "Please add a test for this." }, { title: "Thanks", body: "Thank you!" }];
+  if (at.endsWith("/run/6")) return { run: { ...ENDED, id: 6, state: "FAILURE" }, jobs: [JOBS[0], { ...JOBS[4], id: 15, name: "check (macos-15)", steps: [] }], gates: [], artifacts: [], canWrite: true };
+  if (at.endsWith("/job/15/log")) return null;
+  if (at.endsWith("/check/15")) return { title: null, summaryHTML: null, notes: [
+    { path: null, line: null, level: "failure", title: "", message: "The job was not acquired by Runner of type hosted even after multiple attempts" },
+    { path: null, line: null, level: "notice", title: "", message: "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times." }] };
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, artifacts: [], canWrite: true };
   if (at.endsWith("/run/8")) return { run: { ...ENDED, state: "FAILURE" }, jobs: [...JOBS.slice(0, 3), JOBS[4]], gates: [], artifacts: LEFT, canWrite: true };
   if (at.endsWith("/run/7")) return { run: { ...ENDED, id: 7, state: "FAILURE" }, jobs: [], gates: [], artifacts: [], canWrite: true };
@@ -451,10 +466,10 @@ function answer(url) {
   await page.locator(".react").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("issue-reactors");
   await page.locator(".react").first().blur();
-  await page.locator(".ending select").selectOption("not_planned");
+  await page.locator(".ending select:not([title])").selectOption("not_planned");
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await shot("issue-end");
-  await page.locator(".ending select").selectOption("duplicate");
+  await page.locator(".ending select:not([title])").selectOption("duplicate");
   await shot("issue-duplicate");
   await page.locator("#bar button", { hasText: "Comment" }).click();
   await page.keyboard.type("Thanks @b");
@@ -791,6 +806,24 @@ function answer(url) {
   await shot("new-issue-reader");
   await open("/runs/cli/cli", "a.row");
   await shot("runs");
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await shot("run-start");
+  await page.locator(".starts").getByRole("button", { name: "Cancel" }).evaluate((e) => e.scrollIntoView({ block: "end" }));
+  await shot("run-start-end");
+  await open("/run/cli/cli/6", ".noted");
+  await shot("run-unstarted");
+  await open("/pr/cli/cli/15365", ".glance a");
+  await shot("previewed");
+  await page.locator("details.card > summary", { hasText: "Deployments" }).click();
+  await page.locator("details.card", { hasText: "Deployments" }).evaluate((e) => e.scrollIntoView());
+  await shot("deployments");
+  await page.locator('select[aria-label="Files of an owner"]').waitFor({ state: "attached" });
+  await page.locator("details.files").evaluate((e) => { e.open = true; e.scrollIntoView(); });
+  await page.locator('select[aria-label="Files of an owner"]').selectOption("@me");
+  await shot("owned");
+  await page.locator("textarea").first().click();
+  await page.locator(".saved:not([hidden])").first().waitFor();
+  await shot("saved-replies");
   await open("/run/cli/cli/9", "details.card");
   await shot("run");
   await page.locator(".log .bad").first().waitFor();

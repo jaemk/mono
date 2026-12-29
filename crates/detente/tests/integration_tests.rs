@@ -172,6 +172,17 @@ async fn graphql(
         let error = json!({ "type": "INSUFFICIENT_SCOPES", "message": said });
         return Json(json!({ "errors": [error] })).into_response();
     }
+    if query.contains("savedReplies") {
+        let answer = match bearer(&headers) == "Bearer wide" {
+            true => json!({ "data": { "viewer": { "savedReplies": { "nodes": [
+                { "title": "Thanks", "body": "Thank you!" }, { "title": "Empty", "body": "" },
+            ] } } } }),
+            false => {
+                json!({ "data": null, "errors": [{ "type": "INSUFFICIENT_SCOPES", "message": "The 'savedReplies' field requires one of the following scopes: ['read:user']" }] })
+            }
+        };
+        return Json(answer).into_response();
+    }
     if query.trim_start().starts_with("mutation") {
         return mutation(&mut fake, query, &body["variables"]);
     }
@@ -402,6 +413,37 @@ async fn graphql(
             _ => json!({ "ref": { "target": {
                 "oid": "c".repeat(40), "from": at(&variables["from"]), "to": at(&variables["to"]),
             } } }),
+        } })
+    } else if query.contains("hub: object") {
+        let variables = &body["variables"];
+        let at = |of: &str, named: &str| {
+            assert_eq!(variables[of], format!("{}:{named}", "b".repeat(40)));
+        };
+        at("hub", ".github/CODEOWNERS");
+        at("root", "CODEOWNERS");
+        at("docs", "docs/CODEOWNERS");
+        json!({ "repository": match variables["name"].as_str() {
+            Some("none") => json!({ "hub": null, "root": null, "docs": null }),
+            _ => json!({ "hub": null, "root": { "text": "* @ann" }, "docs": { "text": "* @bo" } }),
+        } })
+    } else if query.contains("on Tree { entries { name object") {
+        let variables = &body["variables"];
+        let dispatch = "name: Release\non:\n  workflow_dispatch:\n    inputs:\n      version: { required: true }\n      at: { type: environment }\n";
+        let file = |name: &str, text: &str| json!({ "name": name, "object": { "text": text } });
+        let permission = if variables["name"] == "read" {
+            "READ"
+        } else {
+            "WRITE"
+        };
+        let files = json!({ "entries": [
+            file("release.yml", dispatch), file("ci.yml", "name: CI\non: push\n"),
+            file("deploy.yaml", "name: deploy\non: [workflow_dispatch]\n"),
+            file("notes.md", dispatch), { "name": "folder", "object": {} },
+        ] });
+        let there = variables["at"] != "bare:.github/workflows";
+        json!({ "repository": {
+            "viewerPermission": permission, "isArchived": variables["name"] == "old",
+            "object": if there { files } else { Value::Null },
         } })
     } else if query.contains("refs/heads/") {
         json!({ "about": { "description": "A tool" }, "repository": {
@@ -926,6 +968,12 @@ async fn rest(
         }
         "pulls" => json!({ "number": 24, "title": body["title"] }),
         "refs" => json!({ "node_id": "REF_1", "ref": body["ref"] }),
+        "environments" => json!({ "environments": [{ "name": "release" }, { "name": "test" }] }),
+        "dispatches" if body["ref"] == "no" => {
+            let said = json!({ "message": "No ref found for: no" });
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+        }
+        "dispatches" => json!({ "workflow_run_id": 31, "run_url": "x", "html_url": "y" }),
         "activity" => {
             let asked = uri.query().unwrap();
             assert!(asked.starts_with("actor=Ann&time_period=day"), "{asked}");
@@ -1390,6 +1438,11 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
             get(rest),
         )
         .route("/repos/{owner}/{repo}/actions/workflows", get(rest))
+        .route("/repos/{owner}/{repo}/environments", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/actions/workflows/{id}/dispatches",
+            post(rest),
+        )
         .route(
             "/repos/{owner}/{repo}/actions/workflows/{id}/runs",
             get(rest),
@@ -4465,6 +4518,115 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
 }
 
 #[tokio::test]
+async fn the_code_owners_are_those_of_the_first_file_there() {
+    // DWEB-154
+    let (server, _) = site(ORIGIN).await;
+    let at = |repo: &str, sha: &str| format!("/api/repo/o/{repo}/owners/{sha}");
+    let sha = "b".repeat(40);
+    let refused = server.get(&at("r", &sha)).expect_failure().await;
+    refused.assert_status_unauthorized();
+    sign_in(&server).await;
+    let found = server.get(&at("r", &sha)).await;
+    found.assert_json(&json!({ "text": "* @ann" }));
+    let none = server.get(&at("none", &sha)).await;
+    none.assert_json(&json!({ "text": null }));
+    for path in [at("r", "main"), at("..", &sha)] {
+        let refused = server.get(&path).expect_failure().await;
+        refused.assert_status_not_found();
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_is_started_by_hand_by_one_who_may() {
+    // DWEB-152
+    let (server, github) = site(ORIGIN).await;
+    let listed = "/api/repo/o/r/startable";
+    let refused = server.get(listed).expect_failure().await;
+    refused.assert_status_unauthorized();
+    sign_in(&server).await;
+    let input = |name: &str, kind: Value, required: bool| json!({ "name": name, "description": null, "required": required, "kind": kind, "default": null, "options": [] });
+    let found = json!({
+        "workflows": [
+            { "name": "deploy", "file": "deploy.yaml", "inputs": [] },
+            { "name": "Release", "file": "release.yml", "inputs": [
+                input("version", Value::Null, true), input("at", json!("environment"), false),
+            ] },
+        ],
+        "environments": ["release", "test"],
+    });
+    server.get(listed).await.assert_json(&found);
+    server
+        .get("/api/repo/o/r/startable?ref=fix/a%26b")
+        .await
+        .assert_json(&found);
+    let at: Vec<Value> = (asked(&github, "variables").iter())
+        .filter(|v| v["at"].is_string())
+        .map(|v| v["at"].clone())
+        .collect();
+    assert_eq!(at, ["HEAD:.github/workflows", "fix/a&b:.github/workflows"]);
+    // Without workflows, or for one who may not start them, there are none, and nothing more is asked.
+    github.lock().unwrap().asked.clear();
+    for path in [
+        "/api/repo/o/r/startable?ref=bare",
+        "/api/repo/o/read/startable",
+        "/api/repo/o/old/startable",
+    ] {
+        let none: Value = server.get(path).await.json();
+        assert_eq!(none["workflows"], json!([]), "{path}");
+    }
+    assert_eq!(asked(&github, "rest"), Vec::<Value>::new());
+    for path in [
+        "/api/repo/o/r/startable?ref=a:b",
+        "/api/repo/o/../startable",
+    ] {
+        let refused = server.get(path).expect_failure().await;
+        refused.assert_status_not_found();
+    }
+
+    let sent = json!({ "file": "release.yml", "ref": "main", "inputs": { "version": "1.0", "dry": "true" } });
+    let started = write(&server, listed, sent).await;
+    started.assert_json(&json!({ "run": 31 }));
+    assert_eq!(
+        asked(&github, "rest"),
+        [json!([
+            "POST",
+            "/repos/o/r/actions/workflows/release.yml/dispatches",
+            { "ref": "main", "inputs": { "version": "1.0", "dry": "true" } },
+        ])]
+    );
+    // GitHub's reason is passed on.
+    let refused = write(
+        &server,
+        listed,
+        json!({ "file": "release.yml", "ref": "no" }),
+    )
+    .await;
+    refused.assert_text_contains("No ref found for: no");
+    assert!(!refused.status_code().is_success());
+    let many: serde_json::Map<String, Value> =
+        (0..26).map(|n| (format!("i{n}"), json!("x"))).collect();
+    for (sent, status) in [
+        (json!({ "file": "..", "ref": "main" }), 404),
+        (json!({ "file": "a.yml", "ref": "a..b" }), 404),
+        (
+            json!({ "file": "a.yml", "ref": "main", "inputs": many }),
+            400,
+        ),
+        (
+            json!({ "file": "a.yml", "ref": "main", "inputs": { "a": 1 } }),
+            400,
+        ),
+    ] {
+        let refused = write(&server, listed, sent.clone()).await;
+        assert_eq!(refused.status_code(), status, "{sent}");
+    }
+    // From elsewhere, nothing is started.
+    let sent = json!({ "file": "release.yml", "ref": "main" });
+    let elsewhere = server.post(listed).json(&sent).expect_failure().await;
+    assert_eq!(elsewhere.status_code(), 403);
+}
+
+#[tokio::test]
 async fn files_a_tool_wrote_are_told_by_name_and_by_github() {
     // DWEB-128
     let (server, github) = site(ORIGIN).await;
@@ -4943,7 +5105,7 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     let url = reqwest::Url::parse(&location(&response)).unwrap();
     let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(sent["client_id"], "Ov1.wide");
-    assert_eq!(sent["scope"], "repo");
+    assert_eq!(sent["scope"], "repo read:user");
     // There is nothing to install: it goes on to where it was going.
     let back = callback(&server, "good", &sent["state"]).await;
     assert_eq!(location(&back), "/pr/o/r/7");
@@ -4967,6 +5129,9 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     assert_eq!(*reviewer(0), team("The core", "o/core"));
     assert_eq!(reviewer(1)["login"], "cy");
     assert_eq!(*reviewer(2), team("Web", "o/web"));
+    // DWEB-155: the replies saved on GitHub, but for an empty one.
+    let saved = server.get("/api/replies").await;
+    saved.assert_json(&json!([{ "title": "Thanks", "body": "Thank you!" }]));
     let out = server.post("/logout").add_header("origin", ORIGIN).await;
     out.assert_status(StatusCode::NO_CONTENT);
     assert_eq!(
@@ -4989,6 +5154,9 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     assert_eq!(login(&server, "/").await["client_id"], "Iv1.test");
     let me: Value = server.get("/api/me").await.json();
     assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(true)));
+    // A sign in that may not read them has none.
+    let saved = server.get("/api/replies").await;
+    saved.assert_json(&json!([]));
 
     // Where no OAuth app is set, asking for wider access is the usual sign in.
     let (plain, _) = site(ORIGIN).await;

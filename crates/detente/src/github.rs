@@ -372,8 +372,9 @@ async fn read(
     body_of(answered(state, sent, token, accept).await?).await
 }
 
-/// Asks for one of the calls of stacked pull requests, which came with a later version of the
-/// API (DWEB-69). A 409 that names the merge already under way is an answer, not a refusal.
+/// Asks for one of the calls that came with a later version of the API, or say more in it: those
+/// of stacked pull requests (DWEB-69), and the one that starts a workflow (DWEB-152). A 409 that
+/// names the merge already under way is an answer, not a refusal.
 pub async fn stacked(
     state: &Resources,
     token: &str,
@@ -888,6 +889,29 @@ query($owner: String!, $name: String!) {
   }
 }"#;
 
+/// The replies the user saved, which takes the `read:user` scope (DWEB-155).
+pub const REPLIES: &str = r#"
+query { viewer { savedReplies(first: 100) { nodes { title body } } } }"#;
+
+/// Where GitHub looks for who owns which files, in its order (DWEB-154).
+pub const OWNERS: &str = r#"
+query($owner: String!, $name: String!, $hub: String!, $root: String!, $docs: String!) {
+  repository(owner: $owner, name: $name) {
+    hub: object(expression: $hub) { ... on Blob { text } }
+    root: object(expression: $root) { ... on Blob { text } }
+    docs: object(expression: $docs) { ... on Blob { text } }
+  }
+}"#;
+
+/// The workflow files at `$at`, a ref and their folder (DWEB-152).
+pub const WORKFLOW_FILES: &str = r#"
+query($owner: String!, $name: String!, $at: String!) {
+  repository(owner: $owner, name: $name) {
+    viewerPermission isArchived
+    object(expression: $at) { ... on Tree { entries { name object { ... on Blob { text } } } } }
+  }
+}"#;
+
 /// A branch's last commit, and what is at the paths `$from` and `$to` in it (DWEB-92).
 pub const FILE_NOW: &str = r#"
 query($owner: String!, $name: String!, $branch: String!, $from: String!, $to: String!) {
@@ -1086,6 +1110,9 @@ query($owner: String!, $name: String!, $number: Int!) {
             ... on StatusContext { context state targetUrl }
           }
         }
+      } } } }
+      deployed: commits(last: 1) { nodes { commit { deployments(last: 20) {
+        nodes { environment latestStatus { state environmentUrl } }
       } } } }
       # Apart from them, so the checks are there where this is refused.
       required: commits(last: 1) { nodes { commit { statusCheckRollup {
