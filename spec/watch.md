@@ -61,8 +61,9 @@ minutes of a log, so what is kept begins when the watcher last started, and the 
 ### WATCH-7
 The watcher runs in sjc: the database and the sites' first machine are in iad. What it told is in a file on
 its volume, so starting again tells nothing twice. It ends itself when a round hangs for ten minutes, and
-Fly starts it again. `https://kom-watch.fly.dev/` says when it last looked and nothing else. The daily
-workflow of DB-2 fails when that is more than ten minutes ago, so GitHub mails when the watcher is gone.
+Fly starts it again. `https://kom-watch.fly.dev/` says when it last looked and nothing else. A
+workflow (`.github/workflows/watch-check.yml`) asks once a day and fails when that is more than ten minutes
+ago, so GitHub mails when the watcher is gone.
 
 ### WATCH-8
 Its token for Fly reads the organization and changes nothing. That includes what is in the managed

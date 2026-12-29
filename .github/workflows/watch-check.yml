@@ -1,0 +1,23 @@
+name: watch check
+
+# Fails when kom-watch hasn't looked in the last ten minutes, which GitHub mails about
+# (spec/watch.md, WATCH-7).
+on:
+  schedule:
+    - cron: "43 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watcher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: the watcher is watching
+        run: node bin/watch-check.mjs

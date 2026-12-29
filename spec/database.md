@@ -25,20 +25,5 @@ Fly backs `kom-pg` up by itself, archives its log as it goes, and keeps both for
 makes a new cluster from a backup or as of a moment (`watch/runbook.md`). The watcher tells when the last
 good backup is over 26 hours old and when the log isn't archived (`spec/watch.md`, WATCH-2).
 
-## Backups of `kom-db`
-
-### DB-1
-The primary makes a full backup every 24 hours and archives its log as it goes, into a bucket. That is
-Fly's `postgres-flex` image at work; a backup that fails is tried again for a while, then the next day.
-It needs about 200 MB of memory beside postgres, so a machine has 1 GB.
-
-### DB-2
-A workflow asks once a day when the last good backup started, and fails when that is more than 26 hours
-ago, when there is none, or when it can't tell after three tries. GitHub mails about it.
-`gh workflow run backup-check.yml -f hours=0` fails on purpose, to try the mail.
-
-### DB-3
-The workflow's token (`KOM_DB_BACKUP_TOKEN`, made by `bin/backup-check-setup.sh`) may run one command on
-the machines, the one that lists the backups, and read the app's machines and settings. The workflow's
-log is public: it says how old the last good backup is and how many failed since, and nothing else that
-Fly answered.
+### DB-1, DB-2, DB-3
+Removed: they were about the backups of `kom-db` and the workflow that looked for them.
