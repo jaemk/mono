@@ -178,9 +178,9 @@ enum Missing {
 }
 
 impl Resources {
-    /// The first checkpoint that has no state yet, as a unix minute. There always is one: the start of
-    /// the next chapter.
-    async fn missing(&self, place: &Place) -> Result<Missing, sqlx::Error> {
+    /// The first checkpoint after a unix minute that has no state yet, and that the pool of `now`, in unix
+    /// seconds, or a later one still needs. There always is one: the start of another chapter.
+    async fn missing(&self, place: &Place, after: i64, now: i64) -> Result<Missing, sqlx::Error> {
         let known: Vec<(i64, bool)> = sqlx::query_as(
             "SELECT extract(epoch FROM starts)::bigint / 60, how <> 'carried' OR state IS NOT NULL
              FROM checkpoints WHERE place = $1 ORDER BY starts",
@@ -188,12 +188,14 @@ impl Resources {
         .bind(place.key)
         .fetch_all(&self.db)
         .await?;
+        let base = known.iter().rfind(|(at, done)| *done && at * 60 <= now);
+        let after = base.map_or(after, |(at, _)| after.max(*at));
         let mut chapter = Chapter::first(place).next(place);
-        while known.iter().any(|(at, _)| *at == chapter.start) {
+        while chapter.start <= after || known.iter().any(|(at, _)| *at == chapter.start) {
             chapter = chapter.next(place);
         }
-        let ordered = known.iter().find(|(_, done)| !done).map(|(at, _)| *at);
-        Ok(match ordered {
+        let ordered = known.iter().find(|(at, done)| !done && *at > after);
+        Ok(match ordered.map(|(at, _)| *at) {
             Some(at) if at < chapter.start => Missing::State(at),
             _ => Missing::Row(chapter.start),
         })
@@ -256,13 +258,23 @@ impl Resources {
     /// Works out every state of a place that can be known at a time in unix seconds, in their order.
     /// Returns when the next one can be.
     pub async fn settle(&self, place: &'static Place, now: i64) -> anyhow::Result<i64> {
+        let mut after = i64::MIN;
         loop {
-            let missing = self.missing(place).await?;
+            let missing = self.missing(place, after, now).await?;
             let (Missing::Row(minute) | Missing::State(minute)) = missing;
             if now < due(minute) {
                 return Ok(due(minute));
             }
             let (state, before) = self.work_out(place, minute).await?;
+            if let Err(why) = World::load(place, &state) {
+                // No page could read it either. Those after it start at an earlier one, and may be fine.
+                tracing::error!(
+                    "tidepool: {} can't go on from minute {minute}: {why}",
+                    place.key
+                );
+                after = minute;
+                continue;
+            }
             let query = sqlx::query(match missing {
                 Missing::State(_) => {
                     "UPDATE checkpoints SET state = $3
@@ -394,10 +406,14 @@ pub async fn state(
     AxumState(state): AxumState<State>,
     Path((place, from)): Path<(String, i64)>,
 ) -> Response {
+    // Anything can be in a path, also what the database can't read.
+    let Some(place) = PLACES.into_iter().find(|known| known.key == place) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     if !is_time(from) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match saved(&state.db, &place, from).await {
+    match saved(&state.db, place.key, from).await {
         Ok(bytes) => {
             let headers = [
                 (header::CONTENT_TYPE, "application/octet-stream"),

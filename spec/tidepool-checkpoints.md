@@ -15,8 +15,8 @@ each one on it is worked out by the simulation that the checkpoint names.
 
 ### CHK-1
 The pool of a place goes on over the new moon with the same animals, algae, and rocks. Nothing is
-washed out. Its first chapter is the one that began on 9 December 2026, and its rocks are those of that
-chapter.
+washed out. Its first chapter is the one that began on 9 December 2026 (UTC), and its rocks are those of
+that chapter.
 
 ### CHK-2
 What happens in a pool follows from its first state, the checkpoints, the rules, and the readings, and
@@ -105,16 +105,19 @@ checkpoint, add another one after it.
 
 ### CHK-14
 The server fills in the states of `carried` checkpoints, in the order of their times, and adds the one
-at the start of each chapter. It does so once the readings and rules up to that minute are final (SIDE-3, SIDE-5), on a
-thread that no request waits for. After it was down, it catches up. When two machines work out the same
-one, the first is kept, and the other logs an error if its own differs.
+at the start of each chapter. It does so once the readings and rules up to that minute are final
+(SIDE-3, SIDE-5), on a thread that no request waits for. After it was down, it catches up from the last
+checkpoint that the pool can go on from. When two machines work out the same one, the first is kept, and
+the other logs an error if its own differs. A state that can't be read again (CHK-11), for instance
+because of a wrong number in the rules, is not saved. That is logged as an error until the pool has
+another checkpoint to go on from, and those that come later are worked out all the same.
 
 ### CHK-15
-`GET /tidepool/api/pool?place=&from=&to=` (unix seconds, limits as SIDE-4) gives all that a page needs to
-show that time: as `base` the latest checkpoint at or before `from` that is `fresh` or has its state,
-the later `checkpoints` until `to`, and the `rules` and `readings` from the base on, with the readings of the 3
-days before it. `base` is null while there is none, and the page then begins with the first state of the
-place, which is built in. The answer is not cached. Without the database it is a 404.
+`GET /tidepool/api/pool?place=&from=&to=` (unix seconds, limits as SIDE-4) gives all that a page needs
+to show that time: as `base` the latest checkpoint at or before `from` that is `fresh` or has its
+state, the later `checkpoints` until `to`, and the `rules` and `readings` from the base on, with the
+readings of the 3 days before it. `base` is null while there is none, and the page then begins with the
+first state of the place, which is built in. The answer is not cached. Without the database it is a 404.
 
 ### CHK-16
 `GET /tidepool/api/checkpoints/{place}/{unix}` gives the state of a checkpoint as bytes. It never

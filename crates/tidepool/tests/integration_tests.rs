@@ -736,6 +736,49 @@ async fn a_broken_state_is_not_built_upon() {
     assert_eq!(states(&state, monterey).await.len(), 1);
 }
 
+/// Rules with a wrong number can lead to a state that can't be read. The pool goes on once there is
+/// another checkpoint.
+#[tokio::test]
+async fn a_state_that_no_pool_can_have_is_not_saved() {
+    let (_, state, _) = site().await;
+    let oahu = place("oahu");
+    let [second, _] = chapters(oahu);
+    let next_day = CHANGE + 86_400;
+    let mut rules: Value = serde_json::from_str(&Rules::first(oahu).json(oahu)).unwrap();
+    rules.as_object_mut().unwrap().remove("needs");
+    for (from, millimeters) in [(CHANGE - 86_400, 5000), (next_day, 30)] {
+        for size in ["small", "large"] {
+            rules["kinds"]["shrimp"][size] = json!(millimeters);
+        }
+        sqlx::query(
+            "INSERT INTO rules (place, starts, created, needs, rules)
+             VALUES ('oahu', date_trunc('hour', to_timestamp($1)), to_timestamp(0), 3, $2)",
+        )
+        .bind(from as f64)
+        .bind(&rules)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+    order(&state, oahu, CHANGE, "carried", None).await.unwrap();
+    let next = state.settle(oahu, due(CHANGE / 60)).await;
+    let none = states(&state, oahu).await;
+    order(&state, oahu, next_day, "fresh", None).await.unwrap();
+    let later = state.settle(oahu, due(second.start)).await;
+    sqlx::query("DELETE FROM rules WHERE place = 'oahu'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    assert_eq!(next.unwrap(), due(second.start));
+    assert!(none.is_empty());
+    assert!(later.unwrap() > due(second.start));
+    let all = states(&state, oahu).await;
+    let times: Vec<i64> = all.iter().map(|(from, _)| *from).collect();
+    assert_eq!(times, [second.start * 60]);
+    World::load(oahu, &all[0].1).unwrap();
+}
+
 /// Everyone has to hear of a change before it counts.
 #[tokio::test]
 async fn a_checkpoint_has_to_be_ordered_in_time() {
@@ -857,6 +900,7 @@ async fn a_pool_is_asked_for_as_readings_are() {
     assert_eq!(long_ago["base"], Value::Null);
     for path in [
         "atlantis/60",
+        "a%00b/60",
         "quonnie/60",
         "quonnie/-60",
         "quonnie/-9000000000000000000",

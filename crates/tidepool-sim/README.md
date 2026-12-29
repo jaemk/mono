@@ -99,9 +99,9 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
 
 ## A pool
 
-Each pool began on 8 December 2026 and goes on for good, with the same rock. A chapter is the time from
-the first high water after a new moon to the next one. The page shows one chapter, and works it out from
-the state at its start.
+Each pool began on 9 December 2026 (UTC) and goes on for good, with the same rock. A chapter is the time
+from the first high water after a new moon to the next one. The page shows one chapter, and works it out
+from the state at its start.
 
 Hermit crabs move into the shells that dead snails leave. Crabs shed theirs, fight, and lose
 claws. Limpets graze around a spot of their own and clamp down when a crab comes by. Sea stars and
