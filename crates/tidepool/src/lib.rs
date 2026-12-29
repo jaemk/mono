@@ -1,8 +1,9 @@
 //! Tide pools in Quonochontaug Pond, at `/tidepool/`, in Monterey, at `/tidepool/monterey/`, on
-//! Oahu, at `/tidepool/oahu/`, and near Bar Harbor, at `/tidepool/bar-harbor/`, and what is measured
-//! around them hour by hour.
-//! See `spec/side-projects.md`.
+//! Oahu, at `/tidepool/oahu/`, and near Bar Harbor, at `/tidepool/bar-harbor/`, what is measured
+//! around them hour by hour, and the states they go on from.
+//! See `spec/side-projects.md` and `spec/tidepool-checkpoints.md`.
 
+pub mod checkpoints;
 pub mod readings;
 pub mod service;
 pub mod sources;

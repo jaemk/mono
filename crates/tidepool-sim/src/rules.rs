@@ -86,7 +86,7 @@ impl Rules {
             .kinds
             .iter()
             .map(|kind| {
-                let name = format!("{kind:?}").to_lowercase();
+                let name = kind.key();
                 let numbers = &self.kinds[*kind as usize];
                 format!(r#""{name}":{}"#, object(&TRAITS, numbers))
             })

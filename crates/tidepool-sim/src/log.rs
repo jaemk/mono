@@ -88,9 +88,7 @@ impl Event {
         let kind = self.who.map(|w| w.kind);
         let small = |who: Option<Who>, kind| who.is_some_and(|w| w.kind == kind);
         let text = match self.what {
-            What::Began => {
-                "The new moon tide washed everything out, and a new pool started.".into()
-            }
+            What::Began => "A new pool started.".into(),
             What::Came if kind.is_some_and(Kind::settles) => format!("{who} settled here."),
             What::Came if kind.is_some_and(Kind::is_bird) => {
                 format!("{who} landed beside the pool.")

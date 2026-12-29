@@ -105,7 +105,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Some(Command::Census) => {
             print!("{:<6}", "");
             for kind in cli.place.kinds {
-                print!(" {:>6.6}", format!("{kind:?}").to_lowercase());
+                print!(" {:>6.6}", kind.key());
             }
             println!("  film");
             let mut day = 0;
@@ -167,7 +167,10 @@ fn open(cli: &Cli, unix: i64) -> Result<Pool, Box<dyn Error>> {
         .iter()
         .rev()
         .find_map(|c| Pool::from(place, chapter, c.clone()));
-    let mut pool = first.unwrap_or_else(|| Pool::at(place, unix));
+    let mut pool = first.unwrap_or_else(|| match checkpoints[..] {
+        [] => Pool::at(place, unix),
+        _ => Pool::from_the_first(place, unix),
+    });
     for checkpoint in checkpoints {
         pool.plan(checkpoint);
     }
@@ -188,7 +191,7 @@ fn keep(words: &str) -> Result<(Kind, usize), String> {
     let (name, count) = words.split_once('=').ok_or("it is like crab=4")?;
     let kind = KINDS
         .into_iter()
-        .find(|kind| format!("{kind:?}").eq_ignore_ascii_case(name))
+        .find(|kind| kind.key().eq_ignore_ascii_case(name))
         .ok_or_else(|| format!("there is no {name}"))?;
     let count = count.parse().map_err(|_| "it is like crab=4")?;
     Ok((kind, count))

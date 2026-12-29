@@ -33,6 +33,10 @@ impl Chapter {
         Self::of(place, moon)
     }
 
+    pub fn first(place: &Place) -> Self {
+        Self::of(place, FIRST_MOON)
+    }
+
     fn of(place: &Place, moon: i64) -> Self {
         Self {
             moon,

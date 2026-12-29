@@ -1,5 +1,5 @@
-//! The readings against the test database (`bin/test-db.sh`), with a server that answers for the
-//! National Weather Service, NOAA, and the University of Maine.
+//! The readings and checkpoints against the test database (`bin/test-db.sh`), with a server that
+//! answers for the National Weather Service, NOAA, and the University of Maine.
 
 use axum::{
     extract::{Path, Query, State},
@@ -16,12 +16,22 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tidepool::{
+    checkpoints::due,
     readings::Reading,
     service,
     sources::{Site, BAR_HARBOR, MONTEREY, QUONNIE, SITES},
     Config,
 };
-use tidepool_sim::{place::PLACES, rules::Rules};
+use tidepool_sim::{
+    chapter::Chapter,
+    checkpoint::Checkpoint,
+    place::{Place, PLACES},
+    pool::Pool,
+    readings as sim,
+    rules::Rules,
+    simulation::{Simulation, LOOK_BACK, VERSION},
+    world::World,
+};
 
 /// The products that are down, and how often anything was asked for.
 #[derive(Default)]
@@ -142,10 +152,12 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         ..Config::load()
     };
     let state = service::init(config).await.expect("the test database");
-    sqlx::query("DELETE FROM readings")
-        .execute(&state.db)
-        .await
-        .unwrap();
+    for table in ["readings", "checkpoints"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+            .execute(&state.db)
+            .await
+            .unwrap();
+    }
     let server = TestServer::new(service::router(Some(state.clone())));
     (server, state, sources)
 }
@@ -371,7 +383,7 @@ async fn without_a_database_there_are_no_readings() {
 /// A page can't be asked for more than there is, or it would stop.
 #[tokio::test]
 async fn the_page_can_follow_all_there_is() {
-    let version = tidepool_sim::rules::VERSION as i32;
+    let version = VERSION as i32;
     let simulated = PLACES.map(|place| (place.key, place.needs as i32));
     let measured = SITES.map(|site: &Site| (site.key, site.needs));
     assert_eq!(simulated, measured);
@@ -441,4 +453,408 @@ async fn rules_come_with_the_time_they_count_from() {
         .execute(&state.db)
         .await
         .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Checkpoints. Their times are fixed, so that they come to the same on any day.
+// ---------------------------------------------------------------------------
+
+/// 28 December 2026 at 10:17 UTC, in the first chapter of every place.
+const CHANGE: i64 = 1_798_453_020;
+const V2: Simulation = Simulation::LATEST;
+
+fn place(key: &str) -> &'static Place {
+    PLACES.into_iter().find(|place| place.key == key).unwrap()
+}
+
+/// The second and the third chapter.
+fn chapters(place: &'static Place) -> [Chapter; 2] {
+    let second = Chapter::first(place).next(place);
+    [second, second.next(place)]
+}
+
+/// Adds a row as if it had been ordered long ago.
+async fn order(
+    state: &tidepool::State,
+    place: &Place,
+    from: i64,
+    how: &str,
+    bytes: Option<&[u8]>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO checkpoints (place, starts, created, simulation, needs, how, state)
+         VALUES ($1, to_timestamp($2), to_timestamp(0), $3, 5, $4, $5)",
+    )
+    .bind(place.key)
+    .bind(from as f64)
+    .bind(V2.number() as i32)
+    .bind(how)
+    .bind(bytes)
+    .execute(&state.db)
+    .await
+    .map(|_| ())
+}
+
+/// The state of each row that has one, by its unix seconds.
+async fn states(state: &tidepool::State, place: &Place) -> Vec<(i64, Vec<u8>)> {
+    sqlx::query_as(
+        "SELECT extract(epoch FROM starts)::bigint, state FROM checkpoints
+         WHERE place = $1 AND state IS NOT NULL ORDER BY starts",
+    )
+    .bind(place.key)
+    .fetch_all(&state.db)
+    .await
+    .unwrap()
+}
+
+/// Writes the readings of some hours, with a few missing, and returns them.
+async fn measure_all(
+    state: &tidepool::State,
+    place: &Place,
+    from: i64,
+    to: i64,
+) -> Vec<sim::Reading> {
+    let mut all = Vec::new();
+    for hour in from.div_euclid(3600)..to.div_euclid(3600) {
+        if hour % 50 == 7 {
+            continue;
+        }
+        let wave = |every: i64, high: i64| Some(((hour * every) % high) as i32);
+        let reading = sim::Reading {
+            from: hour * 3600,
+            water: wave(7, 80),
+            wind: wave(37, 400),
+            cloud: (hour % 9 != 0).then_some(((hour * 13) % 101) as i32),
+            surge: wave(11, 300),
+            waves: place.open.then_some(((hour * 29) % 400) as i32),
+        };
+        sqlx::query(
+            "INSERT INTO readings (place, starts, needs, water, wind, cloud, sea, predicted, waves)
+             VALUES ($1, to_timestamp($2), $3, $4, $5, $6, $7 + 500, 500, $8)",
+        )
+        .bind(place.key)
+        .bind(reading.from as f64)
+        .bind(place.needs as i32)
+        .bind(reading.water)
+        .bind(reading.wind)
+        .bind(reading.cloud)
+        .bind(reading.surge)
+        .bind(reading.waves)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        all.push(reading);
+    }
+    all
+}
+
+/// The state at a unix minute, all the way from the first chapter.
+fn by_hand(
+    place: &'static Place,
+    minute: i64,
+    changes: &[Checkpoint],
+    readings: &[sim::Reading],
+) -> Vec<u8> {
+    let mut pool = Pool::from_the_first(place, minute * 60);
+    for change in changes {
+        pool.plan(change.clone());
+    }
+    for reading in readings {
+        pool.read(*reading);
+    }
+    pool.go((minute - pool.chapter.start) as u32, u32::MAX);
+    assert_eq!(pool.minute(), minute);
+    pool.world.save(place)
+}
+
+/// Each state comes from the one before it, and is what it would be from the very beginning.
+#[tokio::test]
+async fn states_are_worked_out_when_nothing_can_change_them() {
+    let (_, state, _) = site().await;
+    let quonnie = place("quonnie");
+    let [second, third] = chapters(quonnie);
+    order(&state, quonnie, CHANGE, "carried", None)
+        .await
+        .unwrap();
+    let readings = measure_all(
+        &state,
+        quonnie,
+        CHANGE - 5 * 86_400,
+        third.start * 60 + 7200,
+    )
+    .await;
+
+    // The readings of the hour that it is in may still come.
+    let change = CHANGE / 60;
+    let early = state.settle(quonnie, due(change) - 1).await.unwrap();
+    assert_eq!(early, due(change));
+    assert!(states(&state, quonnie).await.is_empty());
+
+    assert_eq!(
+        state.settle(quonnie, due(change)).await.unwrap(),
+        due(second.start)
+    );
+    let switch = Checkpoint::carried(change, V2, None);
+    let first = by_hand(quonnie, change, &[], &readings);
+    assert!(states(&state, quonnie).await == [(CHANGE, first)]);
+
+    // After it was down for a month, it makes up for all of it.
+    let next = state
+        .settle(quonnie, due(third.start) + 9000)
+        .await
+        .unwrap();
+    assert_eq!(next, due(third.next(quonnie).start));
+    let all = states(&state, quonnie).await;
+    let times: Vec<i64> = all.iter().map(|(from, _)| *from).collect();
+    assert_eq!(times, [CHANGE, second.start * 60, third.start * 60]);
+    for (from, bytes) in &all[1..] {
+        let expected = by_hand(quonnie, from / 60, std::slice::from_ref(&switch), &readings);
+        assert!(*bytes == expected, "at {from}");
+    }
+    let added: Vec<(i32, i32, String)> = sqlx::query_as(
+        "SELECT simulation, needs, how FROM checkpoints WHERE starts > to_timestamp($1)",
+    )
+    .bind(CHANGE as f64)
+    .fetch_all(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(added, vec![(2, 5, "carried".to_string()); 2]);
+
+    // Nothing is left to do, and what is there stays.
+    assert_eq!(
+        state
+            .settle(quonnie, due(third.start) + 9000)
+            .await
+            .unwrap(),
+        next
+    );
+    assert!(states(&state, quonnie).await == all);
+}
+
+/// What the page does with the answers, for a chapter in which the pool was changed twice.
+#[tokio::test]
+async fn a_page_can_start_at_the_latest_state() {
+    let (server, state, _) = site().await;
+    let oahu = place("oahu");
+    let [second, third] = chapters(oahu);
+    let path = |from: i64, to: i64| format!("/api/pool?place=oahu&from={from}&to={to}");
+    let (from, now) = (second.start * 60, second.start * 60 + 20 * 86_400);
+    let readings = measure_all(&state, oahu, CHANGE - 5 * 86_400, third.start * 60 + 7200).await;
+
+    // Before there is any state, a page begins with the first chapter.
+    order(&state, oahu, CHANGE, "carried", None).await.unwrap();
+    let response = server.get(&path(from, now)).await;
+    assert_eq!(response.header("cache-control"), "no-store");
+    let none = response.json::<Value>();
+    let switch = json!({ "from": CHANGE, "simulation": 2, "needs": 5, "how": "carried" });
+    assert_eq!(
+        (&none["base"], &none["checkpoints"]),
+        (&Value::Null, &json!([switch]))
+    );
+    let of_the_state = |from: i64| format!("/api/checkpoints/oahu/{from}");
+    let missing = server.get(&of_the_state(CHANGE)).await;
+    missing.assert_status_not_found();
+    assert_eq!(missing.header("cache-control"), "no-store");
+
+    state.settle(oahu, due(second.start)).await.unwrap();
+    let earlier = states(&state, oahu).await[0].1.clone();
+    let (given, fresh) = (from + 9 * 86_400 + 60, from + 15 * 86_400);
+    order(&state, oahu, given, "given", Some(&earlier))
+        .await
+        .unwrap();
+    order(&state, oahu, fresh, "fresh", None).await.unwrap();
+
+    let known = server.get(&path(from, now)).await.json::<Value>();
+    let entry =
+        |from: i64, how: &str| json!({ "from": from, "simulation": 2, "needs": 5, "how": how });
+    assert_eq!(known["base"], entry(from, "carried"));
+    let later = json!([entry(given, "given"), entry(fresh, "fresh")]);
+    assert_eq!(known["checkpoints"], later);
+    // A value counts for 3 days, so the state has all that came before that in it.
+    let rows = known["readings"].as_array().unwrap();
+    let oldest = rows[0]["from"].as_i64().unwrap();
+    assert!((from - LOOK_BACK..from - LOOK_BACK + 7200).contains(&oldest));
+    assert!(rows.last().unwrap()["from"].as_i64().unwrap() < now);
+
+    let mut fetched = Vec::new();
+    for from in [from, given] {
+        let response = server.get(&of_the_state(from)).await;
+        response.assert_status_ok();
+        let forever = "public, max-age=31536000, immutable";
+        assert_eq!(response.header("cache-control"), forever);
+        assert_eq!(response.header("content-type"), "application/octet-stream");
+        fetched.push(World::load(oahu, response.as_bytes()).unwrap());
+    }
+    let restored = Checkpoint::given(given / 60, V2, fetched.pop().unwrap());
+    let base = Checkpoint::carried(second.start, V2, fetched.pop());
+    let changes = [restored, Checkpoint::fresh(oahu, fresh / 60, V2)];
+    let mut page = Pool::from(oahu, second, base).unwrap();
+    for change in &changes {
+        page.plan(change.clone());
+    }
+    for reading in readings.iter().filter(|r| (oldest..now).contains(&r.from)) {
+        page.read(*reading);
+    }
+    let whole = [&[Checkpoint::carried(CHANGE / 60, V2, None)], &changes[..]].concat();
+    for at in [given - 60, given, fresh - 60, fresh, now - 7200] {
+        page.go((at / 60 - second.start) as u32, u32::MAX);
+        let expected = by_hand(oahu, at / 60, &whole, &readings);
+        assert!(page.world.save(oahu) == expected, "at {at}");
+    }
+
+    // The server goes on from the same changes.
+    state.settle(oahu, due(third.start)).await.unwrap();
+    let last = states(&state, oahu).await.pop().unwrap();
+    assert!(
+        last == (
+            third.start * 60,
+            by_hand(oahu, third.start, &whole, &readings)
+        )
+    );
+    // A page that looks at a time after a fresh pool can start there: it needs no state.
+    let after = server.get(&path(fresh + 3600, now)).await.json::<Value>();
+    assert_eq!(
+        (&after["base"], &after["checkpoints"]),
+        (&later[1], &json!([]))
+    );
+}
+
+/// A pool with a state that can't be read stays where it is, and the others go on.
+#[tokio::test]
+async fn a_broken_state_is_not_built_upon() {
+    let (_, state, _) = site().await;
+    let monterey = place("monterey");
+    let [second, _] = chapters(monterey);
+    order(&state, monterey, CHANGE, "given", Some(b"tide pool"))
+        .await
+        .unwrap();
+    let said = state.settle(monterey, due(second.start)).await.unwrap_err();
+    assert!(said.to_string().contains("broken"), "{said}");
+    assert_eq!(states(&state, monterey).await.len(), 1);
+}
+
+/// Everyone has to hear of a change before it counts.
+#[tokio::test]
+async fn a_checkpoint_has_to_be_ordered_in_time() {
+    let (_, state, _) = site().await;
+    let add = |minutes: i32, how: &'static str, bytes: Option<&'static [u8]>| {
+        sqlx::query(
+            "INSERT INTO checkpoints (place, starts, simulation, needs, how, state)
+             VALUES ('quonnie', date_trunc('minute', now()) + make_interval(mins => $1), 2, 5, $2, $3)",
+        )
+        .bind(minutes)
+        .bind(how)
+        .bind(bytes)
+        .execute(&state.db)
+    };
+    let some = Some(&b"a state"[..]);
+    for (minutes, how, bytes) in [
+        (110, "carried", None),
+        (110, "given", some),
+        (110, "fresh", None),
+        (180, "given", None),
+        (180, "fresh", some),
+        (180, "melted", None),
+    ] {
+        let refusal = add(minutes, how, bytes).await.unwrap_err();
+        let refusal = refusal.into_database_error().unwrap();
+        assert!(refusal.is_check_violation(), "{minutes} {how}: {refusal}");
+    }
+    for (minutes, how, bytes) in [
+        (180, "carried", None),
+        (181, "given", some),
+        (182, "fresh", None),
+        // What the server works out, a page would come to as well.
+        (-600, "carried", some),
+    ] {
+        add(minutes, how, bytes).await.unwrap();
+    }
+    let odd = sqlx::query(
+        "INSERT INTO checkpoints (place, starts, simulation, needs, how)
+         VALUES ('quonnie', date_trunc('minute', now()) + interval '200 minutes 5 seconds', 2, 5, 'fresh')",
+    );
+    assert!(odd.execute(&state.db).await.is_err(), "not a whole minute");
+}
+
+/// The migration that let the pools go on ordered the second simulation for each.
+#[tokio::test]
+async fn the_pools_go_on_by_the_second_simulation() {
+    let (_, state, _) = site().await;
+    let migration =
+        include_str!("../../../migrations/tidepool/migrations/20261229220000_checkpoints/up.sql");
+    let at = migration.find("INSERT INTO checkpoints").unwrap();
+    sqlx::query(&migration[at..])
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let ordered: Vec<(String, i32, i32, String, bool)> = sqlx::query_as(
+        "SELECT place, simulation, needs, how, starts BETWEEN now() + interval '175 minutes'
+             AND now() + interval '180 minutes'
+         FROM checkpoints",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(ordered.len(), PLACES.len());
+    for (place, simulation, needs, how, soon) in ordered {
+        let logic = Simulation::numbered(simulation as u32).unwrap().logic();
+        assert_eq!(needs, logic.needs as i32, "{place}");
+        assert!(how == "carried" && soon, "{place}: {how}");
+    }
+}
+
+/// A page from before there were checkpoints asks for `api/inputs`, and does not know the second
+/// simulation. The readings tell it to reload.
+#[tokio::test]
+async fn older_pages_stop_at_a_checkpoint() {
+    let (server, state, _) = site().await;
+    let bar_harbor = place("bar-harbor");
+    order(&state, bar_harbor, CHANGE, "carried", None)
+        .await
+        .unwrap();
+    let hour = CHANGE.div_euclid(3600) * 3600;
+    measure_all(&state, bar_harbor, hour - 4 * 3600, hour + 4 * 3600).await;
+    for path in ["inputs", "pool"] {
+        let path = format!(
+            "/api/{path}?place=bar-harbor&from={}&to={}",
+            hour - 4 * 3600,
+            hour + 4 * 3600
+        );
+        let rows = server.get(&path).await.json::<Value>()["readings"].take();
+        let rows = rows.as_array().unwrap();
+        assert!(rows.len() >= 7);
+        for row in rows {
+            // It counts in the hour of the reading that is there when it starts.
+            let needs = if row["from"].as_i64().unwrap() < hour {
+                4
+            } else {
+                5
+            };
+            assert_eq!(row["needs"], needs, "{row}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pool_is_asked_for_as_readings_are() {
+    let (server, _, _) = site().await;
+    for query in [
+        "from=0&to=1800000000",
+        "from=10&to=5",
+        "from=-9000000000000000000&to=9000000000000000000",
+        "from=x&to=5",
+        "place=atlantis&from=0&to=5",
+    ] {
+        let response = server.get(&format!("/api/pool?{query}")).await;
+        response.assert_status_bad_request();
+    }
+    let long_ago = server.get("/api/pool?from=0&to=5").await.json::<Value>();
+    assert_eq!(long_ago["base"], Value::Null);
+    for path in ["atlantis/60", "quonnie/60", "quonnie/-60"] {
+        let response = server.get(&format!("/api/checkpoints/{path}")).await;
+        response.assert_status_not_found();
+    }
+    let without = TestServer::new(service::router(None));
+    let response = without.get("/api/pool?place=quonnie&from=0&to=5").await;
+    response.assert_status_not_found();
 }

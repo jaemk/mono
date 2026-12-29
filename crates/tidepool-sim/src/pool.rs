@@ -44,6 +44,13 @@ impl Pool {
         )
     }
 
+    /// The pool there is at a time when it is known that no checkpoint has a state yet, worked out
+    /// from the first chapter on.
+    pub fn from_the_first(place: &'static Place, unix: i64) -> Self {
+        let first = Checkpoint::first(place, &Chapter::first(place));
+        Self::new(place, Chapter::at(place, unix), rocks(place), first)
+    }
+
     /// The pool of a chapter from a checkpoint that is not after its start. None for one without a
     /// state to start from.
     pub fn from(place: &'static Place, chapter: Chapter, first: Checkpoint) -> Option<Self> {
