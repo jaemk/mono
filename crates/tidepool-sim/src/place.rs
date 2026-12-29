@@ -12,6 +12,8 @@ pub enum Ground {
     Boulders,
     /// Bedrock with joints that the surf has opened.
     Ledge,
+    /// Old lava with round holes that stones have ground into it.
+    Lava,
 }
 
 #[derive(Debug)]
@@ -52,6 +54,10 @@ pub struct Place {
     /// The days of the year when the water is cold, as long as nobody measures it.
     /// Around the new year when the first is larger than the second.
     pub(crate) cold: (f64, f64),
+    /// The water, in degrees, in which its animals are as fast as the rules say.
+    pub(crate) usual: f32,
+    /// Whether gulls live there.
+    pub(crate) gulls: bool,
 }
 
 /// Quonochontaug Pond in Charlestown, Rhode Island. The breachway lets through only so
@@ -81,6 +87,8 @@ pub static QUONNIE: Place = Place {
     bird: Sandpiper,
     haste: 1.0,
     cold: (304.0, 120.0),
+    usual: 12.0,
+    gulls: true,
 };
 
 /// Pacific Grove, at the south end of Monterey Bay in California, on the open coast.
@@ -129,10 +137,43 @@ pub static MONTEREY: Place = Place {
     bird: Oystercatcher,
     haste: 2.6,
     cold: (60.0, 200.0),
+    usual: 12.0,
+    gulls: true,
+};
+
+/// Makapuu, the eastern corner of Oahu in Hawaii, where the trade wind blows ashore. The
+/// water is between 22 and 28 degrees all year. Gulls only pass through Hawaii.
+pub static OAHU: Place = Place {
+    key: "oahu",
+    zone: "Pacific/Honolulu",
+    latitude: 21.31,
+    longitude: -157.66,
+    constituents: &tide::MOKUOLOE,
+    mean: 0.32,
+    filling: 0.0,
+    rim: 0.32,
+    ground: Ground::Lava,
+    open: true,
+    seed: 0x0a48,
+    needs: 3,
+    kinds: &[
+        Hermit, Shrimp, Shell, Husk, Limu, Coral, Nerite, Opihi, Borer, Helmet, Cowrie, Drupe,
+        Aama, Blenny, Tang, Brittle, Cucumber, Moray, Turnstone,
+    ],
+    first: &[
+        Coral, Limu, Borer, Shell, Helmet, Opihi, Nerite, Cowrie, Drupe, Cucumber, Brittle, Aama,
+        Hermit, Shrimp, Blenny, Tang,
+    ],
+    shells: [Nerite, Drupe],
+    bird: Turnstone,
+    haste: 1.3,
+    cold: (15.0, 105.0),
+    usual: 24.0,
+    gulls: false,
 };
 
 /// In the order that the page counts them. New ones go last.
-pub static PLACES: [&Place; 2] = [&QUONNIE, &MONTEREY];
+pub static PLACES: [&Place; 3] = [&QUONNIE, &MONTEREY, &OAHU];
 
 impl Place {
     pub fn has(&self, kind: Kind) -> bool {

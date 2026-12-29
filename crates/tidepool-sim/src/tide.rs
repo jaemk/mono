@@ -87,6 +87,37 @@ pub(crate) static MONTEREY: [Constituent; 25] = [
     (0.001, 163.2, [2, 0, 1, 0, -1], 180.0, None),
 ];
 
+/// The sea at Mokuoloe in Kaneohe Bay, Oahu (station 1612480). The tides in the middle of
+/// an ocean are small.
+#[rustfmt::skip]
+pub(crate) static MOKUOLOE: [Constituent; 25] = [
+    (0.176, 236.2, [1, 0, 1, 0, 0], -90.0, K1),
+    (0.160, 13.2, [2, -2, 2, 0, 0], 0.0, M2),
+    (0.098, 227.3, [1, -2, 1, 0, 0], 90.0, O1),
+    (0.080, 14.0, [2, 0, 0, 0, 0], 0.0, None),
+    (0.055, 234.7, [1, 0, -1, 0, 0], 90.0, None),
+    (0.050, 184.6, [0, 0, 1, 0, 0], 0.0, None),
+    (0.034, 7.8, [2, -3, 2, 1, 0], 0.0, M2),
+    (0.024, 11.1, [2, 0, 2, 0, 0], 0.0, K2),
+    (0.017, 220.0, [1, -3, 1, 1, 0], 90.0, O1),
+    (0.012, 248.7, [1, 1, 1, -1, 0], -90.0, K1),
+    (0.008, 260.7, [1, 2, 1, 0, 0], -90.0, Oo1),
+    (0.007, 337.1, [2, -4, 4, 0, 0], 0.0, M2),
+    (0.006, 10.6, [2, -3, 4, -1, 0], 0.0, M2),
+    (0.006, 7.4, [2, 0, -1, 0, 1], 0.0, None),
+    (0.006, 43.6, [0, 2, 0, 0, 0], 0.0, Mf),
+    (0.006, 43.1, [0, 1, 0, -1, 0], 0.0, None),
+    (0.005, 0.2, [2, -4, 2, 2, 0], 0.0, M2),
+    (0.005, 249.5, [1, -1, 1, 1, 0], -90.0, O1),
+    (0.004, 3.5, [2, -1, 2, -1, 0], 180.0, M2),
+    (0.002, 224.0, [1, -3, 3, -1, 0], 90.0, O1),
+    (0.002, 324.1, [2, -1, 0, 1, 0], 180.0, M2),
+    (0.002, 315.5, [2, 0, 1, 0, -1], 180.0, None),
+    (0.002, 178.8, [4, -4, 4, 0, 0], 0.0, Times(2)),
+    (0.002, 153.1, [3, -3, 3, 0, 0], 0.0, None),
+    (0.001, 220.4, [1, -4, 1, 2, 0], 90.0, O1),
+];
+
 /// The tide around some moment, ready to be read at any time. The node factors
 /// are the ones of that moment, which is fine for months around it.
 #[derive(Clone, Debug)]
@@ -194,12 +225,12 @@ impl Tide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::place::{MONTEREY, QUONNIE};
+    use crate::place::{MONTEREY, OAHU, QUONNIE};
 
     /// 1 December 2026 at 00:00 UTC.
     const DECEMBER: f64 = 1_796_083_200.0;
 
-    /// NOAA's own predictions for Weekapaug Point and Monterey, hourly from then on.
+    /// NOAA's own predictions for each place, hourly from then on.
     /// Monterey may be off by a little more: L2 and M1 are larger there, and how the
     /// moon's perigee bends those two is left out.
     #[test]
@@ -211,6 +242,7 @@ mod tests {
                 0.035,
                 include_str!("../tests/noaa-monterey-2026-12.txt"),
             ),
+            (&OAHU, 0.02, include_str!("../tests/noaa-oahu-2026-12.txt")),
         ] {
             let tide = Tide::outside(place, DECEMBER);
             let mut worst: f64 = 0.0;

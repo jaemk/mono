@@ -39,7 +39,17 @@ pub static MONTEREY: Site = Site {
     needs: 2,
 };
 
-pub static SITES: [&Site; 2] = [&QUONNIE, &MONTEREY];
+/// The gauge and the airport are in Kaneohe Bay, on the same side of the island as the pool. The buoy
+/// is off Mokapu Point, about 7 miles north, in the open sea that the trade winds blow over.
+pub static OAHU: Site = Site {
+    key: "oahu",
+    airport: "PHNG",
+    gauge: "1612480",
+    buoy: Some("51202"),
+    needs: 3,
+};
+
+pub static SITES: [&Site; 3] = [&QUONNIE, &MONTEREY, &OAHU];
 
 /// What was measured before that says little about the present.
 const OLDEST: SignedDuration = SignedDuration::from_hours(3);

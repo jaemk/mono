@@ -196,6 +196,10 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
             "/tidepool/monterey",
             get(|| async { Redirect::permanent("/tidepool/monterey/") }),
         )
+        .route(
+            "/tidepool/oahu",
+            get(|| async { Redirect::permanent("/tidepool/oahu/") }),
+        )
         .merge(pages("strata", strata::service::without_sign_in()));
     if state.mapour_state.is_some() {
         let mapour = mapour::service::router(state.clone());

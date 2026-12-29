@@ -22,6 +22,10 @@ pub enum What {
     Laid,
     /// A limpet that a crab could not pry loose.
     HeldOn,
+    /// Over dry rock into another hollow.
+    Leapt,
+    /// All the corals at once.
+    Spawned,
     /// Rough water took this many mussels.
     Swept(u8),
 }
@@ -50,9 +54,12 @@ impl Event {
             What::Ate if small(self.other) => 0,
             What::Came | What::Left if small(self.who) => 0,
             What::Came
-                if self
-                    .who
-                    .is_some_and(|w| matches!(w.kind, Kind::Periwinkle | Kind::Turban)) =>
+                if self.who.is_some_and(|w| {
+                    matches!(
+                        w.kind,
+                        Kind::Periwinkle | Kind::Turban | Kind::Nerite | Kind::Borer
+                    )
+                }) =>
             {
                 0
             }
@@ -63,6 +70,8 @@ impl Event {
             What::Left if self.who.is_some_and(|w| w.kind.is_bird()) => 0,
             What::Came | What::Left | What::Ate | What::Chased => 1,
             What::GullLooked | What::Swept(_) | What::Starved | What::HeldOn => 1,
+            What::Leapt => 1,
+            What::Spawned => 2,
             What::Began | What::Moved | What::Molted | What::Clawed => 2,
             What::GullTook | What::Split | What::Nibbled | What::Laid => 2,
         }
@@ -87,7 +96,7 @@ impl Event {
                 let male = self.other.and_then(Who::name).unwrap_or("a male");
                 format!("{who} came in with the tide, and {male} was holding on to her.")
             }
-            What::Came if kind == Some(Kind::Octopus) => {
+            What::Came if matches!(kind, Some(Kind::Octopus | Kind::Moray)) => {
                 format!("{who} came in with the tide, in the dark.")
             }
             What::Laid if kind == Some(Kind::Rose) => format!("{who} laid a pink ribbon of eggs."),
@@ -96,17 +105,21 @@ impl Event {
             What::Came => format!("{who} came in with the tide."),
             What::Left => format!("{who} left with the tide."),
             What::Ate => match kind {
-                Some(Kind::Whelk) => format!("{who} drilled into {other} and ate it."),
+                Some(Kind::Whelk | Kind::Drupe) => {
+                    format!("{who} drilled into {other} and ate it.")
+                }
                 Some(
                     Kind::Star
                     | Kind::Crab
                     | Kind::ShoreCrab
                     | Kind::Ochre
                     | Kind::Striped
-                    | Kind::Oystercatcher,
-                ) if self
-                    .other
-                    .is_some_and(|w| matches!(w.kind, Kind::Limpet | Kind::Chiton)) =>
+                    | Kind::Oystercatcher
+                    | Kind::Aama
+                    | Kind::Turnstone,
+                ) if self.other.is_some_and(|w| {
+                    matches!(w.kind, Kind::Limpet | Kind::Chiton | Kind::Opihi)
+                }) =>
                 {
                     format!("{who} pulled {other} off the rock and ate it.")
                 }
@@ -117,14 +130,14 @@ impl Event {
                     format!("{who} pried open {other} and ate it.")
                 }
                 Some(Kind::Sandpiper) => format!("{who} swallowed {other} whole."),
-                Some(Kind::Crab | Kind::ShoreCrab | Kind::Striped) => {
+                Some(Kind::Crab | Kind::ShoreCrab | Kind::Striped | Kind::Aama) => {
                     format!("{who} cracked open {other} and ate it.")
                 }
                 Some(Kind::Octopus) if self.other.is_some_and(|w| w.kind == Kind::Turban) => {
                     format!("{who} drilled into {other} and ate it.")
                 }
                 Some(Kind::Octopus) => format!("{who} pounced on {other} and ate it."),
-                Some(Kind::Anemone | Kind::Green | Kind::Cluster) => {
+                Some(Kind::Anemone | Kind::Green | Kind::Cluster | Kind::Moray) => {
                     format!("{who} caught and ate {other}.")
                 }
                 _ => format!("{who} ate {other}."),
@@ -149,6 +162,11 @@ impl Event {
             What::Nibbled => format!("{who} nibbled the arms of {other}."),
             What::HeldOn => {
                 format!("{who} tried to pry {other} off the rock, but it held on.")
+            }
+            What::Leapt => format!("{who} leapt over the rock into another hollow."),
+            What::Spawned => {
+                "The cauliflower corals all let go of their eggs at once, soon after sunrise."
+                    .into()
             }
             What::Starved => format!("{who} starved."),
             What::Swept(1) => "Rough water tore a mussel off the rock.".into(),

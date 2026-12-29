@@ -123,7 +123,7 @@ pub fn moon_before(unix: f64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::place::{MONTEREY, QUONNIE};
+    use crate::place::{MONTEREY, OAHU, QUONNIE};
 
     fn close(a: f64, b: f64, within: f64) {
         assert!((a - b).abs() <= within, "{a} is not within {within} of {b}");
@@ -158,6 +158,11 @@ mod tests {
         close(sun_altitude(&MONTEREY, 1_782_072_570.0), 76.8, 0.5);
         close(sun_altitude(&MONTEREY, 1_797_883_560.0), 29.9, 0.5);
         close(sun_azimuth(&MONTEREY, 1_797_883_560.0), 180.0, 1.0);
+        // On Oahu, at 21.31 north, the sun of June goes by in the north.
+        close(sun_altitude(&OAHU, 1_782_081_146.0), 87.9, 0.5);
+        close(sun_altitude(&OAHU, 1_797_892_136.0), 45.3, 0.5);
+        let north = (sun_azimuth(&OAHU, 1_782_081_146.0) - 180.0).abs();
+        close(north, 180.0, 20.0);
     }
 
     #[test]

@@ -40,6 +40,7 @@ impl Rock {
                 heights.push(match ground {
                     Ground::Boulders => height(seed, &boulders, p),
                     Ground::Ledge => ledge(seed, &boulders, p),
+                    Ground::Lava => lava(seed, &boulders, p),
                 });
             }
         }
@@ -155,6 +156,35 @@ fn ledge(seed: u64, knobs: &[(V2, f32, f32)], p: V2) -> f32 {
     z.min(125.0)
 }
 
+/// Lava: a broad shelf that falls off in rounded steps, with potholes sunk into it. The
+/// potholes are where the boulders of other pools would be.
+fn lava(seed: u64, holes: &[(V2, f32, f32)], p: V2) -> f32 {
+    let bend = |n: u64, wide: f32| rough(seed ^ n, p.x / wide, p.y / wide) - 0.5;
+    let bent = V2::new(p.x + 300.0 * bend(11, 280.0), p.y + 300.0 * bend(12, 280.0));
+    let out = V2::new(
+        (bent.x - WIDTH / 2.0) / (WIDTH / 2.0),
+        (bent.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+    )
+    .len();
+    let mut z = lerp(-178.0, 100.0, smooth(0.42, 1.18, out)) + 95.0 * bend(13, 150.0);
+    for (i, &(at, radius, tall)) in holes.iter().enumerate() {
+        let wobble = 0.85 + 0.3 * noise(seed ^ 14, p.x / 55.0, p.y / 55.0);
+        let far = p.dist(at) / (radius * wobble);
+        if i < 4 {
+            // Steep walls, and a low lip around them.
+            z -= 0.75 * tall * smooth(1.05, 0.62, far);
+            z += 14.0 * smooth(1.4, 1.1, far) * smooth(0.95, 1.1, far);
+        } else {
+            z += 0.8 * tall * smooth(1.0, 0.4, far);
+        }
+    }
+    z += 16.0 * (noise(seed ^ 16, p.x / 34.0, p.y / 34.0) - 0.5);
+    if z < SAND {
+        z = SAND + 5.0 * (noise(seed ^ 15, p.x / 40.0, p.y / 25.0) - 0.5);
+    }
+    z.min(125.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +194,7 @@ mod tests {
         for (seed, ground) in (0..40)
             .map(|seed| (seed, Ground::Boulders))
             .chain((0..40).map(|seed| (seed, Ground::Ledge)))
+            .chain((0..40).map(|seed| (seed, Ground::Lava)))
         {
             let rock = Rock::new(ground, seed);
             let share = |test: fn(f32) -> bool| {
@@ -173,6 +204,11 @@ mod tests {
             assert!((0.45..0.9).contains(&water), "seed {seed}: {water} water");
             assert!(share(|z| z < -80.0) > 0.2, "seed {seed} is shallow");
             assert_eq!(rock.nooks.len(), 8);
+            if ground == Ground::Lava {
+                // Room for sea cucumbers.
+                let sand = share(|z| z < SAND + 6.0);
+                assert!((0.03..0.4).contains(&sand), "seed {seed}: {sand} sand");
+            }
             assert!(rock.nooks.iter().all(|nook| rock.at(*nook) < -30.0));
         }
     }

@@ -1,4 +1,4 @@
-// What the drawings in draw.js and coast.js share.
+// What the drawings in draw.js, coast.js, and reef.js share.
 
 export const TAU = Math.PI * 2;
 const { sin, cos, PI } = Math;
@@ -27,13 +27,13 @@ export function surge(scene, x, y) {
 const sprites = new Map();
 
 /** Calls `paint` for a picture `span` millimeters wide, once for each key. */
-export function sprite(key, span, paint) {
+export function sprite(key, span, paint, pixels = 256) {
   let made = sprites.get(key);
   if (!made) {
     const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 256;
+    canvas.width = canvas.height = pixels;
     const c = canvas.getContext("2d");
-    c.scale(256 / span, 256 / span);
+    c.scale(pixels / span, pixels / span);
     c.translate(span / 2, span / 2);
     paint(c);
     made = { canvas, span };

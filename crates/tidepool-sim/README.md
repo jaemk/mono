@@ -1,7 +1,7 @@
 # tidepool-sim
 
-Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, and in Pacific
-Grove on Monterey Bay, California, for the browser and the terminal.
+Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, in Pacific Grove
+on Monterey Bay, California, and at Makapuu on Oahu, Hawaii, for the browser and the terminal.
 
 Everyone who looks sees the same animals doing the same things, without a server that keeps
 them: the pool is computed, minute by minute, from the new moon it began with, the clock, and what
@@ -13,7 +13,7 @@ cargo run -rp tidepool-sim -- log               # what happened in it
 cargo run -rp tidepool-sim -- --at 2027-07-04T21:15 log
 cargo run -rp tidepool-sim -- --readings FILE   # by the readings in a file, see src/main.rs
 cargo run -rp tidepool-sim -- rules             # the numbers the animals go by
-cargo run -rp tidepool-sim -- --place monterey  # the other pool, with any of these
+cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of these
 ```
 
 ## What is real in Quonnie Pond
@@ -49,6 +49,21 @@ cargo run -rp tidepool-sim -- --place monterey  # the other pool, with any of th
   oystercatchers. Red octopuses come in at night and stay for a few days. Hopkins' roses, bright pink
   sea slugs from farther south, come when the water is warm.
 
+## What is real on Oahu
+
+- The tide, from NOAA's constituents for the gauge at Mokuoloe in Kaneohe Bay (station 1612480), within
+  2 cm of its hourly predictions for December 2026. It is a small one, about two feet.
+- The sun goes by almost overhead, and from late May to mid July in the north.
+- The weather from the airfield in Kaneohe Bay, and the water and the height of the sea from the gauge.
+- The waves, from a buoy off Mokapu, 7 miles north, where the trade winds raise them most of the year.
+- The rock is the basalt of Makapuu, with the pits that urchins and gas bubbles leave in it, and white
+  sand of coral and shells.
+- The animals and the algae are ones of the shores there: limu kala, cauliflower corals, black nerites,
+  opihi, rock-boring and helmet urchins, snakehead cowries, granulated drupes, a'ama crabs, hermit
+  crabs, shrimp, zebra blennies, convict tangs, brittle stars, and black sea cucumbers. Snowflake
+  morays come by, and ruddy turnstones from November to April. The corals spawn soon after sunrise, two
+  and three days after a full moon in spring.
+
 ## What is not
 
 - The tide in the pond is worked out from the one outside, as no gauge there has published data.
@@ -60,12 +75,12 @@ cargo run -rp tidepool-sim -- --place monterey  # the other pool, with any of th
 - The buoy is out at sea. Waves are lower and come more from the front by the time they reach rocks.
 - Montauk is 20 miles away in deeper water. The pond is colder than it in winter and warmer in summer.
 - How often the animals eat, grow, and come and go is made up, within reason. The list of them is
-  not a survey of either place.
+  not a survey of any place.
 
 ## A pool
 
 A pool lasts from one new moon to the next. The first high water after a new moon washes it,
-and another one begins, with another rock and other animals. Pool 1 of both places began on 8 December 2026.
+and another one begins, with another rock and other animals. Pool 1 of each place began on 8 December 2026.
 
 Hermit crabs move into the shells that dead snails leave. Crabs shed theirs, fight, and lose
 claws. Limpets graze around a spot of their own and clamp down when a crab comes by. Sea stars and
@@ -132,7 +147,8 @@ notices when they do not.
 - `src/pose.rs` says where everything is between two minutes.
 - `src/pool.rs` keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
-  animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`.
+  animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, and those of Oahu
+  in `reef.js`.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.

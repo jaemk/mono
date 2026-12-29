@@ -6,7 +6,7 @@ import { PLACES } from "../../../static/tidepool/places.js";
 import { load } from "../../../static/tidepool/sim.js";
 
 const HOUR = 3600;
-const { quonnie, monterey } = PLACES;
+const { quonnie, monterey, oahu } = PLACES;
 const rows = [
   { from: 10 * HOUR, sky: "Clear", air: 67, wind: 112, windFrom: 220, weatherAt: 35000, water: 96, waterAt: 35500 },
   { from: 11 * HOUR, surge: -83, seaAt: 39000 },
@@ -49,7 +49,8 @@ test("waves come from a buoy on the open coast, and from the wind in the pond", 
   assert.deepEqual([waves(12), waves(30), waves(90, 180)], ["Hardly any", "1 foot", "3 feet from the south"]);
   assert.deepEqual([wavesFrom(rows, 2 * HOUR, monterey), windFrom(rows, 2 * HOUR, monterey)], [296, 60]);
   assert.equal(wavesFrom(rows, 2 * HOUR, quonnie), 60);
-  assert.deepEqual([wavesFrom([], 5, monterey), wavesFrom([], 5, quonnie)], [295, 225]);
+  assert.deepEqual([monterey, oahu, quonnie].map((place) => wavesFrom([], 5, place)), [295, 65, 225]);
+  assert.equal(conditions(rows, 2 * HOUR, oahu).at(-1).source, "Mokapu buoy");
 });
 
 test("the next hour is asked for in the last minute of this one", () => {

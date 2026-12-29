@@ -1,5 +1,5 @@
-//! Tide pools in Quonochontaug Pond, at `/tidepool/`, and in Monterey, at `/tidepool/monterey/`, and
-//! what is measured around them hour by hour.
+//! Tide pools in Quonochontaug Pond, at `/tidepool/`, in Monterey, at `/tidepool/monterey/`, and on
+//! Oahu, at `/tidepool/oahu/`, and what is measured around them hour by hour.
 //! See `spec/side-projects.md`.
 
 pub mod readings;
