@@ -1,7 +1,7 @@
 # fly.toml file generated for kom-mono on 2022-11-03T22:52:27-04:00
 
 app = "kom-mono"
-primary_region = "ewr"
+primary_region = "iad"
 
 [env]
   HOST = "0.0.0.0"
@@ -11,36 +11,16 @@ primary_region = "ewr"
   LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info,tidepool=info"
   UGH_START_DATE = "2021-10-07T00:00:00-04:00"
   UGH_TZ = "America/New_York"
-  SPOT_DB_USER = "spot"
-  SPOT_DB_NAME = "spot"
-  SPOT_DB_HOST = "kom-db.flycast"
-  SPOT_DB_PORT = "5432"
   SPOT_HOST = "0.0.0.0"
   SPOT_PORT = "3000"
   SPOT_REAL_DOMAIN = "spotie.app"
   SPOT_REAL_HOSTNAME = "https://spotie.app"
-  PASTE_DB_USER = "paste"
-  PASTE_DB_NAME = "paste"
-  PASTE_DB_HOST = "kom-db.flycast"
-  PASTE_DB_PORT = "5432"
   # flip to "true" once the mapour db, bucket, and secrets exist
   MAPOUR_ENABLED = "false"
-  MAPOUR_DB_USER = "mapour"
-  MAPOUR_DB_NAME = "mapour"
-  MAPOUR_DB_HOST = "kom-db.flycast"
-  MAPOUR_DB_PORT = "5432"
   MAPOUR_REAL_HOSTNAME = "https://mapour.org"
   KOMINO_ENABLED = "true"
-  KOMINO_DB_USER = "komino"
-  KOMINO_DB_NAME = "komino"
-  KOMINO_DB_HOST = "kom-db.flycast"
-  KOMINO_DB_PORT = "5432"
   KOMINO_REAL_HOSTNAME = "https://kominick.com"
   NOD_ENABLED = "true"
-  NOD_DB_USER = "nod"
-  NOD_DB_NAME = "nod"
-  NOD_DB_HOST = "kom-db.flycast"
-  NOD_DB_PORT = "5432"
   NOD_REAL_HOSTNAME = "https://kominick.com"
   NOD_ORIGIN = "https://needanod.com"
   # anyone can start a household; "false" closes sign up
@@ -87,26 +67,21 @@ primary_region = "ewr"
 
 
 # Note, required secrets:
-#  - SPOT_DATABASE_URL
-#  - SPOT_DB_PASS
+#  - SPOT_DATABASE_URL (each site's own; bin/site-db.sh)
 #  - SPOT_ENC_KEY
 #  - SPOT_SPOTIFY_CLIENT_ID
 #  - SPOT_SPOTIFY_SECRET_ID
-#  - PASTE_DB_PASS
 #  - PASTE_DATABASE_URL
 #  - PASTE_ENCRYPTION_KEY
 #  - PASTE_SIGNING_KEY
 #  - PASTE_WRITE_TOKEN (phrase needed to create pastes; unset = nobody can)
-#  - MAPOUR_DB_PASS
 #  - MAPOUR_DATABASE_URL
 #  - MAPOUR_SIGNING_KEY
-#  - KOMINO_DB_PASS
 #  - KOMINO_DATABASE_URL
 #  - KOMINO_SIGNING_KEY
 #  - KOMINO_ECDH_KEY (P-521 scalar, 132 hex chars:
 #      openssl ecparam -name secp521r1 -genkey -noout -outform DER \
 #        | openssl asn1parse -inform DER | grep 'OCTET STRING' | cut -d: -f4)
-#  - NOD_DB_PASS
 #  - NOD_DATABASE_URL
 #  - NOD_VAPID_PRIVATE_KEY, NOD_VAPID_PUBLIC_KEY (web push key pair, base64url;
 #      npx web-push generate-vapid-keys; both unset = notifications off)

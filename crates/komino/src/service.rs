@@ -60,8 +60,9 @@ where
 }
 
 /// Pool size: every socket's view load, action, and heartbeat draws from it.
-/// The listener and the sweeper's leader lock hold their own connections.
-const POOL_SIZE: u32 = 20;
+/// The listener and the sweeper's leader lock hold their own connections. All of
+/// the sites on all machines share about 90 (DB-5).
+const POOL_SIZE: u32 = 10;
 
 /// Relay room notifications from postgres to this machine's sockets, so a
 /// change made through any machine reaches every connected player. Listens
