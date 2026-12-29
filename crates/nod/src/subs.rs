@@ -209,7 +209,7 @@ pub async fn start(
 
 /// End the subscriptions that request `id` was asked again from, now that it
 /// is bought (NOD-55). `cancelled_at` is then the same moment as its
-/// `bought_at`, which is how [`restore_replaced`] knows them.
+/// `ended_at`, which is how [`restore_replaced`] knows them.
 pub async fn replace_earlier(conn: &mut PgConnection, me: &Me, id: i64) -> Result<()> {
     let ended: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH RECURSIVE chain AS (
@@ -230,12 +230,12 @@ pub async fn replace_earlier(conn: &mut PgConnection, me: &Me, id: i64) -> Resul
 }
 
 /// Undo [`start`] and [`replace_earlier`] for a request that wasn't bought
-/// after all (NOD-46), before its `bought_at` is cleared.
+/// after all (NOD-46), before its `ended_at` is cleared.
 pub async fn restore_replaced(conn: &mut PgConnection, me: &Me, id: i64) -> Result<()> {
     let back: Vec<i64> = sqlx::query_scalar(
         "UPDATE requests r SET cancelled_at = NULL FROM requests n
          WHERE n.id = $1 AND r.requester_id = n.requester_id AND r.id <> n.id
-             AND r.cancelled_at = n.bought_at RETURNING r.id",
+             AND r.cancelled_at = n.ended_at RETURNING r.id",
     )
     .bind(id)
     .fetch_all(&mut *conn)

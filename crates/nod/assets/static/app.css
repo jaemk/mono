@@ -341,6 +341,7 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .drawer .hint { margin: 0; color: var(--plum); }
 .drawer .field .hint { color: var(--muted); }
 .drawer .field input { padding: 9px 12px; }
+.drawer .field .price-in input { padding-left: 30px; font-size: inherit; }
 .drawer .tell { margin: 0; font-size: 15px; }
 .drawer .standing:empty { display: none; }
 .drawer .money { margin: 0; padding: 0; border: 0; }
@@ -496,6 +497,7 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 8px; }
 .pair .field { grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .pair .field input { padding-inline: 8px; }
+.pair .field .price-in input { padding-left: 28px; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .seg label { cursor: pointer; position: relative; overflow-wrap: anywhere; }
 .seg input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; min-height: 0; opacity: 0; pointer-events: none; }
@@ -609,10 +611,20 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .smalls li:last-child { border-bottom: 0; }
 .smalls .meta { color: var(--muted); font-size: 14px; grid-column: 1; }
 .smalls .amt { grid-row: 1 / span 2; grid-column: 2; font-weight: 750; font-variant-numeric: tabular-nums; align-self: center; text-align: right; overflow-wrap: anywhere; }
-/* `remove` is under the amount, beside the day */
+/* one that leads to a request, from anywhere on it */
+.smalls li:has(.cover) { position: relative; }
+.smalls .cover::after { content: ""; position: absolute; inset: 0; }
+.smalls .title a { text-decoration-color: var(--muted); text-underline-offset: 2px; }
+.unspent + .smalls { margin-top: 12px; }
+/* `edit` is under the amount, beside the day */
 .smalls li:has(.link-btn) .amt { grid-row: 1; align-self: start; justify-self: end; }
 .smalls li:has(.link-btn) .meta { align-self: center; }
 .smalls .link-btn { grid-column: 2; grid-row: 2; justify-self: end; margin: -4px 0 -8px; padding: 0 0 0 12px; font-size: 14px; }
+/* one being changed */
+.smalls li.open { display: block; padding: 14px 16px 16px; }
+.smalls .open :is(input, select) { background: var(--paper); }
+/* three of them, on the narrowest phones too */
+.smalls .form-actions .btn { padding-inline: 8px; }
 .chart { background: var(--stock); border-radius: 12px; padding: 12px 12px 8px; margin-top: 10px; }
 .chart-figure { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; margin: 0 0 10px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .chart-figure .part { color: var(--muted); font-size: 14px; white-space: nowrap; }
@@ -626,9 +638,15 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .columns button[aria-pressed="true"] .col span { background: var(--ink); opacity: 1; }
 .col-name { display: block; font-size: 12px; line-height: 1; padding: 6px 0 4px; color: var(--muted); }
 .columns button[aria-pressed="true"] .col-name { color: var(--ink); font-weight: 750; }
+/* to what the picked month is made of */
+.chart-open { display: flex; align-items: center; justify-content: center; min-height: 44px; margin: 4px 0 -4px; border-top: 1px solid var(--line); font-size: 15px; }
+.by-month summary { display: inline-flex; align-items: center; min-height: 44px; list-style: none; cursor: pointer; color: var(--muted); font-size: 15px; text-decoration: underline; }
+.by-month summary::-webkit-details-marker { display: none; }
+.by-month .stats { margin-top: 0; }
 .stats { width: 100%; border-collapse: collapse; background: var(--stock); border-radius: 12px; margin-top: 10px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .stats th, .stats td { padding: 7px 12px; text-align: right; border-bottom: 1px solid var(--line); }
 .stats th:first-child { text-align: left; white-space: nowrap; }
+.stats th a { display: inline-block; padding: 5px 0; text-decoration-color: var(--muted); text-underline-offset: 2px; }
 .stats thead th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .stats tbody tr:last-child th, .stats tbody tr:last-child td { border-bottom: 0; }
 

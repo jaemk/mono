@@ -9,7 +9,8 @@ use crate::hearing::{self, Hearing, Quiet};
 use crate::households;
 use crate::items;
 use crate::no_buy;
-use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
+use crate::purchases::{self, Correction, SmallBuy, SmallEdit};
+use crate::requests::{self, Bought, Decision, Draft, Worth};
 use crate::rules::{self, Rules};
 use crate::todos;
 use crate::wants::{self, Want};
@@ -1121,35 +1122,27 @@ pub async fn not_done(
     request_response(&state, &me, jar, id).await
 }
 
-#[derive(Deserialize)]
-pub struct BoughtRequest {
-    #[serde(default)]
-    pub actual_cents: Option<i64>,
-    /// A subscription's first payment, `YYYY-MM-DD`, when it isn't now
-    /// (NOD-55).
-    #[serde(default)]
-    pub first_on: Option<String>,
-    /// The last day to return it, `YYYY-MM-DD` (NOD-61).
-    #[serde(default)]
-    pub return_by: Option<String>,
-}
-
 pub async fn bought(
     AxumState(state): AxumState<State>,
     jar: Browser,
     Path(id): Path<i64>,
-    Json(req): Json<BoughtRequest>,
+    Json(req): Json<Bought>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    requests::bought(
-        &state.db,
-        &me,
-        id,
-        req.actual_cents,
-        req.first_on.as_deref(),
-        req.return_by.as_deref(),
-    )
-    .await?;
+    requests::bought(&state.db, &me, id, &req).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+/// Put right what a purchase cost or the day it was bought (NOD-89).
+pub async fn correct(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Path(id): Path<i64>,
+    Json(req): Json<Correction>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    purchases::correct(&state.db, &me, id, &req).await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }
@@ -1176,6 +1169,9 @@ pub async fn return_by(
 pub struct BuyForRequest {
     #[serde(default)]
     pub actual_cents: Option<i64>,
+    /// `YYYY-MM-DD`, when it wasn't today.
+    #[serde(default)]
+    pub bought_on: Option<String>,
 }
 
 pub async fn buy_for(
@@ -1185,7 +1181,8 @@ pub async fn buy_for(
     Json(req): Json<BuyForRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    requests::buy_for(&state.db, &me, id, req.actual_cents).await?;
+    let day = req.bought_on.as_deref();
+    requests::buy_for(&state.db, &me, id, req.actual_cents, day).await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }
@@ -1402,7 +1399,7 @@ pub async fn log_small(
     Json(req): Json<FromWant<SmallBuy>>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let id = requests::log_small(&state.db, &me, &req.it, req.want).await?;
+    let id = purchases::log_small(&state.db, &me, &req.it, req.want).await?;
     Ok((jar, Json(json!({ "id": id }))).into_response())
 }
 
@@ -1413,7 +1410,18 @@ pub async fn remove_small(
     Json(_): Json<Empty>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    requests::remove_small(&state.db, &me, id).await?;
+    purchases::remove_small(&state.db, &me, id).await?;
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn edit_small(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Path(id): Path<i64>,
+    Json(req): Json<SmallEdit>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    purchases::edit_small(&state.db, &me, id, &req).await?;
     Ok((jar, ok()).into_response())
 }
 
@@ -1578,6 +1586,32 @@ pub async fn gift_want(
 pub async fn stats(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = summary::stats(&state.db, &me).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SpentQuery {
+    #[serde(default)]
+    pub who: Option<String>,
+    /// `YYYY-MM`; this one without a category either.
+    #[serde(default)]
+    pub month: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub rows: Option<i64>,
+}
+
+/// The payments behind a number of the stats (NOD-90).
+pub async fn spent(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Query(q): Query<SpentQuery>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let member = me.whose(q.who.as_deref())?;
+    let of = summary::Payments::new(&me, q.month.as_deref(), q.category.as_deref(), q.rows)?;
+    let body = summary::payments(&state.db, member, &of).await?;
     Ok((jar, Json(body)).into_response())
 }
 

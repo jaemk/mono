@@ -93,7 +93,7 @@ const LISTS: [List; 9] = [
     List {
         name: "small_buys",
         sql: "SELECT id, json_build_object('title', title, 'price_cents', price_cents,
-                  'category', category, 'at', at)::text
+                  'category', category, 'at', at, 'logged', coalesce(logged, at))::text
               FROM small_buys WHERE member_id = $1 AND id > $2 ORDER BY id LIMIT $3",
         rows: 500,
     },

@@ -1,7 +1,8 @@
 //! Requests and their life: asking, editing, deciding, buying, asking
-//! again, comments, "worth it?", gift marks, and small buys (NOD-13 to
-//! NOD-21, NOD-24, NOD-25). What a subscription does once bought is in
-//! `subs.rs`, and what has to be done before a yes counts in `todos.rs`.
+//! again, comments, "worth it?", and gift marks (NOD-13 to NOD-21, NOD-24,
+//! NOD-25). What a subscription does once bought is in `subs.rs`, what has to
+//! be done before a yes counts in `todos.rs`, and what is put right after
+//! buying in `purchases.rs`.
 
 use crate::accounts::{self, Me};
 use crate::categories;
@@ -10,6 +11,7 @@ use crate::items::{self, Item};
 use crate::money::{check_price, days_text, dollars};
 use crate::no_buy::{self, Hold};
 use crate::notify::{self, Note};
+use crate::purchases;
 use crate::returns;
 use crate::rules;
 use crate::subs::{self, cost, per, year_cents, Every};
@@ -287,7 +289,7 @@ pub const REQUEST_JSON: &str = concat!(
     'can_resume', r.requester_id = $1
         AND coalesce(r.cancelled_at > now() - interval '24 hours', false)
         AND NOT EXISTS (SELECT 1 FROM requests q
-            WHERE q.requester_id = r.requester_id AND q.bought_at = r.cancelled_at),
+            WHERE q.requester_id = r.requester_id AND r.cancelled_at IN (q.bought_at, q.ended_at)),
     'paid_cents', coalesce(r.actual_cents, 0) + (SELECT coalesce(sum(p.cents), 0)::bigint
         FROM renewals p WHERE p.request_id = r.id AND NOT p.voided),
     'renewed', (SELECT jsonb_build_object('at', p.at, 'cents', p.cents) FROM renewals p
@@ -340,7 +342,7 @@ pub struct Req {
     items: Vec<Item>,
     pub state: String,
     pub approved_cents: Option<i64>,
-    asked_at: Timestamp,
+    pub asked_at: Timestamp,
     worth_rating: Option<i32>,
     has_next: bool,
     /// Whether the approver checks that its to-dos are done (NOD-79).
@@ -1300,18 +1302,30 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// What someone says of a purchase as they mark it bought (NOD-18), which is
+/// all optional.
+#[derive(Debug, Default, Deserialize)]
+pub struct Bought {
+    #[serde(default)]
+    pub actual_cents: Option<i64>,
+    /// The day it was bought, `YYYY-MM-DD`, when that isn't today.
+    #[serde(default)]
+    pub bought_on: Option<String>,
+    /// A subscription's first payment, `YYYY-MM-DD`, when it isn't now
+    /// (NOD-55).
+    #[serde(default)]
+    pub first_on: Option<String>,
+    /// The last day to return it, `YYYY-MM-DD` (NOD-61).
+    #[serde(default)]
+    pub return_by: Option<String>,
+}
+
 /// Mark an approved request bought (NOD-18). The actual price defaults to
 /// the approved amount and must be within the price slack of it. A
-/// subscription starts, with its first payment now or on `first_on` (NOD-55);
-/// anything else can have a last day to return it, `return_by` (NOD-61).
-pub async fn bought(
-    db: &DbPool,
-    me: &Me,
-    id: i64,
-    actual_cents: Option<i64>,
-    first_on: Option<&str>,
-    return_by: Option<&str>,
-) -> Result<()> {
+/// subscription starts, with its first payment now or on a day (NOD-55);
+/// anything else can have been bought on an earlier day, and have a last day to
+/// return it (NOD-61). `ended_at` is when it was marked.
+pub async fn bought(db: &DbPool, me: &Me, id: i64, b: &Bought) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
@@ -1319,7 +1333,8 @@ pub async fn bought(
         return Err(not_now(&r));
     }
     let approved = r.approved_cents.unwrap_or(r.price_cents);
-    let actual = check_price(actual_cents.unwrap_or(approved), "actual price")?;
+    let actual = check_price(b.actual_cents.unwrap_or(approved), "actual price")?;
+    let at = purchases::bought_at(me, &r, b.bought_on.as_deref())?;
     let rules = rules::load(&mut tx, me.id()).await?;
     if !rules.within_slack(approved, actual) {
         return Err(ApiError::new(
@@ -1334,26 +1349,29 @@ pub async fn bought(
         ));
     }
     sqlx::query(
-        "UPDATE requests SET state = 'bought', bought_at = now(), ended_at = now(),
+        "UPDATE requests SET state = 'bought', bought_at = $3, ended_at = now(),
              actual_cents = $2
          WHERE id = $1",
     )
     .bind(id)
     .bind(actual)
+    .bind(at.to_sqlx())
     .execute(&mut *tx)
     .await?;
     let first = match r.every {
-        Some(every) => subs::start(&mut tx, me, &r, every, actual, first_on).await?,
+        Some(every) => subs::start(&mut tx, me, &r, every, actual, b.first_on.as_deref()).await?,
         None => None,
     };
-    let return_by = returns::start(&mut tx, me, &r, return_by).await?;
+    let return_by = returns::start(&mut tx, me, &r, b.return_by.as_deref()).await?;
     subs::replace_earlier(&mut tx, me, id).await?;
+    let on = purchases::earlier_day(me, at);
     event(
         &mut tx,
         id,
         Some(me),
         "bought",
-        json!({ "actual_cents": actual, "every": r.every, "first_on": first, "return_by": return_by }),
+        json!({ "actual_cents": actual, "every": r.every, "on": on, "first_on": first,
+            "return_by": return_by }),
     )
     .await?;
     if let Some(partner) = &me.partner {
@@ -1398,7 +1416,13 @@ pub async fn bought(
 /// Buy a partner's open request for them (NOD-59). It is `me` who paid, so
 /// it counts toward `me`'s allowance and purchase limit, and the price slack
 /// of the requester's rules doesn't apply.
-pub async fn buy_for(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -> Result<()> {
+pub async fn buy_for(
+    db: &DbPool,
+    me: &Me,
+    id: i64,
+    actual_cents: Option<i64>,
+    bought_on: Option<&str>,
+) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     if r.requester_id == me.id() {
@@ -1415,14 +1439,16 @@ pub async fn buy_for(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -
         ));
     }
     let actual = check_price(actual_cents.unwrap_or(r.price_cents), "actual price")?;
+    let at = purchases::bought_at(me, &r, bought_on)?;
     sqlx::query(
-        "UPDATE requests SET state = 'bought', bought_at = now(), ended_at = now(),
+        "UPDATE requests SET state = 'bought', bought_at = $4, ended_at = now(),
              actual_cents = $2, buyer_id = $3
          WHERE id = $1",
     )
     .bind(id)
     .bind(actual)
     .bind(me.id())
+    .bind(at.to_sqlx())
     .execute(&mut *tx)
     .await?;
     subs::replace_earlier(&mut tx, me, id).await?;
@@ -1431,7 +1457,7 @@ pub async fn buy_for(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -
         id,
         Some(me),
         "bought_for",
-        json!({ "actual_cents": actual }),
+        json!({ "actual_cents": actual, "on": purchases::earlier_day(me, at) }),
     )
     .await?;
     notify::add(
@@ -1473,7 +1499,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
              return_by = NULL, return_ask_on = NULL, return_due = false,
              approval_ends = CASE WHEN approved_cents IS NOT NULL
                  THEN greatest(approval_ends, now() + interval '1 day') END
-         WHERE id = $1 AND bought_at > now() - make_interval(hours => $2)",
+         WHERE id = $1 AND ended_at > now() - make_interval(hours => $2)",
     )
     .bind(id)
     .bind(UNBUY_HOURS)
@@ -1482,9 +1508,9 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .rows_affected();
     if done == 0 {
         return Err(ApiError::conflict(if r.every.is_some() {
-            "that started over a day ago; mark it cancelled instead"
+            "that was marked started over a day ago; mark it cancelled instead"
         } else {
-            "that was bought over a day ago; mark it returned instead"
+            "that was marked bought over a day ago; mark it returned instead"
         }));
     }
     event(&mut tx, id, Some(me), "not_bought", json!({})).await?;
@@ -1893,70 +1919,6 @@ pub async fn gift(db: &DbPool, me: &Me, id: i64, gift: bool) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(())
-}
-
-/// A small buy as logged (NOD-20).
-#[derive(Debug, Deserialize)]
-pub struct SmallBuy {
-    pub title: String,
-    pub price_cents: i64,
-    pub category: String,
-}
-
-/// Log a small buy, which takes `want` off the list of what they want if it
-/// was bought from there (NOD-65).
-pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy, want: Option<i64>) -> Result<i64> {
-    let title = text(&s.title, "title", 1, MAX_TITLE_CHARS, false)?;
-    let price = check_price(s.price_cents, "price")?;
-    let mut tx = db.begin().await?;
-    let category = categories::pick(&mut tx, me.id(), &s.category, None).await?;
-    let rules = rules::load(&mut tx, me.id()).await?;
-    if price > rules.ask_over_cents {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "over",
-            format!("over {}, ask for it", dollars(rules.ask_over_cents)),
-        ));
-    }
-    let today: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM small_buys WHERE member_id = $1 AND at > now() - interval '1 day'",
-    )
-    .bind(me.id())
-    .fetch_one(&mut *tx)
-    .await?;
-    if today >= MAX_SMALL_A_DAY {
-        return Err(full(
-            "you've logged a lot since yesterday; try again tomorrow",
-        ));
-    }
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO small_buys (member_id, title, price_cents, category)
-         VALUES ($1, $2, $3, $4) RETURNING id",
-    )
-    .bind(me.id())
-    .bind(&title)
-    .bind(price)
-    .bind(&category)
-    .fetch_one(&mut *tx)
-    .await?;
-    if let Some(want) = want {
-        wants::take(&mut tx, me, want).await?;
-    }
-    tx.commit().await?;
-    Ok(id)
-}
-
-pub async fn remove_small(db: &DbPool, me: &Me, id: i64) -> Result<()> {
-    let n = sqlx::query("DELETE FROM small_buys WHERE id = $1 AND member_id = $2")
-        .bind(id)
-        .bind(me.id())
-        .execute(db)
-        .await?
-        .rows_affected();
-    if n == 0 {
-        return Err(ApiError::not_found("small buy"));
-    }
     Ok(())
 }
 

@@ -16,7 +16,7 @@ use crate::{accounts, agents, email, export, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1), as is the first page
 /// to someone signed in.
-const PAGES: [&str; 18] = [
+const PAGES: [&str; 19] = [
     "/sign-in",
     "/start",
     "/recover",
@@ -25,6 +25,7 @@ const PAGES: [&str; 18] = [
     "/settings",
     "/history",
     "/stats",
+    "/spent",
     "/gifts",
     "/goal",
     "/no-buy",
@@ -131,6 +132,7 @@ where
         .route("/api/requests/{id}/bought", post(handlers::bought))
         .route("/api/requests/{id}/buy-for", post(handlers::buy_for))
         .route("/api/requests/{id}/not-bought", post(handlers::not_bought))
+        .route("/api/requests/{id}/correct", post(handlers::correct))
         .route("/api/requests/{id}/returned", post(handlers::returned))
         .route("/api/requests/{id}/return-by", post(handlers::return_by))
         .route(
@@ -152,9 +154,11 @@ where
         .route("/api/requests/{id}/worth", post(handlers::worth))
         .route("/api/requests/{id}/gift", post(handlers::gift))
         .route("/api/small-buys", post(handlers::log_small))
+        .route("/api/small-buys/{id}/edit", post(handlers::edit_small))
         .route("/api/small-buys/{id}/remove", post(handlers::remove_small))
         .route("/api/history", get(handlers::history))
         .route("/api/stats", get(handlers::stats))
+        .route("/api/spent", get(handlers::spent))
         .route("/api/gifts", get(handlers::gifts))
         .route("/api/goal", get(handlers::goal).post(handlers::set_goal))
         .route("/api/goal/remove", post(handlers::remove_goal))

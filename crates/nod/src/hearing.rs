@@ -49,6 +49,7 @@ pub const TOPICS: [(&str, &str, &[&str]); 7] = [
         &[
             "bought",
             "not_bought",
+            "corrected",
             "returned",
             "changed",
             "cancelled",
@@ -350,6 +351,7 @@ mod tests {
             include_str!("categories.rs"),
             include_str!("email.rs"),
             include_str!("no_buy.rs"),
+            include_str!("purchases.rs"),
             include_str!("requests.rs"),
             include_str!("returns.rs"),
             include_str!("rules.rs"),
