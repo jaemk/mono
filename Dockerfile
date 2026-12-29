@@ -75,4 +75,6 @@ COPY --from=builder /app/commit_hash.txt ./commit_hash.txt
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/bin ./bin
 
-CMD ["./bin/start.sh", "./mono"]
+# mono applies the sites' migrations before it opens them
+ENV MIGRATE=true
+CMD ["./mono"]

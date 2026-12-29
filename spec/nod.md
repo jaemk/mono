@@ -16,7 +16,7 @@ scope `/nod` covers the app page too. The json api is under `/nod/api/`.
 
 ### NOD-2
 Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres database
-(`NOD_DATABASE_URL`) with migrations in `migrations/nod`, run at start only when nod is enabled.
+(`NOD_DATABASE_URL`) with migrations in `migrations/nod`, run at start (DB-7) only when nod is enabled.
 
 ### NOD-3
 Pages are one client shell, served to anyone, except the public page (NOD-77). The shell shows sign in

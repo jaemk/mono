@@ -1,5 +1,9 @@
 use common::utils::env_or;
-use mono::{app, CONFIG};
+use mono::{
+    app,
+    startup::{self, Pace, Waiting},
+    AppState, CONFIG,
+};
 
 #[tokio::main]
 async fn main() {
@@ -17,13 +21,10 @@ async fn main() {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
 
+    // None of these asks its database for anything yet, so they fail for wrong settings alone.
     let spot_state = spot::service::init(spot::Config::load())
         .await
         .expect("failed to initialize spot state");
-
-    tokio::spawn(spot::service::background_currently_playing_poll(
-        spot_state.clone(),
-    ));
 
     let paste_state = paste::service::init(paste::Config::load())
         .await
@@ -90,19 +91,19 @@ async fn main() {
         tracing::info!("tidepool disabled (TIDEPOOL_ENABLED != true), skipping initialization");
         None
     };
-    if let Some(state) = &tidepool_state {
-        tidepool::readings::init(state.clone());
-    }
 
-    let app = app(
+    let state = AppState {
         spot_state,
         paste_state,
         mapour_state,
         komino_state,
-        nod_state.clone(),
+        nod_state: nod_state.clone(),
         threeway_state,
         tidepool_state,
-    );
+    };
+    let sites = state.sites();
+    let waiting = Waiting::on(&sites);
+    let app = app(state, &waiting);
     let strata_config = strata::Config::load();
     let app = if strata_config.enabled {
         match strata::service::init(strata_config) {
@@ -117,7 +118,7 @@ async fn main() {
         app
     };
     let app = match &nod_state {
-        Some(state) => mono::with_nod(app, state),
+        Some(state) => mono::with_nod(app, state, &waiting),
         None => app,
     };
     let detente_config = detente::Config::load();
@@ -133,6 +134,13 @@ async fn main() {
         tracing::info!("detente disabled (DETENTE_ENABLED != true), skipping initialization");
         app
     };
+
+    let migrations = CONFIG.migrate.then(|| "migrations".into());
+    if let Err(why) = startup::run(sites, waiting, migrations, Pace::default()).await {
+        tracing::error!("can't start: {why}");
+        std::process::exit(1);
+    }
+
     let addr = CONFIG.get_host_port();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

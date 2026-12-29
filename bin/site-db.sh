@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Give a site its database (spec/database.md):
-#   bash bin/site-db.sh NAME
+#   bash bin/site-db.sh NAME [CLUSTER]
 #
-# Creates the database NAME and a user of the same name on the managed postgres cluster, and stages
+# Creates the database NAME and a user of the same name on the managed postgres cluster, which is
+# kom-pg unless CLUSTER is the id of another, such as a restored one (watch/runbook.md). It stages
 # the connection string as kom-mono's secret NAME_DATABASE_URL, which the next deploy uses. What is
 # there already is kept, so a run that stopped halfway can be repeated.
 # The password goes from Fly into the secret, and is not printed or passed as an argument.
@@ -10,11 +11,11 @@
 set -euo pipefail
 
 APP=kom-mono
-CLUSTER=kyzl60x3ekl0pj9g # kom-pg
 NAME="${1:-}"
+CLUSTER="${2:-kyzl60x3ekl0pj9g}" # kom-pg
 
-if ! [[ "$NAME" =~ ^[a-z][a-z0-9]{1,30}$ ]]; then
-    echo "usage: $0 NAME (lowercase letters and digits)" >&2
+if ! [[ "$NAME" =~ ^[a-z][a-z0-9]{1,30}$ && "$CLUSTER" =~ ^[a-z0-9]{16}$ ]]; then
+    echo "usage: $0 NAME [CLUSTER] (a name of lowercase letters and digits, a cluster's id)" >&2
     exit 2
 fi
 for tool in fly jq curl; do

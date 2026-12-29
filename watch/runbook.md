@@ -12,7 +12,14 @@ What is known about how the sites and their database fail, for whoever looks int
 - Fly works on it on Sundays from 1:00 to 4:00 New York time. A few seconds without a database then are
   normal.
 - Postgres takes 112 connections and needs about 20 itself. The sites' machines open at most 34 each.
-- mono can't start without its databases, so a release that is deployed while they are away fails.
+- mono starts without its databases (`spec/database.md`, DB-7). A site whose database is away at that time
+  answers 503 and says that it is back soon, `/status/databases` has it as `false`, and it opens by itself
+  within seconds of the database's return. So a release that is deployed while the databases are away goes
+  through, and applies its migrations once they are back. A site that was open when its database went away
+  answers 500 where it needs it, and also recovers by itself.
+- A release fails when a migration fails or a database turns the site down (its user, its password, or its
+  name is wrong). The log says `can't start:` with the site and the reason. For threeway and tidepool that
+  doesn't count: they stay as if their database was away, and the log says `can't open:`.
 
 ## Earlier outages
 
@@ -22,7 +29,8 @@ but its owner looked after.
 - 2026-12-23, 27, and 28: the daily backup didn't fit in the 512 MB that the primary had then. The machine
   read its programs from disk over and over, which looks like a slow disk (waiting on io) and is not.
   Memory free fell under 11%, pressure rose over 40%, the kernel killed the backup ("Out of memory" in
-  dmesg), and twice a replica took over. A release that was deployed meanwhile failed.
+  dmesg), and twice a replica took over. A release that was deployed meanwhile failed, as mono didn't start
+  without its databases then.
 - After two of those the old primary could not join again, and the new one kept its log for it: 5.6 GB in a
   day.
 
@@ -31,7 +39,7 @@ but its owner looked after.
 `fly mpg connect` and `fly mpg proxy` need Fly's tunnel, which some networks block. The others here don't.
 `DATABASE` is a site's name.
 
-Reading only:
+Reading only, and not with `--json` for the first, which prints the password of an administrator:
 
     fly mpg status kyzl60x3ekl0pj9g
     fly mpg backup list kyzl60x3ekl0pj9g --all
@@ -43,13 +51,35 @@ Reading only:
 
 Changing something, each of them the owner's decision:
 
-- A release failed while the database was away: deploy it again once `/status/databases` is fine
-  (`fly deploy -a kom-mono` from main).
+- A release failed for a reason that is gone: deploy it again (`fly deploy -a kom-mono` from main).
 - A machine of the sites is stuck: `fly machine restart ID -a kom-mono`. The other one serves meanwhile.
 - Too many connections: find whose they are with `fly mpg queries active`, and restart the machine that holds
   them.
 - The cluster itself is in trouble: https://status.fly.io first, then Fly's support in the dashboard. Nobody
   else can restart it or switch its primary.
-- Data is lost or wrong: `fly mpg restore kyzl60x3ekl0pj9g --pitr-time TIME --name NAME` makes a second
-  cluster as it was then, which costs as much as the first. The first one stays as it is. Copy what is
-  missing out of it, or lead a site there with its `<NAME>_DATABASE_URL`, then destroy it.
+- Data is lost or wrong: restore it, as below.
+
+## Restoring
+
+A restore makes a second cluster, as the first one was at a moment of the last 10 days. The first one stays
+as it is. It was tried on 2026-12-29: the second one was ready within two and a half minutes, and had every
+row of all six databases as of the moment that was asked for.
+
+    fly mpg restore kyzl60x3ekl0pj9g --pitr-time 2026-12-29T07:03:32Z --name kom-pg-restored
+    fly mpg list --org personal
+
+- The last minute or two can't be asked for yet ("within the recovery window"). Try again a little later.
+- The second one costs as much as the first for as long as it is there.
+- Its users have other passwords. `bash bin/site-db.sh NAME CLUSTER` stages the right one.
+- Sequences are up to 32 ahead, so some ids are skipped. None is given twice.
+
+When some rows are missing, copy them out of the second cluster (`fly mpg connect CLUSTER`), then destroy it
+with `fly mpg destroy CLUSTER`. Look at the id twice: that can't be undone.
+
+When a site should go on with the second cluster:
+
+    bash bin/site-db.sh NAME CLUSTER
+    fly secrets deploy -a kom-mono
+
+What the site wrote after that moment is only in the first one. When all of them move, the id also changes in
+`bin/site-db.sh`, `watch/checks.mjs` (with the name of its metrics), `Makefile`, and here.

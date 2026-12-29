@@ -20,6 +20,7 @@ async fn get_state() -> State {
     let state = service::init(Config::load())
         .await
         .expect("failed to initialize mapour state");
+    service::start(&state);
     mapour::test_utils::clean_mapour_db(&state.db, &state.s3, &state.config).await;
     state
 }

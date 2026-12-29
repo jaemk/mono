@@ -35,11 +35,16 @@ macro_rules! user_or_redirect {
     }};
 }
 
-/// Connect to the database and build the client that calls Spotify.
+/// Build the database pool and the client that calls Spotify.
 pub async fn init(config: crate::Config) -> Result<SpotState> {
-    let pool = common::db::init_pool(&config.db_url).await?;
+    let pool = common::db::init_pool(&config.db_url)?;
     let http = spotify::client()?;
     Ok(Arc::new(crate::SpotResources { pool, config, http }))
+}
+
+/// Begin the background work, which needs the database.
+pub fn start(state: &SpotState) {
+    tokio::spawn(background_currently_playing_poll(state.clone()));
 }
 
 pub fn router<S>(state: S) -> Router<S>
@@ -1120,7 +1125,7 @@ pub async fn poll_users(state: &SpotState) -> Result<Option<Duration>> {
 /// The longest wait taken from Spotify, whatever it asks for.
 const MAX_HOLD_OFF: Duration = Duration::from_secs(60 * 60);
 
-pub async fn background_currently_playing_poll(state: SpotState) {
+async fn background_currently_playing_poll(state: SpotState) {
     let interval = Duration::from_secs(state.config.poll_interval_seconds);
     let mut wait = interval;
     loop {
@@ -1142,9 +1147,7 @@ mod tests {
 
     async fn test_pool() -> PgPool {
         let config = crate::Config::load();
-        init_pool(&config.db_url)
-            .await
-            .expect("failed to connect to test db")
+        init_pool(&config.db_url).expect("the test db's url")
     }
 
     // ---------------------------------------------------------------------------
