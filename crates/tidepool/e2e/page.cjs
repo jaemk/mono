@@ -65,6 +65,8 @@ after(async () => {
 async function visit([width, height], use, place = "") {
   const context = await browser.newContext({
     viewport: { width, height },
+    // The clock of the pond.
+    timezoneId: "America/New_York",
     hasTouch: Math.min(width, height) < 600,
     reducedMotion: "reduce",
   });
@@ -149,7 +151,7 @@ for (const size of sizes)
 test("each pool leads to the others, and has its own clock and sources", () =>
   visit([1280, 720], async (page) => {
     // By the clock there, three hours behind the pond.
-    await page.waitForFunction(() => /^December 27, 6:0/.test(document.getElementById("when").textContent));
+    await page.waitForFunction(() => /^December 27, 6:0\d.AM.PST$/.test(document.getElementById("when").textContent));
     await page.locator("#weather").click();
     const said = await page.locator("#conditions dl").innerText();
     for (const words of ["7 feet from the northwest", "Monterey Canyon buoy", "Monterey airport", "59"])
@@ -159,7 +161,7 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     await page.locator("#elsewhere a", { hasText: "Oahu" }).click();
     await page.waitForFunction(() => document.title === "Oahu tide pool");
     await page.locator("#meet").waitFor();
-    await page.waitForFunction(() => /^December 27, 4:0/.test(document.getElementById("when").textContent));
+    await page.waitForFunction(() => /^December 27, 4:0\d.AM.HST$/.test(document.getElementById("when").textContent));
     await page.locator("#elsewhere a", { hasText: "Bar Harbor" }).click();
     await page.waitForFunction(() => document.title === "Bar Harbor tide pool");
     await page.locator("#meet").waitFor();
@@ -167,7 +169,8 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     await page.locator("#elsewhere a", { hasText: "Quonnie" }).click();
     await page.waitForFunction(() => document.title === "Quonnie tide pool");
     await page.locator("#meet").waitFor();
-    await page.waitForFunction(() => /^December 27, 9:0/.test(document.getElementById("when").textContent));
+    // Where the clock is that of the visitor, it needs no zone.
+    await page.waitForFunction(() => /^December 27, 9:0\d.AM$/.test(document.getElementById("when").textContent));
     const links = await page.locator("#elsewhere a").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
     assert.deepEqual(links, ["monterey/", "oahu/", "bar-harbor/"]);
   }, "monterey/"));
@@ -220,12 +223,84 @@ test("the focus goes into a panel and back", () =>
     for (const [opener, close] of [
       ["open-log", "Close the log"],
       ["weather", "Close the conditions"],
+      ["open-about", "Close the explanation"],
     ]) {
       await page.locator(`#${opener}`).focus();
       await page.keyboard.press("Enter");
       assert.equal(await focused(), close);
       await page.keyboard.press("Escape");
       assert.equal(await focused(), opener);
+    }
+  }));
+
+test("on a phone the card and the panels make room for each other", () =>
+  visit([390, 844], async (page) => {
+    const open = () =>
+      page.locator("#log, #conditions, #about, #card").evaluateAll((all) =>
+        all.filter((box) => !box.hidden).map((box) => box.id),
+      );
+    await page.locator("#meet").click();
+    assert.deepEqual(await open(), ["card"]);
+    await page.locator("#weather").click();
+    assert.deepEqual(await open(), ["conditions"]);
+    await page.locator("#conditions .close").click();
+    await page.locator("#open-about").click();
+    assert.deepEqual(await open(), ["about"]);
+    await page.locator("#about .close").click();
+    await page.locator("#open-log").click();
+    await page.locator("#log li button").first().click();
+    assert.deepEqual(await open(), ["card"]);
+    // This one is about no animal.
+    await page.locator("#card .close").click();
+    await page.locator("#open-log").click();
+    await page.locator("#log li button", { hasText: "washed the pool clean" }).click();
+    assert.deepEqual(await open(), []);
+  }));
+
+/** How bright the pool is in a corner that the lamp in the middle does not reach, from 0 to 255. */
+async function brightness(page) {
+  const picture = await page.screenshot({ clip: { x: 570, y: 20, width: 150, height: 120 } });
+  return page.evaluate(async (data) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+    const brush = new OffscreenCanvas(image.width, image.height).getContext("2d");
+    brush.drawImage(image, 0, 0);
+    const { data: bytes } = brush.getImageData(0, 0, image.width, image.height);
+    return bytes.reduce((sum, value, i) => (i % 4 < 3 ? sum + value : sum), 0) / ((bytes.length * 3) / 4);
+  }, picture.toString("base64"));
+}
+
+test("the pool can be seen in daylight at night, also the next time", () =>
+  visit([800, 560], async (page) => {
+    const dark = await brightness(page);
+    await page.locator("#hint", { hasText: "The sun button shows daylight." }).waitFor();
+    await page.locator("#daylight").click();
+    await page.locator('#daylight[aria-pressed="true"]').waitFor();
+    // It takes a frame.
+    await page.waitForTimeout(3000);
+    const light = await brightness(page);
+    assert.ok(light > dark * 2, `${dark} by night, ${light} by day`);
+    assert.ok(!(await page.locator("#hint").innerText()).includes("dark"));
+    await page.reload();
+    await page.locator("#meet").waitFor();
+    assert.equal(await page.locator("#daylight").getAttribute("aria-pressed"), "true");
+    await page.locator("#daylight").click();
+    await page.locator('#daylight[aria-pressed="false"]').waitFor();
+  }, "oahu/"));
+
+test("the card says who it is about, also before they came and after they left", () =>
+  visit([1280, 720], async (page) => {
+    await page.locator("#open-log").click();
+    const arrivals = page.locator("#log li button", { hasText: /came in with the tide\.$/ });
+    const count = await arrivals.count();
+    assert.ok(count > 5);
+    for (const at of [count - 1, count - 3, 1]) {
+      const said = await arrivals.nth(at).locator("span").innerText();
+      await arrivals.nth(at).click();
+      // Five minutes before they came.
+      await page.waitForFunction(() => document.getElementById("card-now").textContent === "Not here yet");
+      const name = await page.locator("#card h2").innerText();
+      assert.ok(said.toLowerCase().includes(`${name.toLowerCase()} came in`), `${name}: ${said}`);
+      assert.ok((await page.locator("#card-kind").innerText()).length > 30, name);
     }
   }));
 

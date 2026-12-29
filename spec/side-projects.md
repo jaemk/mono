@@ -77,5 +77,12 @@ five minutes before what they are about.
 Each place has a pool of its own, with its own tide, sky, rock, animals, readings, and rules. Quonnie's
 is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, Oahu's at `/tidepool/oahu/`, and Bar Harbor's
 at `/tidepool/bar-harbor/`, and each page leads to the others. The times on a page are by the clock of
-its place. A change for one place leaves the pools of the others as they were. The table `places` has the
-key of each, and `readings` and `rules` refer to it.
+its place, with the name of its time zone when the visitor's clock shows another time. A change for one
+place leaves the pools of the others as they were. The table `places` has the key of each, and `readings`
+and `rules` refer to it.
+
+### SIDE-10
+The page explains itself: a panel says what the pool follows and how to read the timeline, and the card of
+an animal says what its kind is known for, in words from `static/tidepool/kinds.js`, also of one that is
+not in the pool at the time shown. A button shows the pool in daylight at any hour, and the browser
+remembers it. One panel is open at a time, and on a phone either a panel or the card.

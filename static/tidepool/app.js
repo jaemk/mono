@@ -1,7 +1,8 @@
 import { conditions, inShort, nextAsk, rain, snow, wavesFrom, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
+import { ABOUT, sizeOf } from "./kinds.js";
 import { PLACES } from "./places.js";
-import { HEIGHT, WIDTH, load } from "./sim.js";
+import { HEIGHT, KINDS, WIDTH, load } from "./sim.js";
 import { createWater } from "./water.js";
 
 const $ = (id) => document.getElementById(id);
@@ -29,6 +30,16 @@ const shortDate = format({ month: "short", day: "numeric" });
 const hourOf = format({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const now = () => Date.now() / 1000;
 
+const localTime = new Intl.DateTimeFormat("en-US", { day: "numeric", hour: "numeric", minute: "2-digit" });
+const placeTime = format({ day: "numeric", hour: "numeric", minute: "2-digit" });
+const named = new Intl.DateTimeFormat("en-US", { ...zone, timeZoneName: "short" });
+/** "3:19 AM HST", or without the zone when the visitor's clock shows the same. */
+function clockWithZone(time) {
+  if (localTime.format(time * 1000) === placeTime(time)) return clockTime(time);
+  const { value } = named.formatToParts(time * 1000).find((part) => part.type === "timeZoneName");
+  return `${clockTime(time)}\u00a0${value}`;
+}
+
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const canvas = $("pool");
 const picture = document.createElement("canvas");
@@ -44,6 +55,8 @@ const narrow = matchMedia(
   "(max-width: 40rem) and (orientation: portrait), (max-width: 40rem) and (min-height: 34.01rem)",
 );
 const low = matchMedia("(max-height: 34rem) and (orientation: landscape)");
+/** Whether there is no room for the card and a panel at once. */
+const small = () => narrow.matches || low.matches;
 
 let sim;
 let water;
@@ -77,6 +90,9 @@ let looked = 0;
 let tour = [];
 /** Whether an animal was ever chosen, which is what the hint is for. */
 let met = false;
+/** Whether to show the pool in the light of noon at any hour, and how far that has come, from 0 to 1. */
+let daylight = false;
+let brightened = 0;
 
 // ---- the view
 
@@ -107,7 +123,7 @@ function keepInside() {
   view.x = within(view.x, w - left / s, WIDTH - w + (innerWidth - right) / s);
   const [top, bottom] = free();
   view.y = within(view.y, h - top / s, HEIGHT - h + (innerHeight - bottom) / s);
-  for (const button of $("zoom").querySelectorAll("button")) {
+  for (const button of $("zoom").querySelectorAll("[data-zoom]")) {
     const closer = Number(button.dataset.zoom) > 1;
     button.disabled = closer ? view.zoom >= CLOSEST - 0.01 : view.zoom <= farthest() + 0.005;
   }
@@ -327,10 +343,14 @@ function paint(at, passed, part, live) {
   const swell = sim.swell(show.time);
   const flood = smooth(0, 120, sea);
   const lights = light(show.time);
-  if (real < 1) {
-    lights.lamp *= real;
+  const change = calm.matches ? 1 : passed / 0.6;
+  brightened = clamp(brightened + (daylight ? change : -change), 0, 1);
+  /** How much of the light is that of the time shown. */
+  const own = real * (1 - smooth(0, 1, brightened));
+  if (own < 1) {
+    lights.lamp *= own;
     for (const name of ["sun", "sunlight", "skylight"])
-      lights[name] = lights[name].map((value, i) => mix(NOON[name][i], value, real));
+      lights[name] = lights[name].map((value, i) => mix(NOON[name][i], value, own));
   }
   const s = scale();
   const [left, top] = toPool(0, 0);
@@ -476,7 +496,7 @@ function showTime() {
   const minutes = (show.time - pool.start) / 60;
   const share = (minutes / ((pool.end - pool.start) / 60)) * 100;
   $("head").style.left = `${share}%`;
-  const label = `${longDate(show.time)}, ${clockTime(show.time)}`;
+  const label = `${narrow.matches ? shortDate(show.time) : longDate(show.time)}, ${clockWithZone(show.time)}`;
   if ($("when").textContent !== label) $("when").textContent = label;
   if (show.minute === statusMinute || show.opening) return;
   statusMinute = show.minute;
@@ -548,8 +568,8 @@ function hint(time) {
   if (met) return "";
   const mouse = matchMedia("(hover: hover)").matches;
   const meet = `${mouse ? "Click" : "Tap"} an animal to see what it's doing.`;
-  if (sim.sun(time) > -4) return meet;
-  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
+  if (daylight || sim.sun(time) > -4) return meet;
+  return `${meet} It's dark ${place.at}, so a lamp follows your ${mouse ? "pointer" : "finger"}. The sun button shows daylight.`;
 }
 
 function refreshLog() {
@@ -763,6 +783,7 @@ function showPlace() {
 
 function choose(id) {
   if (!id && $("card").contains(document.activeElement)) $("meet").focus();
+  if (id && small()) closePanels();
   chosen = id;
   follow = Boolean(id);
   catching = false;
@@ -784,24 +805,23 @@ let cardStory = "";
 
 function showCard() {
   const about = sim.about(chosen);
-  if (!about) {
-    // Not there at this time. Its story is still in the log.
-    const its = events.filter((e) => e.who === chosen || e.other === chosen);
-    if (!its.length) return choose(0);
+  // One that is not there at this time is still in the log.
+  const its = about ? [] : events.filter((e) => e.who === chosen || e.other === chosen);
+  if (!about && !its.length) return choose(0);
+  const { name: called, kind, is } = about ?? (its[0].who === chosen ? its[0].whoIs : its[0].otherIs);
+  const name = called ? `${called} the ${kind}` : kind[0].toUpperCase() + kind.slice(1);
+  $("card").querySelector("h2").textContent = name;
+  $("mark").querySelector("span").textContent = called || kind;
+  $("card-kind").textContent = ABOUT[KINDS[is]];
+  if (about) {
+    const since =
+      about.came === 0 ? "Here since the pool began" : `Here since ${shortDate(pool.start + about.came * 60)}`;
+    $("card-now").textContent = about.doing;
+    $("card-facts").textContent = `${sizeOf(about.size)}. ${since}. ${about.shell}`;
+  } else {
     $("card-now").textContent = its.some(happened) ? "No longer in the pool" : "Not here yet";
     $("card-facts").textContent = "";
-  } else {
-    const kind = about.kind;
-    $("card").querySelector("h2").textContent = about.name
-      ? `${about.name} the ${kind}`
-      : kind[0].toUpperCase() + kind.slice(1);
-    $("mark").querySelector("span").textContent = about.name || kind;
-    $("card-now").textContent = about.doing;
-    const since =
-      about.came === 0 ? "Here from the start" : `Here since ${shortDate(pool.start + about.came * 60)}`;
-    $("card-facts").textContent = `${about.size} mm. ${since}. ${about.shell}`;
   }
-  const name = $("card").querySelector("h2").textContent;
   const story = events.filter((e) => (e.who === chosen || e.other === chosen) && happened(e));
   // Only when there is something new, as a button that is replaced under a finger does nothing.
   const told = `${chosen} ${name} ${story.length} ${story.at(-1)?.minute}`;
@@ -886,8 +906,8 @@ function showReplay() {
 /** Goes back to just before something happened, and looks at it. */
 function watch(event) {
   goTo(event.time - 5 * 60, 60);
-  // There is no room for both.
-  if (narrow.matches || low.matches) toggleLog(false);
+  // Also for what happened to no animal in particular.
+  if (small()) closePanels();
   choose(event.who || event.other);
   view.goal = 0;
   view.zoom = Math.max(view.zoom, narrow.matches ? 2 : 1.6);
@@ -896,24 +916,46 @@ function watch(event) {
   lamp.toY = event.y;
 }
 
+/** The panels, of which one is open at a time, and the button of each. */
+const PANELS = { log: "open-log", conditions: "weather", about: "open-about" };
+
 /** Opens or closes a panel, and takes the focus along, so that the keyboard is not lost. */
-function toggle(panel, opener, open) {
+function toggle(name, open) {
+  const [panel, opener] = [$(name), $(PANELS[name])];
+  if (open) {
+    closePanels();
+    if (chosen && small()) choose(0);
+  }
   const inside = panel.contains(document.activeElement);
   panel.hidden = !open;
   opener.setAttribute("aria-expanded", String(open));
-  if (open) panel.querySelector(".close").focus();
-  else if (inside) opener.focus();
+  if (open) {
+    panel.querySelector(".close").focus();
+    panel.scrollTop = 0;
+    if (name === "conditions") showConditions();
+  } else if (inside) opener.focus();
 }
 
-function toggleConditions(open) {
-  if (open) toggleLog(false);
-  toggle($("conditions"), $("weather"), open);
-  if (open) showConditions();
+function closePanels() {
+  for (const name in PANELS) if (!$(name).hidden) toggle(name, false);
 }
 
-function toggleLog(open) {
-  if (open) toggleConditions(false);
-  toggle($("log"), $("open-log"), open);
+/** Shows the pool in the light of noon, or in its own. */
+function setDaylight(on) {
+  daylight = on;
+  $("daylight").setAttribute("aria-pressed", String(on));
+  // The hint is about it.
+  statusMinute = -1;
+}
+
+/** What the browser remembers of the last visit, if it lets a page do that. */
+function remembered(name, value) {
+  try {
+    if (value !== undefined) localStorage.setItem(`tidepool-${name}`, value);
+    return localStorage.getItem(`tidepool-${name}`);
+  } catch {
+    return null;
+  }
 }
 
 /** The event whose dot is at a place on the slider. */
@@ -1160,10 +1202,7 @@ function bind() {
     }
     else if (event.key === "Escape") {
       if (chosen) choose(0);
-      else {
-        toggleLog(false);
-        toggleConditions(false);
-      }
+      else closePanels();
     }
   });
   // The arrow keys move the view while the pool has the focus.
@@ -1176,8 +1215,13 @@ function bind() {
     view.y += (way[1] * 80) / scale();
     keepInside();
   });
-  for (const button of $("zoom").children)
+  for (const button of $("zoom").querySelectorAll("[data-zoom]"))
     button.addEventListener("click", () => zoomBy(Number(button.dataset.zoom)));
+  setDaylight(remembered("daylight") === "on");
+  $("daylight").addEventListener("click", () => {
+    setDaylight(!daylight);
+    remembered("daylight", daylight ? "on" : "off");
+  });
   for (const button of document.querySelectorAll("[data-step]"))
     button.addEventListener("click", () => step(Number(button.dataset.step)));
   $("meet").addEventListener("click", () => step(1));
@@ -1229,14 +1273,14 @@ function bind() {
       show.paused = false;
       showReplay();
     });
-  $("open-log").addEventListener("click", () => toggleLog($("log").hidden));
-  $("weather").addEventListener("click", () => toggleConditions($("conditions").hidden));
-  $("conditions").querySelector(".close").addEventListener("click", () => toggleConditions(false));
+  for (const [name, opener] of Object.entries(PANELS)) {
+    $(opener).addEventListener("click", () => toggle(name, $(name).hidden));
+    $(name).querySelector(".close").addEventListener("click", () => toggle(name, false));
+  }
   // Timers sleep with the page.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && ready) ask();
   });
-  $("log").querySelector(".close").addEventListener("click", () => toggleLog(false));
   $("card").querySelector(".close").addEventListener("click", () => choose(0));
   addEventListener("resize", () => {
     resize();

@@ -235,11 +235,13 @@ pub extern "C" fn log(from: usize) -> usize {
             // No name or word has a character that JSON would escape.
             let _ = write!(
                 s.text,
-                r#"{{"minute":{},"weight":{},"who":{},"other":{},"x":{:.0},"y":{:.0},"text":"{}"}}"#,
+                r#"{{"minute":{},"weight":{},"who":{},"whoIs":{},"other":{},"otherIs":{},"x":{:.0},"y":{:.0},"text":"{}"}}"#,
                 event.minute,
                 event.weight(),
                 event.who.map_or(0, |w| w.id),
+                event.who.map_or("null".into(), is),
                 event.other.map_or(0, |w| w.id),
+                event.other.map_or("null".into(), is),
                 event.at.x,
                 event.at.y,
                 event.text(),
@@ -248,6 +250,16 @@ pub extern "C" fn log(from: usize) -> usize {
         s.text.push(']');
         s.text.len()
     })
+}
+
+/// Who an animal is, also when it is no longer there, as JSON.
+fn is(who: Who) -> String {
+    format!(
+        r#"{{"name":"{}","kind":"{}","is":{}}}"#,
+        who.name().unwrap_or(""),
+        who.kind.word(),
+        who.kind as u8,
+    )
 }
 
 /// What there is to say about an animal, as JSON. 0 when it is not there.
@@ -271,9 +283,10 @@ pub extern "C" fn about(id: u32) -> usize {
         };
         let _ = write!(
             s.text,
-            r#"{{"name":"{}","kind":"{}","size":{:.0},"came":{},"doing":"{}","shell":"{}"}}"#,
+            r#"{{"name":"{}","kind":"{}","is":{},"size":{:.0},"came":{},"doing":"{}","shell":"{}"}}"#,
             a.who.name().unwrap_or(""),
             word,
+            a.kind() as u8,
             a.size,
             a.came,
             doing(&a, target, world.minute, dry, sunny),

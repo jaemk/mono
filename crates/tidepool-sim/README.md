@@ -108,7 +108,8 @@ see it happen.
 
 The page opens with the pool's life so far, sped up. Zoom with the wheel, two fingers, the buttons,
 or + and -, out to the whole pool. The picture of the sky looks south, and so does the top of the
-screen: the light in the pool comes from where the sun is.
+screen: the light in the pool comes from where the sun is. The sun button shows the pool in daylight at
+night, and the question mark explains the page.
 
 ## Readings and rules
 
@@ -152,8 +153,9 @@ stops.
    with a test against NOAA's predictions.
 2. Add it at the end of `PLACES` in `src/place.rs`, its new animals at the end of `KINDS`, and its numbers
    to `Rules::first`. Raise `VERSION`.
-3. Draw the new animals, and add it to `static/tidepool/places.js` and `sim.js`, with an `index.html` of
-   its own.
+3. Draw the new animals, say something about each in `static/tidepool/kinds.js`, and add the place to
+   `places.js` and `sim.js`, with an `index.html` of its own. What `kinds.js` says of an animal has to be
+   true of every place it lives in.
 4. Say who measures there in `SITES` of `crates/tidepool/src/sources.rs`, and add its key to the table
    `places` in a migration.
 

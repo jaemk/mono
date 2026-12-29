@@ -100,6 +100,7 @@ button:hover,
 
 h1,
 h2,
+h3,
 p,
 ol {
   margin: 0;
@@ -211,6 +212,21 @@ h1 {
   text-decoration: none;
 }
 
+#zoom button svg {
+  display: block;
+  width: 1.6rem;
+  margin: auto;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+#daylight[aria-pressed="true"] {
+  background: var(--note);
+  color: var(--land);
+}
+
 #zoom button + button {
   border-top: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent);
 }
@@ -302,6 +318,19 @@ h1 {
   font-style: italic;
 }
 
+#news b {
+  color: var(--note);
+}
+
+#news:hover {
+  text-decoration: none;
+}
+
+#news:hover b {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
 #actions {
   display: flex;
   flex-wrap: wrap;
@@ -324,7 +353,7 @@ h1 {
   min-height: 1.75rem;
 }
 
-#log a {
+#about a {
   color: var(--note);
   font-weight: 700;
 }
@@ -361,7 +390,8 @@ h1 {
 }
 
 #log,
-#conditions {
+#conditions,
+#about {
   z-index: 1;
   top: var(--margin);
   right: var(--margin);
@@ -372,18 +402,50 @@ h1 {
   overscroll-behavior: contain;
 }
 
-#log > p {
-  margin-bottom: 0.4rem;
-}
-
-#conditions {
+#conditions,
+#about {
   bottom: auto;
   max-height: calc(100dvh - var(--foot, 11rem) - 2 * var(--margin));
 }
 
-#conditions h2 {
+#about {
+  width: min(27rem, calc(100vw - 2 * var(--margin)));
+}
+
+aside h2 {
   font-size: 1.5rem;
   line-height: 1.1;
+}
+
+aside h3 {
+  margin: 0.9rem 0 0.15rem;
+  font-size: 1.0625rem;
+}
+
+#log h2 + p,
+#about p {
+  margin-top: 0.3rem;
+}
+
+#about h3 + p {
+  margin-top: 0;
+}
+
+#about dl {
+  display: grid;
+  grid-template-columns: 2.4rem 1fr;
+  gap: 0.35rem 0.8rem;
+  margin: 0.3rem 0 0;
+}
+
+#about dt svg {
+  display: block;
+  width: 100%;
+  margin-top: 0.1rem;
+}
+
+#about dd {
+  margin: 0;
 }
 
 #conditions dl {
@@ -421,11 +483,6 @@ h1 {
   margin-top: 0.5rem;
 }
 
-#log h3 {
-  margin: 0.9rem 0 0.15rem;
-  font-size: 1.0625rem;
-}
-
 #log li button,
 #card li button {
   display: grid;
@@ -453,8 +510,9 @@ li.big span {
   font-style: normal;
 }
 
+/* Still to come at the time shown. */
 li.ahead {
-  opacity: 0.45;
+  opacity: 0.65;
 }
 
 #card {
@@ -474,6 +532,7 @@ li.ahead {
   line-height: 1.1;
 }
 
+#card-kind,
 #card ol {
   margin-top: 0.4rem;
 }
@@ -540,6 +599,23 @@ footer {
   text-underline-offset: 0.25em;
 }
 
+/* What the marks on the timeline are, where there is room for it. */
+#key {
+  margin-left: auto;
+  font-size: 0.95rem;
+}
+
+#key svg {
+  height: 0.7rem;
+  margin: 0 0.3rem 0 1rem;
+}
+
+@media (max-width: 68rem), (max-height: 34rem) {
+  #key {
+    display: none;
+  }
+}
+
 #tide {
   position: relative;
   height: 5rem;
@@ -558,21 +634,25 @@ footer {
   vector-effect: non-scaling-stroke;
 }
 
-#tide .water {
+.water {
   fill: var(--shoal);
 }
 
-#tide .line {
+.line {
   fill: none;
   stroke: var(--ink);
   stroke-width: 1.2;
 }
 
 /* Below this the pool is on its own. */
-#tide .rim {
+.rim {
   stroke: var(--note);
   stroke-width: 1.2;
   stroke-dasharray: 7 5;
+}
+
+.dot {
+  fill: var(--note);
 }
 
 #later {
@@ -732,7 +812,7 @@ footer {
     top: calc((var(--head, 10rem) + 100dvh - var(--foot, 9rem) - var(--card, 0px)) / 2);
   }
 
-  body:has(#card:not([hidden])) #north {
+  body:has(#card:not([hidden])) :is(#north, #open-about) {
     display: none;
   }
 
@@ -762,6 +842,7 @@ footer {
 
   #log,
   #conditions,
+  #about,
   #card {
     right: var(--margin);
     left: var(--margin);
@@ -899,8 +980,14 @@ footer {
 
   #log,
   #conditions,
+  #about,
   #card {
     right: var(--right);
+  }
+
+  /* Beside the title. */
+  #about {
+    width: 23rem;
   }
 
   #card {

@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ABOUT, sizeOf } from "../../../static/tidepool/kinds.js";
 import { PLACES as known } from "../../../static/tidepool/places.js";
 import { HEIGHT, KINDS, PLACES, WIDTH, load } from "../../../static/tidepool/sim.js";
 
@@ -100,6 +101,19 @@ test("the page can draw every kind there is", async () => {
   assert.ok(start && ["limpet", "lumpfish", "shorecrab"].every((kind) => seen.has(kind)));
 });
 
+test("the page has something to say about every kind", () => {
+  assert.deepEqual(Object.keys(ABOUT), KINDS);
+  for (const [kind, words] of Object.entries(ABOUT)) assert.match(words, /^[A-Z][ -~]{30,120}\.$/, kind);
+  assert.equal(new Set(Object.values(ABOUT)).size, KINDS.length);
+});
+
+test("sizes are in inches, and in millimeters", () => {
+  assert.equal(sizeOf(14), "0.6 inches (14\u00a0mm)");
+  assert.equal(sizeOf(25), "1 inch (25\u00a0mm)");
+  assert.equal(sizeOf(51), "2 inches (51\u00a0mm)");
+  assert.equal(sizeOf(314), "12 inches (314\u00a0mm)");
+});
+
 test("every place has a page, and they are the same but for the words", async () => {
   assert.deepEqual(Object.keys(known), PLACES);
   const pages = PLACES.map((place) => {
@@ -150,6 +164,7 @@ test("what the page reads makes sense", async () => {
   }
   const crab = sim.about(animals.find((a) => a.kind === "crab").id);
   assert.equal(crab.kind, "green crab");
+  assert.equal(KINDS[crab.is], "crab");
   assert.ok(crab.name && crab.doing);
   assert.equal(sim.about(999_999), null);
 
@@ -157,6 +172,16 @@ test("what the page reads makes sense", async () => {
   assert.equal(log.length, sim.events());
   assert.match(log[0].text, /washed the pool clean/);
   assert.deepEqual(sim.log(log.length - 2), log.slice(-2));
+  // Who it was can be told from the log alone, also of those that are gone.
+  assert.equal(log[0].whoIs, null);
+  const came = log.filter((event) => event.text.endsWith(" came in with the tide."));
+  const gone = came.filter((event) => !sim.about(event.who));
+  assert.ok(gone.length > 5 && gone.length < came.length);
+  for (const { text, whoIs } of came) {
+    const { name, kind, is } = whoIs;
+    assert.ok(name ? text.startsWith(`${name} the ${kind} `) : text.includes(` ${kind} `), text);
+    assert.ok(KINDS[is], text);
+  }
 
   assert.ok(sim.film().some((cell) => cell > 0));
   assert.ok(sim.rock().some((height) => height < -100));

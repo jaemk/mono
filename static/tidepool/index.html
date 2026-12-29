@@ -43,7 +43,7 @@
         The latest readings did not load, so others may see the pool a little differently. Trying again.
       </p>
       <p id="hint"></p>
-      <button id="news" title="Watch it happen" hidden><time></time> <span></span></button>
+      <button id="news" hidden><time></time> <span></span> <b>Watch</b></button>
       <div id="actions">
         <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
         <button id="meet" hidden>Meet the animals</button>
@@ -56,9 +56,16 @@
       </p>
     </header>
 
-    <div id="zoom" class="paper" role="group" aria-label="Zoom" hidden>
+    <div id="zoom" class="paper" role="group" aria-label="View" hidden>
       <button data-zoom="1.6" aria-label="Zoom in" title="Zoom in (+)">+</button>
       <button data-zoom="0.625" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+      <button id="daylight" aria-pressed="false" aria-label="Daylight" title="Show the pool in daylight">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.6" />
+          <path d="M12,1V4M12,20V23M1,12H4M20,12H23M4.2,4.2L6.3,6.3M17.7,17.7L19.8,19.8M4.2,19.8L6.3,17.7M17.7,6.3L19.8,4.2" />
+        </svg>
+      </button>
+      <button id="open-about" aria-expanded="false" aria-controls="about" aria-label="About this pool" title="About this pool">?</button>
       <svg id="north" viewBox="0 0 44 52" role="img">
         <title>North is down, as the picture of the sky looks south</title>
         <path d="M22,33 L15,9 L22,13.5 L29,9 Z" />
@@ -75,14 +82,51 @@
 
     <aside id="log" class="paper" aria-label="Log" hidden>
       <button class="close" aria-label="Close the log">Close</button>
-      <p>
-        This pool is among the rocks of Quonnie Pond in Charlestown, Rhode Island, and everyone who
-        visits sees the same one. It follows the tide, sun, moon, and weather there, and nobody can
-        change it. At each new moon the sea washes it clean and a new pool begins. Pick anything below to
-        watch it happen. There are other pools in <a href="monterey/">Monterey, California</a>;
-        <a href="oahu/">Oahu, Hawaii</a>; and <a href="bar-harbor/">Bar Harbor, Maine</a>.
-      </p>
+      <h2>Log</h2>
+      <p>What happened in this pool, the latest first. Pick anything to watch it happen.</p>
       <ol></ol>
+    </aside>
+
+    <aside id="about" class="paper" aria-label="About this pool" hidden>
+      <button class="close" aria-label="Close the explanation">Close</button>
+      <h2>About this pool</h2>
+      <p>
+        This is a simulated tide pool among the rocks of Quonnie Pond in Charlestown, Rhode Island. It
+        follows the real tide, sun, moon, and weather there. Everyone who visits sees the same one, and
+        nobody can change it. At each new moon the sea washes it clean and a new pool begins.
+      </p>
+      <p>
+        While the tide is out, the pool is cut off. When the sea comes in over it, animals come and go.
+      </p>
+      <h3>The timeline</h3>
+      <dl>
+        <dt>
+          <svg viewBox="0 0 36 20" aria-hidden="true">
+            <path class="water" d="M0,20V14C6,14 6,4 12,4S18,14 24,14S30,4 36,4V20Z" />
+            <path class="line" d="M0,14C6,14 6,4 12,4S18,14 24,14S30,4 36,4" />
+          </svg>
+        </dt>
+        <dd>The tide, from one new moon to the next. Drag along it to go back to any time.</dd>
+        <dt>
+          <svg viewBox="0 0 36 20" aria-hidden="true"><path class="rim" d="M0,10H36" /></svg>
+        </dt>
+        <dd>The rim of the pool. The tide is out while it's below this.</dd>
+        <dt>
+          <svg viewBox="0 0 36 20" aria-hidden="true"><circle class="dot" cx="18" cy="10" r="4.5" /></svg>
+        </dt>
+        <dd>Something big happened, like a fight or a visit. The log has it in bold.</dd>
+      </dl>
+      <h3>The view</h3>
+      <p>
+        You look straight down on about four feet of rock. South is at the top, as you would face to see
+        the sun go by. After dark a lamp follows your pointer or finger, and the sun button shows the
+        pool in daylight at any hour.
+      </p>
+      <h3>Other pools</h3>
+      <p>
+        There are other pools in <a href="monterey/">Monterey, California</a>; <a href="oahu/">Oahu,
+        Hawaii</a>; and <a href="bar-harbor/">Bar Harbor, Maine</a>.
+      </p>
     </aside>
 
     <aside id="conditions" class="paper" aria-label="Conditions" hidden>
@@ -113,6 +157,7 @@
       <h2></h2>
       <p id="card-now"></p>
       <p id="card-facts"></p>
+      <p id="card-kind"></p>
       <ol></ol>
     </section>
 
@@ -127,6 +172,10 @@
           <button id="now">Back to now</button>
         </span>
         <button id="play">Play the last day</button>
+        <span id="key" aria-hidden="true">
+          <svg viewBox="0 0 26 12"><path class="rim" d="M0,6H26" /></svg> Rim of the pool
+          <svg viewBox="0 0 12 12"><circle class="dot" cx="6" cy="6" r="4" /></svg> Something big happened
+        </span>
       </div>
       <div id="tide">
         <svg preserveAspectRatio="none" aria-hidden="true">

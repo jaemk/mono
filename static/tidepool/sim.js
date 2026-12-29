@@ -170,7 +170,9 @@ export async function load(bytes, place = "quonnie") {
     gull: wasm.gull,
     fingerprint: () => BigInt.asUintN(64, wasm.fingerprint()).toString(16).padStart(16, "0"),
     events: wasm.events,
+    /** Each with who it is about, `whoIs` and `otherIs`: their name, kind in words, and place in `KINDS`. */
     log: (from = 0) => json(wasm.log(from)),
+    /** The same of one that is there now, and more. */
     about(id) {
       const length = wasm.about(id);
       return length ? json(length) : null;
