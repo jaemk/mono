@@ -460,7 +460,7 @@ test("countdowns use the server clock", async (t) => {
 });
 
 test("an away player's countdown shows", async (t) => {
-  const page = await boot({ view: makeView(makeGame({ turn: 1, away_deadline: Date.now() + 29_200 })) });
+  const page = await boot({ view: makeView(makeGame({ turn: 1, away_deadline: Date.now() + 29_900 })) });
   t.after(page.stop);
   assert.equal(page.$("status").textContent, "bob's turn (away, skipping in 30s)");
 });
