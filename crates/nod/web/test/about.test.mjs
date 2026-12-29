@@ -26,6 +26,14 @@ test("it leads to pages of the app, and to files that are there", () => {
   assert.equal(keeps.querySelector("details:not([open]) > summary").textContent, "The technical details");
 });
 
+test("the request to try looks like a card of the app", () => {
+  const css = read("static/app.css");
+  for (const part of ["big", "name", "sub", "answers"]) {
+    assert.ok(doc.querySelector(`.card .${part}`), `${part} is on the tag`);
+    assert.match(css, new RegExp(`\\.card \\.${part}\\b|^\\.${part}\\b`, "m"), `${part} has the app's look`);
+  }
+});
+
 test("each answer to the request to try has a name and an outcome", () => {
   const picks = [...doc.querySelectorAll(".answer input")];
   assert.deepEqual(picks.map((i) => i.closest("label").textContent), ["yes", "not now", "no"]);

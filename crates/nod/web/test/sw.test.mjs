@@ -19,6 +19,13 @@ function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifica
       handlers[name] = fn;
     },
     skipWaiting: () => calls.push("skipWaiting"),
+    // a page that doesn't answer is given up on right away
+    setTimeout: (fn) => setTimeout(fn, 1),
+    clearTimeout,
+    MessageChannel: class {
+      port1 = {};
+      port2 = { postMessage: (data) => this.port1.onmessage({ data }) };
+    },
     fetch: async (url, init) => {
       calls.push(`fetch ${url} ${init.credentials}`);
       const member = init.headers["X-Nod-Member"];
@@ -46,8 +53,12 @@ function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifica
   return { fire, shown, opened, posts, calls };
 }
 
-function win(url, { navigateFails = false } = {}) {
-  const w = { url, focused: false, went: null };
+function win(url, { navigateFails = false, answers = false } = {}) {
+  const w = { url, focused: false, went: null, told: [] };
+  w.postMessage = (message, ports = []) => {
+    w.told.push({ ...message });
+    if (answers) ports[0].postMessage("going");
+  };
   w.focus = async () => {
     w.focused = true;
   };
@@ -259,14 +270,15 @@ test("a push that can't fetch says to open nod", async () => {
 
 test("a tap opens the request in a nod window, or a new one", async () => {
   const other = win("https://kominick.com/tick");
+  const near = win("https://kominick.com/nodding");
   const stuck = win("https://kominick.com/nod/settings", { navigateFails: true });
   const open = win("https://kominick.com/nod");
   let closed = 0;
   const notification = { data: { url: "/nod/r/4" }, close: () => (closed += 1) };
-  let sw = worker({ windows: [other, stuck, open] });
+  let sw = worker({ windows: [other, near, stuck, open] });
   await sw.fire("notificationclick", { notification });
   assert.equal(closed, 1);
-  assert.equal(other.focused, false);
+  assert.deepEqual([other.focused, near.focused], [false, false]);
   assert.equal(stuck.focused, true);
   assert.equal(open.went, "/nod/r/4");
   assert.deepEqual(sw.opened, []);
@@ -275,6 +287,15 @@ test("a tap opens the request in a nod window, or a new one", async () => {
   sw = worker({ windows: [other] });
   await sw.fire("notificationclick", { notification: { close: () => {} } });
   assert.deepEqual(sw.opened, ["/nod"]);
+});
+
+test("an open page goes where a tap leads by itself", async () => {
+  // so it can ask about what isn't saved on it, and needn't load again
+  const open = win("https://kominick.com/nod/settings", { answers: true });
+  const sw = worker({ windows: [open] });
+  await sw.fire("notificationclick", { notification: { data: { url: "/nod/r/4" }, close: () => {} } });
+  assert.deepEqual([open.focused, open.told, open.went], [true, [{ type: "open", url: "/nod/r/4" }], null]);
+  assert.deepEqual(sw.opened, []);
 });
 
 test("on nod's own host nothing comes before the paths", async () => {

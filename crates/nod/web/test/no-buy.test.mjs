@@ -207,7 +207,7 @@ test("the ask form says when a no-buy is what a request waits for", async (t) =>
   await pick(p, "checked", "no");
   await p.submit("#ask-form");
   assert.equal(p.toast(), "Asked. It waits until your no-buy is over.");
-  assert.equal(p.text(".state"), "no-buy, 7 days 11 h left");
+  assert.equal(p.text(".state"), "no-buy, 7 days left");
   assert.match(p.text(".card"), /You're on a no-buy until Dec 23\./);
   assert.match(p.text(".history"), /You asked for \$30, on a no-buy until Dec 23/);
 });

@@ -790,6 +790,8 @@ async fn test_an_address_is_theirs_once_its_code_is_typed_in() {
     let told = mail.nth(3).await;
     assert_eq!(told["to"], json!(["James@mail.test"]));
     assert_eq!(told["subject"], "Your address was taken off nod");
+    let account = state.site.url("/account");
+    assert!(told["text"].as_str().unwrap().contains(&account), "{told}");
 
     // and taking it off takes the password
     let remove = async |password: &str| {

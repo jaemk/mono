@@ -102,7 +102,8 @@ const CELLS = new Set(["title", "meta", "price", "amt", "k", "v", "state", "acti
 
 function readable(node) {
   if (node.nodeType === 3) return node.data;
-  if (node.nodeType !== 1 || node.hidden) return "";
+  // nor a page's name that only a screen reader has
+  if (node.nodeType !== 1 || node.hidden || node.matches("h1.unseen")) return "";
   const inner = [...node.childNodes].map(readable).join("");
   const cell = CELLS.has(node.className) || (node.parentNode && node.parentNode.className === "allow-row");
   return BLOCKS.has(node.tagName) || cell ? ` ${inner} ` : inner;
@@ -146,8 +147,13 @@ export function fakePush({ permission = "default", answer = "granted", endpoint 
     },
   };
   const heard = [];
-  /** The worker telling its pages that a push came in. */
-  state.message = () => Promise.all(heard.map((fn) => fn({ data: { type: "changed" } })));
+  /** The worker telling its pages that a push came in, or `data`; gives what
+   *  they answer. */
+  state.message = async (data = { type: "changed" }) => {
+    const answers = [];
+    await Promise.all(heard.map((fn) => fn({ data, ports: [{ postMessage: (m) => answers.push(m) }] })));
+    return answers;
+  };
   state.serviceWorker = {
     addEventListener: (type, fn) => heard.push(fn),
     removeEventListener: (type, fn) => heard.splice(heard.indexOf(fn), 1),
