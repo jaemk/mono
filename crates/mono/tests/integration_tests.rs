@@ -1004,6 +1004,7 @@ async fn test_homepage_host() {
         "https://kominick.com/strata/",
         "https://kominick.com/threeway/",
         "https://kominick.com/tidepool/",
+        "https://kominick.com/bells/",
         "https://ip.kominick.com",
     ] {
         assert!(
@@ -1243,6 +1244,8 @@ async fn test_sites_of_files_serve() {
             "tidepool.wasm",
             "application/wasm",
         ),
+        ("bells", "Bells", "app.js", "text/javascript"),
+        ("bells", "Bells", "cabin.woff2", "font/woff2"),
         ("strata", "strata", "strata.wasm", "application/wasm"),
         ("strata", "strata", "data/cached.json", "application/json"),
     ] {
