@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herring</title>
+<meta name="description" content="A small stream in Rhode Island as it is now, and the herring that climb its fish ladder every spring.">
+<meta property="og:title" content="Herring">
+<meta property="og:description" content="A small stream in Rhode Island as it is now, and the herring that climb its fish ladder every spring.">
+<meta name="theme-color" content="#1f5257">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231f5257'/%3E%3Cpath d='M8 32c10-14 30-16 42-4l6-8v24l-6-8C38 48 18 46 8 32z' fill='%23dfe8e7'/%3E%3Cpath d='M8 32c10-14 30-16 42-4l-4 4z' fill='%233a7a82'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<link rel="preload" href="besley.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="public-sans.woff2" as="font" type="font/woff2" crossorigin>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="top">
+  <h1>Herring at Gilbert Stuart Stream</h1>
+  <p id="when" aria-live="off"></p>
+</header>
+
+<main>
+  <section id="stage-wrap" aria-label="The stream">
+    <div id="stage" tabindex="-1">
+      <canvas id="scene" role="img" aria-label="The stream, drawn from the side: the pool, the dam with its fish ladder, and the pond. What it shows is written below."></canvas>
+    </div>
+    <div id="board" hidden>
+      <canvas id="board-canvas" role="img" aria-label="The white board at the top of the ladder, seen from above"></canvas>
+      <div id="board-panel">
+        <p id="board-text"></p>
+        <div id="board-meter" hidden><span id="board-bar"></span></div>
+        <button id="press" type="button">Press for each fish</button>
+        <button id="board-close" type="button">Back to the stream</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="tell" role="group" aria-label="Ask about what is in the scene">
+    <div id="things">
+      <span>What is this?</span>
+      <button type="button" data-thing="herring">A herring</button>
+      <button type="button" data-thing="ladder">The ladder</button>
+      <button type="button" data-thing="ramp">The ramp</button>
+      <button type="button" data-thing="board">The board</button>
+      <button type="button" data-thing="mill">The house</button>
+      <button type="button" data-thing="mergansers" hidden>The ducks</button>
+      <button type="button" data-thing="heron" hidden>The heron</button>
+      <button type="button" data-thing="osprey" hidden>The osprey</button>
+      <button type="button" data-thing="turtles" hidden>The turtles</button>
+      <button type="button" data-thing="eels" hidden>The eels</button>
+    </div>
+    <p id="note" role="status" aria-live="polite"></p>
+  </div>
+
+  <section id="now" aria-label="The stream at this time">
+    <p id="line"></p>
+    <div id="controls" role="group" aria-label="Choose a time">
+      <div id="actions">
+        <button id="play" type="button" aria-pressed="false">Play the spring</button>
+        <button id="count" type="button">Count them yourself</button>
+      </div>
+      <div id="pick">
+        <label>Year <select id="year"></select></label>
+        <label>Hour <input id="hour" type="range" min="0" max="23" step="1" value="12"><output id="hour-text" for="hour"></output></label>
+        <button id="go-now" type="button" hidden>Now</button>
+      </div>
+    </div>
+    <p id="facts"></p>
+  </section>
+
+  <section id="year-chart-wrap" aria-label="The year shown">
+    <p id="key">The temperature of the water and the flow of the stream are <span class="k measured">measured</span>. The herring by the hour and by the day are <span class="k calculated">calculated</span>. The herring of a year are <span class="k counted">counted</span> by the state.</p>
+    <div id="year-chart"></div>
+  </section>
+
+  <div id="columns">
+    <section id="about">
+      <h2>The run</h2>
+      <p>Alewives and blueback herring live in the sea and come back to fresh water to spawn. Those that come here swim up the Narrow River, an estuary about six miles long, climb a fish ladder over the dam of an old snuff mill, and spawn in Carr Pond above it. Most leave again within a few weeks. Their young follow in late summer and autumn.</p>
+      <p>They come when the water warms up, usually from the middle of March to the middle of May, and they climb mostly by day.</p>
+
+      <h2>Where the numbers come from</h2>
+      <p>Nobody publishes the temperature and flow of this stream, so the page takes them from two others that the US Geological Survey measures: the temperature from Moswansicut Stream in Scituate, which also runs out of a pond, and the flow from the Chipuxet River in West Kingston, reduced to the size of this stream. The number of fish in a year is the state's count at the ladder, where one was published. When they climb is calculated from the temperature, the flow, and the light. The day on which the first ones are expected comes from the same calculation for the springs since 2018.</p>
+      <p>Up to December 29, 2026, the page has the mean temperature and flow of each day, and adds the usual difference between morning and afternoon to get the temperature of an hour. For the time since then it has the last measurement before each hour, with the weather at Quonset, and calculates the herring of that hour from it. These numbers are never changed afterwards, so a spring looks the same every time you play it.</p>
+      <p>At most 250 of the herring that wait at the foot of the ladder are drawn. The birds, turtles, and eels are drawn in the months and at the hours when they are usually here. Nobody reports them.</p>
+      <p id="freshness"></p>
+
+      <h2>Good years and bad years</h2>
+      <p>People have counted here since 1981. In 2000 it was 290,814 fish, in 2005 only 7,776, and in 2023 it was 4,104. Catching river herring has been forbidden in Rhode Island since 2006. Many are still caught at sea, in the nets of boats that fish for other herring.</p>
+    </section>
+    <section id="counts-wrap" aria-label="Herring counted each year">
+      <h2>Herring counted each year</h2>
+      <div id="count-chart"></div>
+      <p id="count-note">Solid bars are the state's counts. Outlined bars are years without a published count, shown with an assumed number: 36,000, about the count of 2019, and 4,500 for 2022, when the count was under 5,000.</p>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <h2>Where this comes from</h2>
+  <ul>
+    <li><a href="https://narrowriver.org/river-herring/">Narrow River Preservation Association, river herring</a></li>
+    <li><a href="https://ririvers.org/we-count-on-our-buckies-river-herring-migration-1981-2019/">Rhode Island Rivers Council, river herring migration 1981-2019</a></li>
+    <li><a href="https://dem.ri.gov/sites/g/files/xkgbur861/files/programs/benviron/water/quality/pdf/watplan-narrow.pdf">RIDEM, Narrow River watershed plan (counts to 2018, table 8)</a></li>
+    <li><a href="https://asmfc.org/wp-content/uploads/2025/04/ShadRiverHerring_FMP_ReviewFY2023.pdf">Atlantic States Marine Fisheries Commission, shad and river herring review for 2023</a></li>
+    <li><a href="https://ecori.org/are-rhode-island-river-herrings-problems-really-out-at-sea/">ecoRI News, river herring and bycatch</a></li>
+    <li><a href="https://waterdata.usgs.gov/monitoring-location/USGS-01115170/">USGS 01115170, Moswansicut Stream near North Scituate (temperature)</a> and <a href="https://waterdata.usgs.gov/monitoring-location/USGS-01117350/">USGS 01117350, Chipuxet River at West Kingston (flow)</a></li>
+    <li><a href="https://www.weather.gov">National Weather Service, station KOQU at Quonset (weather)</a></li>
+  </ul>
+  <p>Fonts: Besley and Public Sans, under the SIL Open Font License (<a href="OFL.txt">OFL.txt</a>).</p>
+</footer>
+</body>
+</html>

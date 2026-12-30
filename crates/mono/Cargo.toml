@@ -17,6 +17,7 @@ detente.workspace = true
 strata.workspace = true
 threeway.workspace = true
 tidepool.workspace = true
+herring.workspace = true
 tokio.workspace = true
 axum.workspace = true
 axum-extra.workspace = true

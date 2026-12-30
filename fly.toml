@@ -8,7 +8,7 @@ primary_region = "iad"
   PORT = "3000"
   LOG_JSON = "true"
   # warnings and errors from everything, more from the crates that say what they do
-  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info,tidepool=info"
+  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info,tidepool=info,herring=info"
   UGH_START_DATE = "2021-10-07T00:00:00-04:00"
   UGH_TZ = "America/New_York"
   SPOT_HOST = "0.0.0.0"
@@ -106,6 +106,7 @@ primary_region = "iad"
 #      bin/threeway-setup.sh db), THREEWAY_GITHUB_CLIENT_ID,
 #      THREEWAY_GITHUB_CLIENT_SECRET (bin/threeway-setup.sh sign-in)
 #  - TIDEPOOL_ENABLED, TIDEPOOL_DATABASE_URL (set by bin/tidepool-setup.sh)
+#  - HERRING_ENABLED, HERRING_DATABASE_URL (set by bin/herring-setup.sh)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

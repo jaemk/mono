@@ -143,6 +143,7 @@ const SITES = [
   "https://outside.kominick.com",
   "https://kominick.com/strata/",
   "https://kominick.com/tidepool/",
+  "https://kominick.com/herring/",
   "https://kominick.com/bells/",
   "https://kominick.com/unplugged/",
   "https://kominick.com/threeway/",
@@ -491,6 +492,40 @@ test("threeway, bells, tidepool, and unplugged serve their pages and files", asy
   const scripts = [...app.matchAll(/^import .* from "\.\/(.+)";$/gm)].map((m) => m[1]);
   assert.ok(scripts.includes("kinds.js"), scripts.join());
   for (const script of scripts) await expectStatus(await c.get(`/tidepool/${script}`), 200, script);
+});
+
+test("herring serves its page and its files", async () => {
+  const c = new Client();
+  expectRedirect(await c.get("/herring"), "/herring/", "/herring");
+  const page = await expectStatus(await c.get("/herring/"), 200, "herring");
+  assert.ok(page.includes("<title>Herring</title>"));
+  const app = await expectStatus(await c.get("/herring/app.js"), 200, "app.js");
+  const scripts = [...app.matchAll(/^import .* from "\.\/(.+)";$/gm)].map((m) => m[1]);
+  assert.ok(scripts.includes("run.js"), scripts.join());
+  for (const script of scripts) await expectStatus(await c.get(`/herring/${script}`), 200, script);
+  const file = JSON.parse(await expectStatus(await c.get("/herring/days.json"), 200, "days.json"));
+  assert.equal(file.from, "2018-01-01");
+  assert.equal(file.temp.length, file.flow.length);
+});
+
+test("herring has a row for this hour, in order", async (t) => {
+  const c = new Client();
+  const hour = Math.floor(Date.now() / 3_600_000);
+  const year = new Date().getUTCFullYear();
+  const resp = await c.get(`/herring/api/hours/${year}`);
+  if (resp.status === 404 && !HOSTS) {
+    await resp.text();
+    return t.skip("HERRING_ENABLED is not set");
+  }
+  assert.equal(resp.headers.get("cache-control"), "no-store");
+  const { hours, latest } = JSON.parse(await expectStatus(resp, 200, "hours"));
+  if (!hours.length) return t.skip("no hour has been kept yet");
+  const starts = hours.map((row) => row[0]);
+  assert.deepEqual(starts, [...starts].sort((a, b) => a - b), "rows are in order");
+  assert.equal(new Set(starts).size, starts.length, "an hour once");
+  assert.ok(starts.includes(hour), "a row for this hour");
+  assert.ok(latest.temp <= Date.now() / 1000 && latest.flow <= Date.now() / 1000);
+  await expectStatus(await c.get("/herring/api/hours/2025"), 400, "a year before the first");
 });
 
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {

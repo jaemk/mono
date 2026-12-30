@@ -4,7 +4,8 @@
 - `cd` is aliased in this shell — always use `builtin cd` instead
 
 ## Project
-- Rust workspace with fifteen crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`, `crates/threeway`, `crates/tidepool`, `crates/tidepool-sim`, `crates/unplugged`
+- Rust workspace with sixteen crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`, `crates/threeway`, `crates/tidepool`, `crates/tidepool-sim`, `crates/unplugged`, `crates/herring`
+- `static/herring` is herring's page, plain modules with no build step. `static/herring/days.json` holds the daily means of the two gauges up to the day `bin/herring-days.mjs` was run (`node bin/herring-days.mjs [YYYY-MM-DD]`); after it the server keeps one row an hour in its own database (`HERRING_DATABASE_URL`, migrations in `migrations/herring`, served at `/herring/api/hours/{year}`), and a row is never changed once written. What a spring that has begun comes to must not change either: a new formula goes in `FORMULAS` in `static/herring/run.js` for later years, and `crates/herring/tests/springs.json` pins the springs that are over (`spec/herring.md`, HERRING-19)
 - `static/threeway` is a copy of a page built and tested in its own repository; change it there, then run `bin/side-projects.sh`
 - `static/tidepool` is the source of tidepool's page, but for `tidepool.wasm`, which is built from `crates/tidepool-sim`: run `make tidepool-wasm` after a change to the simulation, or CI fails. What an earlier simulation comes to may never change: a change is a new simulation, with a checkpoint that it starts at (`crates/tidepool-sim/README.md`, `spec/tidepool-checkpoints.md`)
 - `static/bells` is the source of the bells page (no build step, no server code): ES modules for the ringing, tested by `make test-bells` and `bin/bells-e2e.sh` (`crates/mono/tests/bells`). The spec is `spec/bells.md`. The page is served by `crates/mono` as `/bells/`
@@ -40,7 +41,8 @@ reachable without a password (as in CI) or starts a throwaway `postgres:18` cont
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH, and
 `make test-bells` the modules of the bells page, `make test-unplugged` the engine and the wasm of unplugged,
-and `make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The six can be run apart.
+`make test-herring` herring's model, fish, and seasons (`crates/herring/tests/*.test.mjs`), and
+`make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The seven can be run apart.
 
 `bin/santa-css.sh` rebuilds the santa-run page's `page.css` from the Tailwind classes on the page;
 run it after changing one.
@@ -51,13 +53,14 @@ run it after changing one.
 `bin/threeway-e2e.sh` for threeway (`crates/threeway/e2e`), on a throwaway database.
 `bin/tidepool-e2e.sh` uses tidepool's page in a browser (`crates/tidepool/e2e`), with made up answers and no server.
 `bin/bells-e2e.sh` does the same for the bells page (`crates/mono/tests/bells/page.cjs`), at a set time.
+`bin/herring-e2e.sh` does the same for herring's page (`crates/herring/e2e`); it needs `CHROME` and runs with `TZ=UTC` as well.
 
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), in one job for nod and one for the other
 crates but `tidepool-sim` and `unplugged`, which have no database and jobs of their own, the client tests
-with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, the `bells` job (`make test-bells` and `bin/bells-e2e.sh`), the `unplugged` job (`make test-unplugged`, and that its wasm is built from the source), `bin/unplugged-e2e.sh`, and a
+with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, the `bells` job (`make test-bells` and `bin/bells-e2e.sh`), the `unplugged` job (`make test-unplugged`, and that its wasm is built from the source), `bin/unplugged-e2e.sh`, `make test-herring`, `bin/herring-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
 14 days of threeway's puzzles are left. `.github/workflows/watch-check.yml` does the same when
 the watcher is gone.

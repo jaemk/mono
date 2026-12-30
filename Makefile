@@ -3,13 +3,13 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js test-tidepool test-bells test-unplugged test-bin tidepool-wasm unplugged-wasm acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool test-bells test-unplugged test-herring test-bin tidepool-wasm unplugged-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
-	db-setup-tidepool db-setup-tidepool-create \
+	db-setup-tidepool db-setup-tidepool-create db-setup-herring db-setup-herring-create \
 	db-migrate db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino \
-	db-migrate-nod db-migrate-threeway db-migrate-tidepool \
+	db-migrate-nod db-migrate-threeway db-migrate-tidepool db-migrate-herring \
 	migrant db-shell f
 
 fmt:
@@ -17,7 +17,7 @@ fmt:
 
 # Everything, with no manual setup: test-db.sh brings its own postgres when
 # none is reachable, and test-js.sh finds node or runs it in docker.
-test: test-rust test-js test-tidepool test-bells test-unplugged test-bin
+test: test-rust test-js test-tidepool test-bells test-unplugged test-herring test-bin
 
 # TESTS is a part of them: make test-rust TESTS="cargo test -p nod"
 test-rust: crates/strata/web/node_modules/.package-lock.json
@@ -40,6 +40,10 @@ test-tidepool:
 # on PATH. The page itself is in bin/bells-e2e.sh.
 test-bells:
 	node --test 'crates/mono/tests/bells/*.test.mjs'
+
+# herring's page: the model, the fish, the seasons. Needs node on PATH.
+test-herring:
+	node --test 'crates/herring/tests/*.test.mjs'
 
 # The scripts in bin/ that have tests, and the watcher. Needs node on PATH.
 test-bin:
@@ -176,10 +180,20 @@ db-setup-tidepool-create:
 
 db-setup-tidepool: db-setup-tidepool-create db-migrate-tidepool
 
+db-migrate-herring: migrant
+	cd migrations/herring && \
+		migrant setup && \
+		migrant apply
+
+db-setup-herring-create:
+	DB_NAME=herring DB_USER=herring DB_PASS=herring DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
+
+db-setup-herring: db-setup-herring-create db-migrate-herring
+
 db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod db-setup-threeway \
-	db-setup-tidepool
+	db-setup-tidepool db-setup-herring
 db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-nod \
-	db-migrate-threeway db-migrate-tidepool
+	db-migrate-threeway db-migrate-tidepool db-migrate-herring
 
 db-shell:
 	fly mpg connect kyzl60x3ekl0pj9g

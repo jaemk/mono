@@ -54,6 +54,10 @@ async fn get_server() -> TestServer {
         .await
         .expect("failed to initialize tidepool state");
 
+    let herring_state = herring::service::init(herring::Config::load())
+        .await
+        .expect("failed to initialize herring state");
+
     let state = AppState {
         spot_state,
         paste_state,
@@ -62,6 +66,7 @@ async fn get_server() -> TestServer {
         nod_state: Some(nod_state),
         threeway_state: Some(threeway_state),
         tidepool_state: Some(tidepool_state),
+        herring_state: Some(herring_state),
     };
     TestServer::new(app(state, &Waiting::default()))
 }
@@ -86,7 +91,7 @@ async fn test_every_site_with_a_database_says_whether_it_answers() {
         "version": CONFIG.version,
         "sites": {
             "komino": true, "mapour": true, "nod": true, "paste": true,
-            "spot": true, "threeway": true, "tidepool": true,
+            "spot": true, "threeway": true, "tidepool": true, "herring": true,
         }
     }));
 }
@@ -193,6 +198,10 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     ] {
         *source = "http://127.0.0.1:1".to_string();
     }
+    let mut herring = herring::Config::load();
+    herring.database_url = through_a_door(&herring.database_url, &open).await;
+    herring.usgs_url = "http://127.0.0.1:1".to_string();
+    herring.weather_url = "http://127.0.0.1:1".to_string();
 
     let nod = nod::service::init(nod).await.unwrap();
     let state = AppState {
@@ -203,10 +212,11 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         nod_state: Some(nod.clone()),
         threeway_state: Some(threeway::service::init(threeway).await.unwrap()),
         tidepool_state: Some(tidepool::service::init(tidepool).await.unwrap()),
+        herring_state: Some(herring::service::init(herring).await.unwrap()),
     };
     let sites = state.sites();
     let names: Vec<_> = sites.iter().map(|site| site.name).collect();
-    assert_eq!(names.len(), 7);
+    assert_eq!(names.len(), 8);
     let pools: Vec<_> = sites.iter().map(|s| (s.name, s.db.clone())).collect();
     let waiting = Waiting::on(&sites);
     let server = TestServer::new(mono::with_nod(app(state, &waiting), &nod, &waiting));
@@ -235,12 +245,14 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         "/threeway/",
         "/tidepool/",
         "/unplugged/",
+        "/herring/",
     ] {
         server.get(path).await.assert_status_ok();
     }
     let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/nod"];
     let from_databases = [
         "/threeway/api/days",
+        "/herring/api/hours/2026",
         "/tidepool/api/inputs?from=0&to=3600",
         "/tidepool/api/pool?place=oahu&from=0&to=3600",
         "/tidepool/api/checkpoints/oahu/0",
@@ -502,10 +514,14 @@ fn program(port: u16, url: &str) -> tokio::process::Command {
         .env("KOMINO_SIGNING_KEY", "k".repeat(32))
         .env("KOMINO_ECDH_KEY", format!("00{}", "11".repeat(65)))
         .env("THREEWAY_ENABLED", "true")
-        .env("TIDEPOOL_ENABLED", "true");
+        .env("TIDEPOOL_ENABLED", "true")
+        .env("HERRING_ENABLED", "true");
     // not at the real sources
     for source in ["WEATHER", "GAUGE", "BUOY"] {
         program.env(format!("TIDEPOOL_{source}_URL"), "http://127.0.0.1:1");
+    }
+    for source in ["USGS", "WEATHER"] {
+        program.env(format!("HERRING_{source}_URL"), "http://127.0.0.1:1");
     }
     program
         .stdout(std::process::Stdio::piped())
@@ -1011,6 +1027,7 @@ async fn test_homepage_host() {
         "https://outside.kominick.com",
         "https://kominick.com/strata/",
         "https://kominick.com/tidepool/",
+        "https://kominick.com/herring/",
         "https://kominick.com/bells/",
         "https://kominick.com/unplugged/",
         "https://kominick.com/threeway/",
@@ -1277,6 +1294,8 @@ async fn test_sites_of_files_serve() {
         ),
         ("unplugged", "Unplugged", "worker.js", "text/javascript"),
         ("unplugged", "Unplugged", "spline-sans.woff2", "font/woff2"),
+        ("herring", "Herring", "app.js", "text/javascript"),
+        ("herring", "Herring", "days.json", "application/json"),
     ] {
         let page = server.get(&format!("/{name}/")).await;
         page.assert_status_ok();
@@ -1324,6 +1343,17 @@ async fn test_sites_of_files_serve() {
     pool.assert_json(&serde_json::json!({
         "base": null, "checkpoints": [], "rules": [], "readings": [],
     }));
+    // The stream has what was measured for the hours of a year, whatever other tests kept.
+    let hours = server.get("/herring/api/hours/2026").await;
+    hours.assert_status_ok();
+    hours.assert_header(header::CACHE_CONTROL, "no-store");
+    let hours = hours.json::<serde_json::Value>();
+    assert!(hours["hours"].is_array());
+    assert!(hours["latest"].as_object().unwrap().contains_key("temp"));
+    server
+        .get("/herring/api/hours/2025")
+        .await
+        .assert_status_bad_request();
     // Every puzzle was one file once, also under /static.
     for path in ["/threeway/puzzles.json", "/static/threeway/puzzles.json"] {
         server.get(path).await.assert_status(StatusCode::NOT_FOUND);
@@ -1406,6 +1436,7 @@ async fn test_mapour_disabled() {
         nod_state: None,
         threeway_state: None,
         tidepool_state: None,
+        herring_state: None,
     };
     let server = TestServer::new(app(state, &Waiting::default()));
 

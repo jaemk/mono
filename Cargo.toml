@@ -15,6 +15,7 @@ members = [
     "crates/tidepool",
     "crates/tidepool-sim",
     "crates/unplugged",
+    "crates/herring",
 ]
 resolver = "2"
 
@@ -80,6 +81,7 @@ strata = { path = "crates/strata" }
 threeway = { path = "crates/threeway" }
 tidepool = { path = "crates/tidepool" }
 tidepool-sim = { path = "crates/tidepool-sim" }
+herring = { path = "crates/herring" }
 
 # Its tests live through months, a minute at a time.
 [profile.dev.package.tidepool-sim]
