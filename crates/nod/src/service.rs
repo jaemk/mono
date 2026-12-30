@@ -135,6 +135,7 @@ where
         .route("/api/requests/{id}/buy-for", post(handlers::buy_for))
         .route("/api/requests/{id}/not-bought", post(handlers::not_bought))
         .route("/api/requests/{id}/correct", post(handlers::correct))
+        .route("/api/requests/{id}/hidden", post(handlers::keep_hidden))
         .route("/api/requests/{id}/returned", post(handlers::returned))
         .route("/api/requests/{id}/return-by", post(handlers::return_by))
         .route(

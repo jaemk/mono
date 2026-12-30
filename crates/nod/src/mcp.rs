@@ -17,7 +17,7 @@ use crate::requests::{self, Bought, Decision, Draft, Worth, CHECKED, PARK_DAYS, 
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
 use crate::wants::{self, Want};
-use crate::{accounts, no_buy, returns, rules, subs, summary, State};
+use crate::{accounts, no_buy, returns, rules, subs, summary, surprise, State};
 use axum::{
     body::Bytes,
     extract::State as AxumState,
@@ -397,7 +397,12 @@ fn want_id_only() -> (Value, &'static [&'static str]) {
     )
 }
 
-const TOOLS: [Tool; 52] = [
+/// The argument that makes a request or a purchase a surprise (NOD-94).
+fn hidden_arg() -> Value {
+    day_arg("For a gift to the partner that should be a surprise: the day from which they can see what it is, after today, so a day after it's given. Until then they see only that it's a gift, its price, and how it's going")
+}
+
+const TOOLS: [Tool; 53] = [
     Tool {
         name: "overview",
         title: "See what's open",
@@ -408,7 +413,7 @@ const TOOLS: [Tool; 52] = [
     Tool {
         name: "get_request",
         title: "See a request",
-        about: "One request of either partner, with its history and comments.",
+        about: "One request of either partner, with its history and comments. One of the member's own with hidden_until is a gift that the partner can't see the details of until that day: never write of them where the partner can see it, as in a comment.",
         does: Does::Reads,
         takes: id_only,
     },
@@ -481,13 +486,14 @@ const TOOLS: [Tool; 52] = [
     Tool {
         name: "ask_for",
         title: "Ask to buy something",
-        about: "Ask the partner to approve buying something, for the member. They are notified once its cooling off ends. Something at or under the member's ask-over amount needs no asking: use log_small_buy once it's bought.",
+        about: "Ask the partner to approve buying something, for the member. They are notified once its cooling off ends. Something at or under the member's ask-over amount needs no asking: use log_small_buy once it's bought. why, use, and checked are needed for anything but a gift with hidden_until.",
         does: Does::Changes,
         takes: || {
             let mut args = asking_args();
             args["want_id"] = json!({ "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" });
             args["again_from"] = json!({ "type": "integer", "description": "The id of the member's own refused, withdrawn, expired, or parked request that this asks again for" });
-            (args, &["title", "price", "category", "why", "use", "checked"])
+            args["hidden_until"] = hidden_arg();
+            (args, &["title", "price", "category"])
         },
     },
     Tool {
@@ -622,6 +628,7 @@ const TOOLS: [Tool; 52] = [
                     "why": text_arg("What the member wants to tell their partner about it, at most 500 characters"),
                     "link": text_arg("The shop's page for it, starting with https://"),
                     "want_id": { "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" },
+                    "hidden_until": hidden_arg(),
                 }),
                 &["title", "price", "category"],
             )
@@ -658,6 +665,22 @@ const TOOLS: [Tool; 52] = [
                     "id": id_arg(),
                     "price": dollars_arg("What it cost"),
                     "bought_on": day_arg(&format!("The day it was bought, from the day it was asked for until today. One bought without asking can be from {LOG_DAYS} days before it was recorded")),
+                }),
+                &["id"],
+            )
+        },
+    },
+    Tool {
+        name: "set_gift_day",
+        title: "Change when a gift can be seen",
+        about: "For the member's own request with hidden_until, a gift that the partner can't see the details of yet: pick another day for that, or show it to them now, only when the member said so. Once shown it can't be hidden again.",
+        does: Does::Settles,
+        takes: || {
+            (
+                json!({
+                    "id": id_arg(),
+                    "until": day_arg("The day from which the partner can see what it is, after today and within a year"),
+                    "show_now": yes_or_no("True, instead of until, to let them see it now"),
                 }),
                 &["id"],
             )
@@ -1146,15 +1169,16 @@ struct AskArgs {
     price: f64,
     every: Option<String>,
     category: String,
-    why: String,
+    why: Option<String>,
     #[serde(rename = "use")]
-    use_freq: String,
-    checked: String,
+    use_freq: Option<String>,
+    checked: Option<String>,
     link: Option<String>,
     replaces: Option<String>,
     offer_ends: Option<String>,
     want_id: Option<i64>,
     again_from: Option<i64>,
+    hidden_until: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1228,6 +1252,15 @@ struct RecordArgs {
     why: Option<String>,
     link: Option<String>,
     want_id: Option<i64>,
+    hidden_until: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GiftDayArgs {
+    id: i64,
+    until: Option<String>,
+    show_now: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1464,7 +1497,9 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             let a: PaymentsArgs = args(a)?;
             let member = me.whose(a.who.as_deref())?;
             let of = summary::Payments::new(me, a.month.as_deref(), a.category.as_deref(), a.rows)?;
-            return Ok(payments_out(&summary::payments(db, member, &of).await?));
+            return Ok(payments_out(
+                &summary::payments(db, me.id(), member, &of).await?,
+            ));
         }
         "get_rules" => {
             args::<NoArgs>(a)?;
@@ -1720,6 +1755,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
                 why: a.why,
                 bought_on: a.bought_on,
                 next_on: None,
+                hidden_until: a.hidden_until,
             };
             purchases::record(db, me, &bought, a.want_id).await?
         }
@@ -1737,6 +1773,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
                 why: a.why,
                 bought_on: None,
                 next_on: Some(a.renews_on),
+                hidden_until: None,
             };
             purchases::record(db, me, &had, None).await?
         }
@@ -1750,6 +1787,15 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
                 bought_on: a.bought_on,
             };
             purchases::correct(db, me, a.id, &c).await?;
+            a.id
+        }
+        "set_gift_day" => {
+            let a: GiftDayArgs = args(a)?;
+            let until = a.until.filter(|d| !d.trim().is_empty());
+            if until.is_some() == a.show_now.unwrap_or(false) {
+                return Err(ApiError::invalid("give until, or show_now as true"));
+            }
+            surprise::keep(db, me, a.id, until.as_deref()).await?;
             a.id
         }
         "buy_for_partner" => {
@@ -1814,19 +1860,29 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
 }
 
 async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
+    let thought_over = [&a.why, &a.use_freq, &a.checked];
+    if a.hidden_until.is_none()
+        && a.again_from.is_none()
+        && thought_over.iter().any(|a| a.is_none())
+    {
+        return Err(ApiError::invalid(
+            "why, use, and checked are needed for anything but a gift with hidden_until",
+        ));
+    }
     let draft = Draft {
         title: a.title,
         price_cents: cents(a.price)?,
         every: a.every,
         category: a.category,
         link: a.link,
-        why: a.why,
+        why: a.why.unwrap_or_default(),
         replaces: a.replaces,
-        use_freq: a.use_freq,
-        checked: a.checked,
+        use_freq: a.use_freq.unwrap_or_default(),
+        checked: a.checked.unwrap_or_default(),
         // one asked again without them is for what it was for
         items: a.items.map(items_in).transpose()?,
         offer_ends: a.offer_ends,
+        hidden_until: a.hidden_until,
     };
     match (a.again_from, a.want_id) {
         (Some(_), Some(_)) => Err(ApiError::invalid("give want_id or again_from, not both")),
@@ -1860,6 +1916,7 @@ async fn edit(state: &State, me: &Me, a: EditArgs) -> Result<i64> {
         checked: or_was(a.checked, "checked").unwrap_or_default(),
         items: a.items.map(items_in).transpose()?,
         offer_ends: a.offer_ends,
+        hidden_until: None,
     };
     requests::edit(&state.db, me, a.id, &draft).await?;
     Ok(a.id)
@@ -1967,7 +2024,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 /// The fields of a request worth an agent's reading. A gift mark isn't one,
 /// as the requester could hear of it from a comment (NOD-25): only
 /// `gift_ideas` has those.
-const SHOWN: [&str; 45] = [
+const SHOWN: [&str; 46] = [
     "id",
     "version",
     "requester",
@@ -1992,6 +2049,7 @@ const SHOWN: [&str; 45] = [
     "approval_ends",
     "parked_until",
     "offer_ends",
+    "hidden_until",
     "bought_at",
     "unasked",
     "actual_cents",
@@ -2366,7 +2424,7 @@ mod tests {
 
     /// What the pages can do through the api, and the tools that do the same
     /// (NOD-69).
-    const SAME: [(&str, &[&str]); 51] = [
+    const SAME: [(&str, &[&str]); 52] = [
         ("household/tz", &["set_time_zone"]),
         ("hearing", &["notification_settings"]),
         ("hearing/quiet", &["set_quiet_hours"]),
@@ -2391,6 +2449,7 @@ mod tests {
         ("requests/{id}/buy-for", &["buy_for_partner"]),
         ("requests/{id}/not-bought", &["mark_not_bought"]),
         ("requests/{id}/correct", &["correct_purchase"]),
+        ("requests/{id}/hidden", &["set_gift_day"]),
         ("requests/{id}/returned", &["mark_returned"]),
         ("requests/{id}/return-by", &["set_return_day", "keep_it"]),
         ("requests/{id}/change", &["change_subscription"]),
@@ -2530,6 +2589,7 @@ mod tests {
                 "skip_wait",
                 "mark_todo",
                 "not_done_yet",
+                "set_gift_day",
                 "mark_returned",
                 "mark_cancelled",
                 "buy_for_partner",

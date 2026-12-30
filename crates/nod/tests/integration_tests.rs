@@ -5927,6 +5927,659 @@ async fn test_the_day_an_offer_ends_changes_with_the_request() {
     assert_eq!(v["offer_ends"], Value::Null);
 }
 
+/// A gift for the partner that they see from `until` on, with `more` said of
+/// it. Every word of what it is is one of [`SECRETS`].
+fn gift(cents: i64, until: String, more: Value) -> Value {
+    with(
+        json!({ "hidden_title": "Garden shears", "price_cents": cents, "category": "hobby",
+                "link": "https://felco.example/2", "why": "Hers are blunt.", "use": "", "checked": "",
+                "hidden_until": until }),
+        more,
+    )
+}
+
+const SECRETS: [&str; 8] = [
+    "shears",
+    "felco",
+    "blunt",
+    "hobby",
+    "gloves",
+    "rake",
+    "secateurs",
+    "roses",
+];
+
+/// Two of them, where hobby is off the partner's own list, to look for in what
+/// they read.
+async fn gift_household(state: &State) -> (TestServer, TestServer) {
+    let (james, alex) = household(state).await;
+    post(&alex, "/api/categories", json!({ "remove": ["hobby"] }))
+        .await
+        .assert_status_ok();
+    (james, alex)
+}
+
+async fn ask_gift(server: &TestServer, cents: i64, until: String) -> i64 {
+    let resp = post(server, "/api/requests", gift(cents, until, json!({}))).await;
+    resp.assert_status_ok();
+    id(&resp.json())
+}
+
+fn assert_kept(what: &str, text: &str) {
+    let text = text.to_lowercase();
+    for word in SECRETS {
+        assert!(!text.contains(word), "{word} is in {what}: {text}");
+    }
+}
+
+/// Nothing that `server` can read, and nothing that nod keeps but where only
+/// whoever asked reads it from, says what the gifts `ids` are.
+async fn assert_secret(state: &State, server: &TestServer, ids: &[i64]) {
+    // each one's category is another's, so it isn't in the list of them
+    let mut paths = vec![
+        "/api/home".to_string(),
+        "/api/stats".to_string(),
+        "/api/spent?who=partner".to_string(),
+        "/api/history?who=partner".to_string(),
+        "/api/gifts".to_string(),
+        "/api/wants?who=partner".to_string(),
+        "/api/export.json".to_string(),
+        "/api/export.csv".to_string(),
+        "/api/notifications".to_string(),
+    ];
+    paths.extend(ids.iter().map(|id| format!("/api/requests/{id}")));
+    for path in paths {
+        let resp = server.get(&path).await;
+        resp.assert_status_ok();
+        assert_kept(&path, &resp.text());
+    }
+    for word in ["shears", "felco"] {
+        let resp = server
+            .get(&format!("/api/history?who=partner&q={word}"))
+            .await;
+        resp.assert_status_ok();
+        assert_eq!(resp.json::<Value>()["requests"], json!([]), "{word}");
+    }
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT (to_jsonb(r) - 'hidden')::text FROM requests r
+         UNION ALL SELECT to_jsonb(e)::text FROM request_events e
+         UNION ALL SELECT to_jsonb(n)::text FROM notifications n",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        assert_kept("the database", &row);
+    }
+}
+
+/// Bring the day that gifts are seen from four days closer.
+const NEARER: &str = "UPDATE requests SET hidden_until = hidden_until - 4 WHERE id = $1";
+
+#[tokio::test]
+async fn test_what_a_gift_is_is_kept_from_whom_its_for() {
+    let state = get_state().await;
+    let (james, alex) = gift_household(&state).await;
+    let on_list = want(&james, json!({ "title": "Rack" })).await;
+    for (more, why) in [
+        (json!({ "hidden_until": day(0) }), "pick a day after today"),
+        (
+            json!({ "hidden_until": day(400) }),
+            "pick a day after today",
+        ),
+        (json!({ "hidden_until": "soon" }), "must be a date like"),
+        (json!({ "every": "month" }), "a subscription can't be kept"),
+        (json!({ "want": on_list }), "your partner can see what's on"),
+        (json!({ "hidden_until": "" }), "why now must be 1-500"),
+        (json!({ "use": "hourly" }), "use must be one of"),
+        (json!({ "category": "gift" }), "category must be one of"),
+    ] {
+        let more = with(json!({ "why": "" }), more);
+        let resp = post(&james, "/api/requests", gift(4_900, day(20), more)).await;
+        assert_eq!(code(&resp), "invalid");
+        let message = resp.json::<Value>()["message"].to_string();
+        assert!(message.contains(why), "{message}");
+    }
+    let resp = post(&james, "/api/requests", gift(900, day(20), json!({}))).await;
+    assert_eq!(code(&resp), "small");
+    let message = resp.json::<Value>()["message"].to_string();
+    assert!(message.contains("once you've given it"), "{message}");
+
+    let r = ask_gift(&james, 4_900, day(20)).await;
+    assert_eq!(ask_gift(&james, 4_900, day(20)).await, r);
+    let v = view(&james, r).await;
+    for (key, is) in [
+        ("title", json!("Garden shears")),
+        ("category", json!("hobby")),
+        ("link", json!("https://felco.example/2")),
+        ("why", json!("Hers are blunt.")),
+        ("use", Value::Null),
+        ("items", Value::Null),
+        ("price_cents", json!(4_900)),
+        ("hidden_until", json!(day(20))),
+        ("rated", Value::Null),
+    ] {
+        assert_eq!(v[key], is, "{key}");
+    }
+    assert_eq!(titles(&home(&james).await["mine"]), ["Garden shears"]);
+    let n = notes(&alex).await;
+    assert_eq!(said(&n), [("James asked for a gift for you", "$49")]);
+    assert_eq!(n[0]["decide"]["price"], "$49");
+    let v = view(&alex, r).await;
+    for (key, is) in [
+        ("title", json!("A gift for you")),
+        ("category", json!("gift")),
+        ("link", Value::Null),
+        ("why", Value::Null),
+        ("price_cents", json!(4_900)),
+        ("hidden_until", json!(day(20))),
+    ] {
+        assert_eq!(v[key], is, "{key}");
+    }
+    assert_eq!(v["events"][0]["data"]["hidden_until"], json!(day(20)));
+    assert_secret(&state, &alex, &[r]).await;
+
+    // an edit says only that it is something else now
+    let items = json!([{ "title": "Shears" }, { "title": "Gloves", "price_cents": 1_500 }]);
+    let resp = act(
+        &james,
+        r,
+        "edit",
+        gift(4_000, String::new(), json!({ "items": items, "link": "" })),
+    )
+    .await;
+    resp.assert_status_ok();
+    let v: Value = resp.json();
+    assert_eq!(v["items"][1]["title"], "Gloves");
+    assert_eq!(v["hidden_until"], json!(day(20)));
+    let changes =
+        json!([{ "field": "price_cents", "from": 4_900, "to": 4_000 }, { "field": "gift" }]);
+    let last = view(&alex, r).await["events"][1].clone();
+    assert_eq!(last["data"]["changes"], changes);
+    let same = gift(4_000, String::new(), json!({ "items": items, "link": "" }));
+    act(&james, r, "edit", same).await.assert_status_ok();
+    assert_eq!(view(&james, r).await["events"].as_array().unwrap().len(), 2);
+    for (body, why) in [
+        (
+            gift(4_000, day(30), json!({})),
+            "can't be changed in an edit",
+        ),
+        (
+            gift(4_000, String::new(), json!({ "every": "year" })),
+            "a subscription can't be kept",
+        ),
+    ] {
+        let message = act(&james, r, "edit", body).await.text();
+        assert!(message.contains(why), "{message}");
+    }
+    assert_secret(&state, &alex, &[r]).await;
+
+    // it is found by what it is by whoever asked alone
+    let found = async |server: &TestServer, query: &str| {
+        let resp = server.get(&format!("/api/history?{query}")).await;
+        resp.assert_status_ok();
+        titles(&resp.json::<Value>()["requests"])
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    // and what the phone of whoever asked says doesn't tell
+    act(&alex, r, "comment", json!({ "text": "What could it be?" }))
+        .await
+        .assert_status_ok();
+    decide(&alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        said(&notes(&james).await),
+        [
+            ("Alex on the gift", "What could it be?"),
+            ("Alex said yes to the gift", "14 days to buy it.")
+        ]
+    );
+    for (server, what, body) in [
+        (&alex, "buy-for", json!({})),
+        (&james, "worth", json!({ "rating": 5 })),
+        (&alex, "gift", json!({ "gift": true })),
+    ] {
+        act(server, r, what, body)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    act(&james, r, "bought", json!({ "return_by": day(2) }))
+        .await
+        .assert_status_ok();
+    act(&james, r, "comment", json!({ "text": "Wait and see." }))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        said(&notes(&alex).await),
+        [
+            ("James bought a gift for you", "$40"),
+            ("James on a gift for you", "Wait and see.")
+        ]
+    );
+    for (server, what, body) in [
+        (&james, "worth", json!({ "rating": 5 })),
+        (&alex, "gift", json!({ "gift": true })),
+    ] {
+        act(server, r, what, body)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    assert_eq!(found(&james, "q=gloves+garden").await, ["Garden shears"]);
+    assert_eq!(found(&alex, "who=partner&q=gift").await, ["A gift for you"]);
+    let spent = async |server: &TestServer, query: &str| {
+        let resp = server.get(&format!("/api/spent{query}")).await;
+        resp.assert_status_ok();
+        resp.json::<Value>()["payments"][0].clone()
+    };
+    let mine = spent(&james, "").await;
+    assert_eq!(
+        (&mine["title"], &mine["category"]),
+        (&json!("Garden shears"), &json!("gift"))
+    );
+    let theirs = spent(&alex, "?who=partner").await;
+    assert_eq!(theirs["title"], "A gift for you");
+    let copy = everything(&james).await;
+    let asked = &copy["requests"][0];
+    assert_eq!(asked["title"], "Garden shears");
+    assert_eq!(asked["items"][1]["title"], "Gloves");
+    assert_eq!(asked["category"], "hobby");
+    assert!(paid(&james).await[0].contains("Garden shears,bought,hobby"));
+    let rules: Value = james.get("/api/rules").await.json();
+    assert_eq!(titles(&rules["earlier"]), ["Garden shears"]);
+    assert_secret(&state, &alex, &[r]).await;
+
+    // it isn't rated, before or after it's seen
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = bought_at - interval '40 days' WHERE id = $1",
+        r,
+    )
+    .await;
+    notes(&james).await;
+    let swept = sweep(&state).await;
+    assert_eq!((swept.keeping, swept.worth), (0, 0));
+    exec(
+        &state,
+        "UPDATE requests SET return_ask_on = return_by - 3 WHERE id = $1",
+        r,
+    )
+    .await;
+    assert_eq!(sweep(&state).await.keeping, 1);
+    assert_eq!(notes(&james).await[0]["title"], "Keeping the gift?");
+    assert_eq!(home(&james).await["worth_due"], json!([]));
+}
+
+#[tokio::test]
+async fn test_a_gift_is_seen_from_its_day_on() {
+    let state = get_state().await;
+    let (james, alex) = gift_household(&state).await;
+    let r = ask_gift(&james, 4_900, day(5)).await;
+    notes(&alex).await;
+    let hidden = async |server: &TestServer, req: i64, until: String| {
+        act(server, req, "hidden", json!({ "until": until })).await
+    };
+    assert_eq!(
+        hidden(&alex, r, day(1)).await.status_code(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(code(&hidden(&james, r, day(0)).await), "invalid");
+    // leaving the day out doesn't show it
+    act(&james, r, "hidden", json!({}))
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+
+    // whoever asked is reminded the day before, at a time of day
+    assert_eq!(sweep(&state).await.total(), 0);
+    exec(&state, NEARER, r).await;
+    assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.surprises, 1);
+    assert_eq!(sweep_at(&state, "2030-01-15T07:31:00Z").await.total(), 0);
+    assert!(notes(&james).await.is_empty());
+    sweep_at(&state, "2030-01-15T14:00:00Z").await;
+    assert_eq!(
+        said(&notes(&james).await),
+        [(
+            "Alex sees what your gift is tomorrow",
+            "$49. Pick a later day if you haven't given it yet."
+        )]
+    );
+    let v: Value = hidden(&james, r, day(5)).await.json();
+    assert_eq!(v["hidden_until"], json!(day(5)));
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["kind"], &last["data"]),
+        (
+            &json!("gift_day"),
+            &json!({ "from": day(1), "until": day(5) })
+        )
+    );
+    // the same day is no change
+    let v: Value = hidden(&james, r, day(5)).await.json();
+    assert_eq!(v["events"].as_array().unwrap().len(), 2);
+    assert_secret(&state, &alex, &[r]).await;
+
+    // one said at night isn't, if the day moved by the morning
+    exec(&state, NEARER, r).await;
+    assert_eq!(sweep_at(&state, "2030-01-16T07:30:00Z").await.surprises, 1);
+    hidden(&james, r, day(5)).await.assert_status_ok();
+    sweep_at(&state, "2030-01-16T14:00:00Z").await;
+    assert!(notes(&james).await.is_empty());
+
+    // on the day, what it is is on the request, for good
+    let items = json!([{ "title": "Shears" }, { "title": "Gloves" }]);
+    act(
+        &james,
+        r,
+        "edit",
+        gift(4_900, String::new(), json!({ "items": items })),
+    )
+    .await
+    .assert_status_ok();
+    notes(&alex).await;
+    exec(&state, NEARER, r).await;
+    let today = "UPDATE requests SET hidden_until = hidden_until - 1 WHERE id = $1";
+    exec(&state, today, r).await;
+    assert_eq!(sweep(&state).await.surprises, 1);
+    assert_eq!(sweep(&state).await.total(), 0);
+    assert!(notes(&james).await.is_empty());
+    assert!(notes(&alex).await.is_empty());
+    let v = view(&alex, r).await;
+    for (key, is) in [
+        ("title", json!("Garden shears")),
+        ("category", json!("hobby")),
+        ("link", json!("https://felco.example/2")),
+        ("why", json!("Hers are blunt.")),
+        ("use", Value::Null),
+        ("hidden_until", Value::Null),
+    ] {
+        assert_eq!(v[key], is, "{key}");
+    }
+    assert_eq!(v["items"][1]["title"], "Gloves");
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["kind"], &last["by"]),
+        (&json!("shown"), &Value::Null)
+    );
+    assert_eq!(
+        hidden(&james, r, day(5)).await.status_code(),
+        StatusCode::CONFLICT
+    );
+    let resp = act(
+        &james,
+        r,
+        "again",
+        json!({ "draft": gift(4_900, day(5), json!({})) }),
+    )
+    .await;
+    assert!(resp.text().contains("has seen what it is"));
+    // it can go on without what a gift isn't asked
+    let plain = json!({ "title": "Shears", "price_cents": 4_900, "category": "hobby",
+                        "why": "", "use": "", "checked": "" });
+    act(&james, r, "edit", plain).await.assert_status_ok();
+    decide(&alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&james).await[0]["title"], "Alex said yes to Shears");
+
+    // or it is shown at once
+    let other = ask_gift(&james, 4_900, day(20)).await;
+    let v: Value = hidden(&james, other, String::new()).await.json();
+    assert_eq!(v["hidden_until"], Value::Null);
+    assert_eq!(view(&alex, other).await["title"], "Garden shears");
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["kind"], &last["by"]),
+        (&json!("shown"), &json!("James"))
+    );
+
+    // one for tomorrow needs no reminder
+    ask_gift(&james, 4_900, day(1)).await;
+    assert_eq!(sweep(&state).await.surprises, 0);
+}
+
+#[tokio::test]
+async fn test_a_gift_asked_for_again_is_the_same_surprise() {
+    let state = get_state().await;
+    let (james, alex) = gift_household(&state).await;
+    // through a wait, a not now, and an offer
+    let first = {
+        let more = json!({ "offer_ends": day(3) });
+        let resp = post(&james, "/api/requests", gift(6_000, day(20), more)).await;
+        id(&resp.json())
+    };
+    let slept = "UPDATE requests SET decide_after = now() - interval '61 seconds' WHERE id = $1";
+    exec(&state, slept, first).await;
+    sweep(&state).await;
+    assert_eq!(
+        said(&notes(&james).await),
+        [(
+            "Still want the gift?",
+            "$60. You slept on it, and Alex can decide now."
+        )]
+    );
+    let n = notes(&alex).await;
+    let body = format!("$60, done sleeping on it. The offer ends {}.", day_words(3));
+    assert_eq!(
+        said(&n),
+        [("James asked for a gift for you", body.as_str())]
+    );
+    decide(&alex, first, json!({ "decision": "later", "days": 7 }))
+        .await
+        .assert_status_ok();
+    let back = "UPDATE requests SET parked_until = now() - interval '61 seconds' WHERE id = $1";
+    exec(&state, back, first).await;
+    sweep(&state).await;
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "Back from later: a gift for you");
+    assert_eq!(n[0]["decide"]["price"], "$60");
+    exec(
+        &state,
+        "UPDATE requests SET offer_ends = offer_ends - 2 WHERE id = $1",
+        first,
+    )
+    .await;
+    sweep(&state).await;
+    let n = notes(&alex).await;
+    let title = format!("Offer ends {}: a gift for you", day_words(1));
+    assert_eq!(n[0]["title"], title.as_str());
+    decide(&alex, first, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let j = notes(&james).await;
+    assert_eq!(
+        j.iter()
+            .map(|n| n["title"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Alex said not now to the gift",
+            "Still want the gift?",
+            "Alex said no to the gift"
+        ]
+    );
+    // it isn't an idea for a gift to whoever asked for it
+    let ideas: Value = alex.get("/api/gifts").await.json();
+    assert_eq!(ideas["requests"], json!([]));
+    let answered = &everything(&alex).await["partner_requests"][0];
+    assert_eq!(answered["title"], "A gift for you");
+    assert_secret(&state, &alex, &[first]).await;
+
+    // asked again on another day, both are seen on that one
+    let resp = act(
+        &james,
+        first,
+        "again",
+        json!({ "draft": gift(4_900, day(30), json!({})) }),
+    )
+    .await;
+    resp.assert_status_ok();
+    let second = id(&resp.json());
+    for r in [first, second] {
+        assert_eq!(view(&alex, r).await["hidden_until"], json!(day(30)));
+        assert_eq!(view(&james, r).await["title"], "Garden shears");
+    }
+    // without one, on the same
+    act(&james, second, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    let third = id(&act(&james, second, "again", json!({})).await.json());
+    assert_eq!(view(&james, third).await["hidden_until"], json!(day(30)));
+    let all = [first, second, third];
+    let mut moved = json!({ "until": day(1) });
+    act(&james, second, "hidden", moved.take())
+        .await
+        .assert_status_ok();
+    for r in all {
+        assert_eq!(view(&james, r).await["hidden_until"], json!(day(1)));
+    }
+    assert_secret(&state, &alex, &all).await;
+
+    // they are one to be reminded of
+    for r in all {
+        exec(
+            &state,
+            "UPDATE requests SET hidden_told = false WHERE id = $1",
+            r,
+        )
+        .await;
+    }
+    notes(&james).await;
+    assert_eq!(sweep(&state).await.surprises, 1);
+    let n = notes(&james).await;
+    assert_eq!(
+        (n.len(), n[0]["url"].clone()),
+        (1, json!(format!("/nod/r/{third}")))
+    );
+    assert_eq!(sweep(&state).await.total(), 0);
+    act(&james, first, "hidden", json!({ "until": "" }))
+        .await
+        .assert_status_ok();
+    for r in all {
+        assert_eq!(view(&alex, r).await["title"], "Garden shears");
+    }
+}
+
+#[tokio::test]
+async fn test_a_gift_bought_without_asking_is_kept_too() {
+    let state = get_state().await;
+    let (james, alex) = gift_household(&state).await;
+    let on_list = want(&james, json!({ "title": "Rack" })).await;
+    let body = |more: Value| {
+        with(
+            json!({ "hidden_title": "Rake", "price_cents": 6_000, "category": "hobby",
+                    "why": "For the roses.", "hidden_until": day(20) }),
+            more,
+        )
+    };
+    for more in [
+        json!({ "want": on_list }),
+        json!({ "every": "month", "next_on": day(3) }),
+        json!({ "hidden_until": day(-1) }),
+    ] {
+        assert_eq!(code(&record(&james, body(more)).await), "invalid");
+    }
+    let resp = record(&james, body(json!({ "price_cents": 900 }))).await;
+    assert_eq!(code(&resp), "small");
+    assert!(resp.text().contains("once you've given it"));
+
+    let resp = record(&james, body(json!({}))).await;
+    resp.assert_status_ok();
+    let v: Value = resp.json();
+    assert_eq!(
+        (&v["title"], &v["why"]),
+        (&json!("Rake"), &json!("For the roses."))
+    );
+    let r = id(&v);
+    let again = record(&james, body(json!({}))).await;
+    assert_eq!(id(&again.json()), r);
+    // what else is the same is another gift
+    let other = record(&james, body(json!({ "hidden_title": "Secateurs" }))).await;
+    let other = id(&other.json());
+    assert_ne!(other, r);
+    let n = notes(&alex).await;
+    assert_eq!(
+        said(&n),
+        [("James bought a gift for you without asking", "$60."); 2]
+    );
+    assert_eq!(
+        titles(&home(&alex).await["partner_unasked"]),
+        ["A gift for you", "A gift for you"]
+    );
+    assert_secret(&state, &alex, &[r, other]).await;
+
+    // put right, and taken back
+    act(&james, r, "correct", json!({ "actual_cents": 6_500 }))
+        .await
+        .assert_status_ok();
+    act(&james, other, "not-bought", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        said(&notes(&alex).await),
+        [
+            ("James corrected what a gift for you cost", "$65, not $60."),
+            (
+                "James hasn't bought a gift for you after all",
+                "It was marked as bought without asking."
+            )
+        ]
+    );
+    // a new name for its category reaches it where it is kept, and there alone
+    let rename = json!({ "rename": [{ "from": "hobby", "to": "garden" }] });
+    post(&james, "/api/categories", rename)
+        .await
+        .assert_status_ok();
+    assert_eq!(view(&james, r).await["category"], "garden");
+    assert_eq!(view(&alex, r).await["category"], "gift");
+
+    // once the partner left it is what it is, for whoever joins next
+    leave(&alex, "password2").await.assert_status_ok();
+    let v = view(&james, r).await;
+    assert_eq!(
+        (&v["title"], &v["hidden_until"]),
+        (&json!("Rake"), &Value::Null)
+    );
+    let hidden: i64 = sqlx::query_scalar("SELECT count(*) FROM requests WHERE hidden IS NOT NULL")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(hidden, 0);
+    // and there is nobody to surprise
+    let resp = record(&james, body(json!({ "category": "home" }))).await;
+    resp.assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_the_database_refuses_a_gift_with_what_it_is_on_it() {
+    let state = get_state().await;
+    let (james, _alex) = household(&state).await;
+    let r = ask_gift(&james, 4_900, day(20)).await;
+    // as an edit by a server that doesn't know of gifts would
+    for set in [
+        "title = 'Shears'",
+        "link = 'https://felco.example'",
+        "why = 'blunt'",
+        "use_freq = 'daily'",
+        "items = '[]'",
+        "every = 'month'",
+        "hidden = NULL",
+        "hidden_until = NULL",
+    ] {
+        let sql = format!("UPDATE requests SET {set} WHERE id = $1");
+        let e = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(r)
+            .execute(&state.db)
+            .await
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("requests_hidden_apart"),
+            "{set}: {e}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_whoever_paid_is_asked_about_returning_it() {
     let state = get_state().await;
@@ -10350,6 +11003,75 @@ async fn test_an_agent_records_what_was_never_asked_for() {
     }
     let why = gemini.cant("get_request", json!({ "id": r["id"] })).await;
     assert_eq!(why, "no such request");
+}
+
+#[tokio::test]
+async fn test_an_agent_keeps_a_gift_from_whom_its_for() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    notes(&james).await;
+    notes(&alex).await;
+    let shears = json!({ "title": "Garden shears", "price": 49, "category": "hobby" });
+    let why = gemini.cant("ask_for", shears.clone()).await;
+    assert!(why.contains("needed for anything but a gift"), "{why}");
+    let hidden = with(shears, json!({ "hidden_until": day(20) }));
+    let r = gemini.does("ask_for", hidden).await;
+    assert_eq!(
+        (&r["title"], &r["hidden_until"]),
+        (&json!("Garden shears"), &json!(day(20)))
+    );
+    let r = id(&r);
+    let edit = json!({ "id": r, "title": "Felco shears" });
+    let v = gemini.does("edit_request", edit).await;
+    assert_eq!(v["title"], "Felco shears");
+    let rake = json!({ "title": "Rake", "price": 60, "category": "hobby",
+                       "hidden_until": day(20) });
+    let rake = id(&gemini.does("record_purchase", rake).await);
+
+    for (tool, args) in [
+        ("overview", json!({})),
+        ("get_request", json!({ "id": r })),
+        ("get_request", json!({ "id": rake })),
+        ("history", json!({ "who": "partner" })),
+        ("stats", json!({ "who": "partner" })),
+        ("list_payments", json!({ "who": "partner" })),
+        ("gift_ideas", json!({})),
+        ("list_wants", json!({ "who": "partner" })),
+    ] {
+        let (_, text) = claude.call(tool, args).await;
+        let text = text.replace("\"hobby\"", "");
+        assert_kept(tool, &text);
+    }
+    let v = claude.does("get_request", json!({ "id": r })).await;
+    assert_eq!(v["title"], "A gift for you");
+    let yes = json!({ "id": r, "decision": "yes", "price": 49 });
+    claude.does("decide", yes).await;
+    let n = notes(&alex).await;
+    let last = n.last().unwrap();
+    assert_eq!(last["title"], "An agent said yes for you");
+    let body = last["body"].as_str().unwrap();
+    assert!(body.starts_with("\"A gift for you\" for $49"), "{body}");
+    let why = claude.cant("buy_for_partner", json!({ "id": r })).await;
+    assert_eq!(why, "it's a gift for you, so they buy it");
+
+    for bad in [
+        json!({ "id": r }),
+        json!({ "id": r, "until": day(9), "show_now": true }),
+        json!({ "id": r, "until": " " }),
+    ] {
+        let why = gemini.cant("set_gift_day", bad).await;
+        assert_eq!(why, "give until, or show_now as true");
+    }
+    let later = json!({ "id": r, "until": day(30) });
+    let v = gemini.does("set_gift_day", later).await;
+    assert_eq!(v["hidden_until"], json!(day(30)));
+    let now = json!({ "id": r, "show_now": true });
+    let v = gemini.does("set_gift_day", now).await;
+    assert_eq!(v["hidden_until"], Value::Null);
+    let v = claude.does("get_request", json!({ "id": r })).await;
+    assert_eq!(v["title"], "Felco shears");
 }
 
 #[tokio::test]

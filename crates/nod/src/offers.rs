@@ -5,6 +5,7 @@ use crate::error::{ApiError, Result};
 use crate::notify::{self, Note};
 use crate::requests::day_text;
 use crate::subs::{cost, Every};
+use crate::surprise::TITLES;
 use crate::sweep::{next_after, price, zone, BATCH, PEOPLE};
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -82,7 +83,7 @@ pub async fn sweep(
     // a day ahead of the server's date, as it may be in the household; each
     // is then held to the household's own
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT r.id, r.title, r.price_cents, r.approved_cents, r.every, r.state,
+        "SELECT r.id, {TITLES}, r.price_cents, r.approved_cents, r.every, r.state,
              r.requester_id, r.decide_after, r.offer_ends, now() AS now, {PEOPLE}
          FROM requests r
          WHERE r.offer_ends <= current_date + 2 AND NOT r.offer_told
@@ -162,6 +163,11 @@ pub async fn sweep(
                 )
             }
         };
+        let title: String = row.get(if kind == "offer" {
+            "title"
+        } else {
+            "own_title"
+        });
         notify::add_from(
             conn,
             Note {
@@ -170,11 +176,7 @@ pub async fn sweep(
                 request: Some(id),
                 // ends with the request's title, which the buttons to answer
                 // with ask for (NOD-43)
-                title: format!(
-                    "Offer ends {}: {}",
-                    ends.strftime("%b %-d"),
-                    row.get::<String, _>("title")
-                ),
+                title: format!("Offer ends {}: {title}", ends.strftime("%b %-d")),
                 body,
             },
             now,

@@ -237,7 +237,7 @@ A request has a title (1-120 characters), price, how often it is paid (NOD-54), 
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
 borrowed (yes, no, didn't check). The category is one of the requester's own (NOD-85). It can be for a few
-things at once (NOD-84), and say the last day of an offer (NOD-93). The ask form adds the `https://` to a web address typed
+things at once (NOD-84), say the last day of an offer (NOD-93), and be a gift that the partner doesn't know of yet (NOD-94). The ask form adds the `https://` to a web address typed
 without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
 The very same ask sent again within 5 minutes, while the first is still cooling or waiting, is the
 same request and not a second one.
@@ -268,6 +268,36 @@ day it is set to: the partner, about a request that waits for their answer, or t
 when the offer is over; the requester, about one that is approved or has something left to do first (NOD-79).
 It isn't sent when a notification from the day before on had the day in it already, nor for a parked request.
 When the offer is over nothing happens to the request. Asking again (NOD-16) leaves out a day that is over.
+
+### NOD-94
+A gift for the partner can be asked for, or recorded as bought without asking (NOD-91), without saying what it is.
+The requester picks the day, from tomorrow to a year out, that the partner sees it from. Until then the partner sees
+"A gift for you", the price, the last day of an offer (NOD-93), the comments, the to-dos, and what happens to it, and
+decides by those. Nothing else that they or their agent can read has more: not the pages, search, stats, copy of
+their data (NOD-78), or notifications. It is in the category `gift` in the stats of both. The requester sees all of
+it, with the day, and their notifications call it "the gift", as the partner may see their phone.
+
+What it is is kept apart from the rest of the request, and the database refuses a request that has both, so
+whatever reads requests has no more than the partner may see. The page sends the title under another name than
+that of an ordinary request (`hidden_title`), which a server that doesn't know of gifts refuses.
+
+The form asks for no more than the title, price, category, and day. A link, items (NOD-84), an offer, and something
+to add are optional, and what it replaces, how often it's used, and used or borrowed are left out. Some things can't
+be such a gift, as the partner would see them or be told of each payment:
+
+- a subscription (NOD-54)
+- something from the list of things they want (NOD-65)
+- a purchase at or under `ask over` (NOD-20), which the form says to log once it's given
+
+On its day the request gets back what it is, says so in its history, and is like any other. Nobody is notified. The
+day before, the requester is, to pick a later one if the gift isn't given yet. They can move the day on the request's
+page, or let the partner see it at once, which asks first and can't be undone. An edit (NOD-15) leaves the day, and
+its history says only what the price and offer were and that something else changed. Asked again (NOD-16) it stays a
+gift, on another day if they like, and the earlier request goes by that day too. When the partner leaves (NOD-76), the
+gifts are shown for what they are.
+
+The partner can't buy it for the requester (NOD-59) or mark it as a gift (NOD-25), and it is no gift idea. The
+requester isn't asked whether it was worth it (NOD-24).
 
 ### NOD-85
 Each member has a list of categories for what they ask for and log (NOD-20): 1 to 20 names of at most 30
@@ -620,7 +650,8 @@ The approver can mark a partner's refused, withdrawn, expired, or parked request
 gift`, and anything the partner wants (NOD-65). The requester never sees the mark, and it changes nothing
 they see. The approver's gift ideas page lists what the partner wants, then their 200 latest requests in
 those states, with the marked ones last in each. The mark carries over when the request is asked again, or
-something wanted is asked for; the approver sees it on the open request, where it can be unmarked.
+something wanted is asked for; the approver sees it on the open request, where it can be unmarked. A gift to the
+approver themselves is asked for as in NOD-94.
 
 ## Notifications
 
@@ -667,6 +698,7 @@ A member is notified, unless they turned that off (NOD-88), when:
 - something they paid for can't be returned for much longer, asking whether they keep it (NOD-61)
 - an offer ends on what their partner asked for and they are still to decide on, or on what is theirs to buy
   (NOD-93)
+- their partner sees what a gift is from the next day on (NOD-94)
 - a no-buy was set for them or their partner, begins, is called off, or is over (NOD-74)
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 - an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
@@ -685,15 +717,15 @@ them off, moves what is held to the new end, or sends it. The requests themselve
 
 Without quiet hours a notification goes out when what it is about happens or is due, at any hour. One about
 a day rather than a time goes out at 8:00 that day, by the household's time zone, not at midnight: a
-request back from later, a no-buy that begins or is over, an offer that ends (NOD-93), "still using it?", and
-"keeping it?".
+request back from later, a no-buy that begins or is over, an offer that ends (NOD-93), a gift that is about to be
+seen (NOD-94), "still using it?", and "keeping it?".
 
 ### NOD-88
 A member can turn off notifications by topic in settings, for all their devices and households:
 requests (asked, edited, nudged, done with their to-dos, or with an offer that ends, and more time asked for), answers
 (decisions on their own requests, and what the partner bought for them), comments, purchases (the
 partner's, asked for or not, their returns and corrections, and changes to their subscriptions), reminders (a wait
-that ended, an approval or an offer about to end, "worth it?", "still using it?", and "keeping it?"), the
+that ended, an approval or an offer about to end, a gift about to be seen, "worth it?", "still using it?", and "keeping it?"), the
 monthly recap, and rules (with categories and no-buys). All are on until turned off. What is turned
 off is not kept for later. What the pages show is the same. Notifications about the account, someone
 joining or leaving, and what an agent did for the member can't be turned off.
@@ -807,7 +839,7 @@ notifications on or off for a device:
 | `get_rules`, `set_partner_rules`, `set_time_zone` | both members' rules, and changing the partner's |
 | `change_categories` | either member's categories (NOD-85), which `get_rules` has |
 | `no_buys`, `set_no_buy`, `end_no_buy` | no-buys (NOD-74) |
-| `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo` | the member's own requests |
+| `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo`, `set_gift_day` | the member's own requests, gifts that the partner doesn't know of yet (NOD-94) included |
 | `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
 | `mark_bought`, `record_purchase`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, asked for or not (NOD-91), or didn't after all |
@@ -943,7 +975,8 @@ total is always of all of them.
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
 down included (NOD-55), begins and ends no-buys (NOD-74), and sends the notifications those changes call for and the approval-ending,
-offer (NOD-93), "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
+offer (NOD-93), "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. It shows gifts whose
+day has come, and says so the day before (NOD-94). About once an hour
 it also deletes expired sessions, invite and reset links, emailed codes, and lockouts, notifications more than 30
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired
 codes and tokens, agents left with none, apps that nobody has had connected for 90 days (NOD-68), and

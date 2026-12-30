@@ -11,6 +11,7 @@ use crate::requests::{self, day_text};
 use crate::returns;
 use crate::subs::{self, cost, Every};
 use crate::summary::{self, WORTH_DAYS};
+use crate::surprise::{self, TITLES};
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -44,6 +45,8 @@ pub struct Swept {
     pub keeping: u64,
     /// Offers that are about to end (NOD-93).
     pub offers: u64,
+    /// Gifts whose day came, or comes tomorrow (NOD-94).
+    pub surprises: u64,
     /// No-buys that began or were over (NOD-74).
     pub no_buys: u64,
     /// Notifications held until now that went out (NOD-51).
@@ -61,6 +64,7 @@ impl Swept {
             + self.still
             + self.keeping
             + self.offers
+            + self.surprises
             + self.no_buys
             + self.released
     }
@@ -111,6 +115,7 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     }
     // where the steps that look at rows not yet due are
     let (mut subs_after, mut returns_after, mut offers_after) = (Some(0), Some(0), Some(0));
+    let mut surprises_after = Some(0);
     loop {
         let mut tx = db.begin().await?;
         let mut more = due(&mut tx, now, &mut swept).await?;
@@ -125,6 +130,11 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
             (asked, returns_after) = returns::sweep(&mut tx, now, after).await?;
             swept.keeping += asked;
         }
+        if let Some(after) = surprises_after {
+            let done;
+            (done, surprises_after) = surprise::sweep(&mut tx, now, after).await?;
+            swept.surprises += done;
+        }
         // once what was cooling has moved on, which says it too
         if let Some(after) = offers_after.filter(|_| !more) {
             let told;
@@ -132,7 +142,9 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
             swept.offers += told;
         }
         tx.commit().await?;
-        more |= subs_after.is_some() || returns_after.is_some() || offers_after.is_some();
+        more |= [subs_after, returns_after, offers_after, surprises_after]
+            .iter()
+            .any(Option::is_some);
         if !more {
             return Ok(swept);
         }
@@ -162,7 +174,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         "UPDATE requests r SET state = 'waiting'
          WHERE r.id IN (SELECT id FROM requests WHERE state = 'cooling' AND decide_after <= now()
                         ORDER BY decide_after LIMIT $1 FOR UPDATE)
-         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, r.decide_after AS due,
+         RETURNING r.id, {TITLES}, r.price_cents, r.every, r.requester_id, r.decide_after AS due,
              {PEOPLE}"
     )))
     .bind(BATCH)
@@ -186,7 +198,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                     member: row.get("requester_id"),
                     kind: "ready",
                     request: Some(id),
-                    title: format!("Still want {title}?"),
+                    title: format!("Still want {}?", row.get::<String, _>("own_title")),
                     body: format!(
                         "{price}. You slept on it, and {} can decide now.",
                         row.get::<String, _>("partner")
@@ -208,7 +220,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                WHERE state = 'parked' AND parked_until <= now() AND decide_after <= now()
                ORDER BY parked_until LIMIT $1 FOR UPDATE) d
          WHERE r.id = d.id
-         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, d.due, {PEOPLE}"
+         RETURNING r.id, {TITLES}, r.price_cents, r.every, r.requester_id, d.due, {PEOPLE}"
     )))
     .bind(BATCH)
     .fetch_all(&mut *conn)
@@ -226,7 +238,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                 (
                     row.get::<i64, _>("requester_id"),
                     "ready",
-                    format!("Still want {title}?"),
+                    format!("Still want {}?", row.get::<String, _>("own_title")),
                     format!("{price}. It's back from later, and {name} can decide now."),
                 ),
                 (
@@ -270,15 +282,15 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
     count(&mut swept.expired, &rows);
 
     // approvals ending soon, once those over have ended
-    let rows = sqlx::query(
-        "UPDATE requests SET ending_notified = true
-         WHERE id IN (SELECT id FROM requests WHERE state = 'approved' AND NOT ending_notified
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE requests r SET ending_notified = true
+         WHERE r.id IN (SELECT id FROM requests WHERE state = 'approved' AND NOT ending_notified
                           AND approval_ends > now()
                           AND approval_ends <= now() + make_interval(hours => $1)
                       ORDER BY approval_ends LIMIT $2 FOR UPDATE)
-         RETURNING id, title, requester_id, approval_ends,
-             (SELECT tz FROM households h WHERE h.id = household_id) AS tz",
-    )
+         RETURNING r.id, {TITLES}, r.requester_id, r.approval_ends,
+             (SELECT tz FROM households h WHERE h.id = r.household_id) AS tz"
+    )))
     .bind(ENDING_NOTICE_HOURS)
     .bind(BATCH)
     .fetch_all(&mut *conn)
@@ -297,7 +309,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                 request: Some(row.get("id")),
                 title: format!(
                     "Your approval for {} ends soon",
-                    row.get::<String, _>("title")
+                    row.get::<String, _>("own_title")
                 ),
                 body: format!("Buy it by {}.", day_text(ends, &tz)),
             },
