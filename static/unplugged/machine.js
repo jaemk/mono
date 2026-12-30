@@ -1,6 +1,18 @@
 // Drawing the machine: the pages in memory, and the sectors of the log and the data file.
 
-const HALF = ["a", "b"];
+const HALF = ["First", "Second"];
+/** What a kind of page is called. A page of accounts is only its number. */
+const PAGE_KIND = { leaf: "", branch: ", the index", broken: ", unreadable" };
+
+/** Text with a rest that a phone has no room for. */
+function withMore(element, text, more) {
+  element.textContent = text;
+  if (!more) return;
+  const rest = document.createElement("span");
+  rest.className = "wide-only";
+  rest.textContent = more;
+  element.append(rest);
+}
 
 /** What a block holds, in words, for the tip and for screen readers. */
 export function describe(block) {
@@ -14,15 +26,15 @@ export function describe(block) {
     case "h":
       return `Header of the log.${round}`;
     case "i":
-      return `Record that names page ${block.pg}.${round}`;
+      return `Start of a record with page ${block.pg}.${round}`;
     case "p":
-      return `Part ${half} of page ${block.pg}: ${rows || "no rows"}.${round}`;
+      return `${half} half of page ${block.pg}: ${rows || "nothing"}.${round}`;
     case "c":
-      return `Commit record.${round}`;
+      return `Commit record, which marks a payment as complete.${round}`;
     case "l":
-      return `Part ${half} of leaf page ${block.pg}: ${rows || "no rows"}.`;
+      return `${half} half of page ${block.pg}: ${rows || "nothing"}.`;
     case "b":
-      return `Part ${half} of branch page ${block.pg}: ${rows || "no rows"}.`;
+      return `${half} half of page ${block.pg}, the index: ${rows || "nothing"}.`;
     default:
       return "Bytes that are not part of any record.";
   }
@@ -40,8 +52,8 @@ function lines(block) {
     case "p":
     case "l":
     case "b":
-      // the pages under a branch take a line of their own
-      return block.t.length ? block.t.flatMap((t) => (t.startsWith("pages ") ? ["pages", t.slice(6)] : [t])) : ["No rows"];
+      // the pages under the index take a line of their own
+      return block.t.length ? block.t.flatMap((t) => (t.startsWith("pages ") ? ["pages", t.slice(6)] : [t])) : [];
     case "x":
       return ["Not a record"];
     default:
@@ -64,7 +76,15 @@ export function setupTip(element) {
   document.addEventListener("pointerdown", (e) => {
     if (tipFor && !e.target.closest?.(".blk")) hide();
   });
-  window.addEventListener("scroll", hide, { passive: true });
+  // the page also scrolls when a block outside the window gets the focus
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (tipFor && tipFor === document.activeElement) showTip(tipFor);
+      else hide();
+    },
+    { passive: true },
+  );
 }
 
 function showTip(target) {
@@ -155,7 +175,7 @@ function paint(b, file, i, state, group, pick) {
   want.forEach((line, k) => {
     if (txt.children[k].textContent !== line) txt.children[k].textContent = line;
   });
-  b.lastChild.textContent = choosing && pick > 0 ? "written" : "";
+  b.lastChild.textContent = choosing && pick > 0 ? "on disk" : "";
   const name = `${file === "log" ? "Log" : "Data file"} sector ${i}`;
   let text = `${name}. On the disk: ${describe(s.disk)}`;
   if (waiting) text += ` Written, not synced: ${describe(s.unsynced)}`;
@@ -259,18 +279,19 @@ export function drawMemory(container, state) {
       }
       d.className = `page ${p.kind}${p.dirty ? " dirty" : ""}`;
       const h = document.createElement("h3");
-      h.textContent = `Page ${p.page}, ${p.kind}`;
+      withMore(h, `Page ${p.page}`, PAGE_KIND[p.kind]);
       const ul = document.createElement("ul");
       for (const line of p.lines) {
         const li = document.createElement("li");
-        li.textContent = line;
+        // the pages under the index stay on one line
+        li.textContent = line.replace(/(\d) (?=\d)/g, "$1\u00a0");
         ul.append(li);
       }
       d.append(h, ul);
       if (p.dirty) {
         const s = document.createElement("p");
         s.className = "changed";
-        s.textContent = "changed, not in the data file";
+        withMore(s, "changed", ", not in the data file");
         d.append(s);
       }
       return d;

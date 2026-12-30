@@ -97,7 +97,7 @@ fn the_switches_off_fail() {
 
 #[test]
 fn every_puzzle_fails_with_its_own_transactions_and_each_repair_passes() {
-    let ways = ["half", "lost", "half", "broken", "lost", "lost", "lost"];
+    let ways = ["lost", "half", "half", "broken", "lost", "lost", "lost"];
     for (puzzle, way) in puzzles().iter().zip(ways) {
         let failed = failure(&puzzle.design, &puzzle.list);
         assert_eq!(failed.way, way, "{}", puzzle.title);

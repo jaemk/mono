@@ -426,7 +426,7 @@ impl Machine {
         match list.len() {
             0 => "no pages".into(),
             1 => format!("page {}", list[0]),
-            _ => format!("pages {}", list.join(", ")),
+            n => format!("pages {} and {}", list[..n - 1].join(", "), list[n - 1]),
         }
     }
 
@@ -447,7 +447,7 @@ impl Machine {
                     }
                 }
                 format!(
-                    "Wrote the images of {} to the log.",
+                    "Wrote {} with the new balances to the log.",
                     Self::pages_text(&self.changed)
                 )
             }
@@ -471,7 +471,7 @@ impl Machine {
             PayStep::DataPages => {
                 self.write_pages(&self.changed.clone());
                 format!(
-                    "Wrote {} to the data file.",
+                    "Wrote {} with the new balances to the data file.",
                     Self::pages_text(&self.changed)
                 )
             }
@@ -505,8 +505,11 @@ impl Machine {
                     .filter(|p| self.dirty & (1 << p) != 0)
                     .collect();
                 self.write_pages(&pages);
+                if pages.is_empty() {
+                    return "Nothing had changed, so nothing was written to the data file.".into();
+                }
                 format!(
-                    "Wrote {}, changed since the log was emptied, to the data file.",
+                    "Wrote everything that changed, {}, to the data file.",
                     Self::pages_text(&pages)
                 )
             }
@@ -521,7 +524,7 @@ impl Machine {
                 self.disk.write(File::Log, 0, log::header(self.round));
                 self.end = 1;
                 format!(
-                    "Started the log over: wrote the header with round {}.",
+                    "Started the log over with a new header, round {}.",
                     self.round
                 )
             }
@@ -557,11 +560,11 @@ impl Machine {
         }
         self.verdict = Some(verdict);
         if replaced.is_empty() {
-            "Read the data file and the log: nothing in the log to put back.".into()
+            "Read the data file and the log. The log had nothing to put back.".into()
         } else {
             replaced.sort_unstable();
             format!(
-                "Read the data file and the log, and put the images of {} back.",
+                "Read the data file and the log, and put back {} from the log.",
                 Self::pages_text(&replaced)
             )
         }

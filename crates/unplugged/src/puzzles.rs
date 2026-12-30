@@ -17,14 +17,14 @@ pub fn puzzles() -> Vec<Puzzle> {
     let empties = |empty: Vec<E>| Design { empty, ..sound() };
     vec![
         Puzzle {
-            title: "Straight to the file",
-            design: pays(vec![P::DataPages, P::SyncData, P::Confirm]),
-            list: vec![Txn::pay("Ana", "Finn", 10)],
-        },
-        Puzzle {
             title: "Confirmed too early",
             design: pays(vec![P::LogPages, P::LogCommit, P::Confirm, P::SyncLog]),
             list: vec![Txn::pay("Ana", "Ben", 10), Txn::pay("Ema", "Dov", 5)],
+        },
+        Puzzle {
+            title: "Straight to the file",
+            design: pays(vec![P::DataPages, P::SyncData, P::Confirm]),
+            list: vec![Txn::pay("Ana", "Finn", 10)],
         },
         Puzzle {
             title: "Ahead of the log",

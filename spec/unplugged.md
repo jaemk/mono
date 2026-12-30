@@ -136,63 +136,91 @@ before the commit record and after it. A sound design with any one step taken ou
 ## The page
 
 ### UNPLUGGED-14
-The machine shows memory (the pages of the tree with their rows), the log, and the data file as
-blocks, one for each sector, 12 to a row (6 on a phone) and about 56 px square, with what they
-hold in words: `Ana 30`, `Page 1`, `Commit`, `Round 1`. Long names are cut with an ellipsis, and
-the whole text is on pointing at a block, tapping it, or focusing it. The log shows the sectors up
-to the last one in use or waiting to be written, and the rest of that row, with `8 of 40 sectors
-in use`. The data file shows each page in use as a pair of sectors under `Page 1`. A block shows
-what is on the disk; what is written and not synced is new content on orange hatching, which turns
-solid when it is synced. Records of an earlier round of the log are pale. One control bar (`Step`,
-`Run`, `Pull the plug`, and with the power out `Plug it back in`, `Shuffle`, `All`, `None`) sits
-under the task, sticky on a wide page and at the bottom of a phone, with what is happening next to it.
+The page has to be understood by someone who has never read about a database. So it says what the
+bank's database promises, what a puzzle asks for, and at every moment what just happened and what to
+do next, and it shows only what the open part of a puzzle needs.
+
+From the top, at every width: the puzzle with its two parts and what wins the open one, its steps,
+the control bar, memory, and the disk with the log and the data file on it. The payments and the
+accounts are beside these on a wide page and under them on a phone.
+
+Memory and the disk each have a sentence that says what they are. The machine shows memory (the
+pages of the tree with their rows), the log, and the data file as blocks, one for each sector, 12 to
+a row (6 on a phone) and about 56 px square, with what they hold in words: `Ana 30`, `Page 1`,
+`Commit`, `Round 1`. Long names are cut with an ellipsis, and the whole text is on pointing at a
+block, tapping it, or focusing it. The log shows the sectors up to the last one in use or waiting to
+be written, and the rest of that row, with `8 of 40 blocks are in use`. The data file shows each page
+in use as a pair of sectors under `Page 1`. A block shows what is on the disk; what is written and
+not synced is new content on orange hatching, which turns solid when it is synced. Records of an
+earlier round of the log are pale, and the key explains them only when there are any.
 
 ### UNPLUGGED-15
-`Step` does one step, `Run` goes on until the payment is done, at about two steps a second. The
-list of steps marks the one that comes next. `Pull the plug` works at any moment, also during
-`Run` and during recovery. The plug can be dragged out of its socket too.
+The control bar is sticky on a wide page, and at the bottom of the screen on a phone, or at its top
+while a design is being fixed, so that the cards can be reached. It says what the last step did,
+then in bold what to do now, and has the buttons for it. The one to press next is filled in. With
+the power on these are `Next step`, `Finish the payment` (which goes on until it is
+done, at about 0.7 s a step, and is `Stop` meanwhile), `Pull the plug`, and `Start again`. The plug
+works at any moment, also while the steps go on by themselves and during recovery, and can be dragged
+out of its socket too. While blocks are hatched the bar says how many and that a power failure can
+lose them.
+
+While a puzzle is being broken, the steps of the payment that is under way are a row of cards (a
+column on a phone), each with what it does in a few words, marked `done` or `next`. After a power
+failure those that were left are `not done`, and the cards turn into the steps of the recovery. The
+steps for emptying the log show when the log is emptied.
 
 ### UNPLUGGED-16
 With the power out, the page turns dark, all of its text still at 4.5:1 or better, and memory is
 empty. The cord runs from the plug to the machine: between the columns on a wide page, down the
 right edge on a phone, clear of the text on both. Every block with unsynced writes is a button
 that cycles through what the disk held (dashed orange edge) and each of the writes (solid orange
-edge); the other blocks are dimmed and cannot be focused. All start as not on the disk. `Shuffle`
-picks at random, `All` and `None` set all. The line above says: `The power is out. The blocks with an
-orange edge had writes that were not synced. Press them to choose which writes reached the disk.`,
-or, with none waiting, that the disk holds what it held at the last sync. `Plug it back in` starts
-the recovery, which can be stepped through or run.
+edge); the other blocks are dimmed and cannot be focused. All start as not on the disk. The bar asks
+which of them reached the disk and counts those that did. `All of them` and `None of them` set all,
+`At random` picks. `Plug it back in` starts the recovery, which goes on by itself, and can be stopped
+and stepped through.
 
 ### UNPLUGGED-17
 After recovery the page compares what was confirmed with what is there, in words: that nothing
-was lost, or which payment is missing, or how many coins there are now and should be. A failure
-offers `Fix it`. The payments are listed all the time in order with their state (`waiting`,
-`under way`, `confirmed`, and after a recovery `lost`, `not confirmed, and not there`, `not
-confirmed, but there`), next to the accounts with their total.
+was lost, or which payment is missing, or how many coins there are now and should be. This takes the
+place of the line in the bar until the next step, green or red. A failure offers `Now fix it`. No
+harm done offers `Start again` and says to try another moment or other blocks. The payments are listed
+all the time in order with their state (`waiting`, `under way`, `confirmed`, and after a recovery
+`lost`, `not confirmed, and not there`, `not confirmed, but there`), next to the accounts with their
+total, which is red with what it should be when it is wrong.
 
 ### UNPLUGGED-18
-The seven puzzles, each with its own transactions:
+The seven puzzles, each with its own transactions. The first is the one with the fewest things to
+know: the default choices lose the payment, and one move repairs it.
 
 | Puzzle | Its design differs from the sound one in | Transactions |
 |--------|------------------------------------------|--------------|
-| Straight to the file | each payment: write the pages to the data file, sync the data file, confirm | Ana pays Finn 10 |
 | Confirmed too early | confirm before syncing the log | Ana pays Ben 10, Ema pays Dov 5 |
+| Straight to the file | each payment: write the pages to the data file, sync the data file, confirm | Ana pays Finn 10 |
 | Ahead of the log | the pages are also written to the data file, before the log | Ana pays Finn 10 |
 | No checksums | checksums off | Ana pays Finn 10 |
 | Emptied too early | the log starts over before the data file is synced | Ana pays Ben 10, Ema pays Finn 5, empty the log |
 | Old records | the same number for every round | Ana pays Ben 10, Ema pays Finn 5, empty the log, Ema pays Dov 15 |
 | One sync short | no sync after the log starts over | Ana pays Ben 10, Ana pays Cleo 5, empty the log, Hana opens an account for Bo with 15 |
 
+Until the first one has been broken, the bar says there which button to press at each step, when to
+pull the plug, and after a power failure that did no harm, what to do differently.
+
 ### UNPLUGGED-19
-A puzzle has two parts. `Break it`: get the database to fail UNPLUGGED-11 by hand. `Show me how`
-(next to `Break it`, `Fix it` and `Start again`) plays the checker's example, with the puzzle's own
-transactions, instead. `Fix it`: change the steps, by moving, adding, and taking out, and the
-switches, then `Check it`. The checker answers with the number of ways it tried and that all of
-them kept every confirmed payment, and then offers `Next puzzle`, or with an example that `Show me`
-plays on the machine. A repair that passes counts, whichever it is; the page also says how many
-syncs it takes for each payment, and that one is enough when it takes more. Every puzzle can be
-opened at any time. Solved ones are marked, kept in `localStorage`, and storage that throws loses
-only the marks.
+A puzzle has two parts, and says what each asks for. `1. Break it`: the page says what this version
+does wrong, and the visitor gets it to fail UNPLUGGED-11 by hand. `Show me how to break it` plays the
+checker's example, with the puzzle's own transactions, slower in the steps before the cut, until the
+visitor uses a control.
+
+`2. Fix it`: the steps for each payment are cards that can be moved, taken out, and added to. The
+steps for emptying the log and the two switches are under them, folded away when the mistake is in
+the steps of a payment. Then `Check it`. The checker answers with the number of ways it tried and
+that all of them kept every confirmed payment, what the mistake was, and `Next puzzle`, or with an
+example that `Show me` plays on the machine. A repair that passes counts, whichever it is; the page
+also says how many syncs it takes for each payment, and that one is enough when it takes more. `Show
+me a repair` puts one in place and says what changed.
+
+Every puzzle and part can be opened at any time. Solved ones are marked, kept in `localStorage`, and
+storage that throws loses only the marks.
 
 ### UNPLUGGED-20
 The workbench is the same machine with the sound design, any payments the visitor wants, and

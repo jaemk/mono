@@ -21,6 +21,23 @@ export const EMPTY_TEXT = {
   "sync-log": "Sync the log",
 };
 
+/** What each step does, in a few words. */
+export const PAY_NOTE = {
+  "log-pages": "Adds the new balances to the log.",
+  "log-commit": "Marks the payment in the log as complete.",
+  "sync-log": "Waits until the log is on the disk.",
+  confirm: "Tells the customer that it is done.",
+  "data-pages": "Puts the new balances in the data file.",
+  "sync-data": "Waits until the data file is on the disk.",
+};
+
+export const EMPTY_NOTE = {
+  "copy-pages": "Puts all the balances that changed in the data file.",
+  "sync-data": "Waits until the data file is on the disk.",
+  "start-over": "Writes a new header. New records go over the old ones.",
+  "sync-log": "Waits until the log is on the disk.",
+};
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 

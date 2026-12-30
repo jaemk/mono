@@ -63,7 +63,7 @@ async function visit([width, height], use, hash = "", { first = () => {}, pace =
     await use(page, { phone: width < 600 });
     assert.deepEqual(errors, []);
     assert.deepEqual(
-      requests.filter((r) => !/^\/(|index\.html|app\.js|engine\.js|machine\.js|worker\.js|style\.css|unplugged\.wasm|spline-sans(-mono)?\.woff2|favicon\.ico)$/.test(r)),
+      requests.filter((r) => !/^\/(|index\.html|app\.js|engine\.js|machine\.js|words\.js|worker\.js|style\.css|unplugged\.wasm|spline-sans(-mono)?\.woff2|favicon\.ico)$/.test(r)),
       [],
     );
   } finally {
@@ -124,16 +124,18 @@ async function noCut(page) {
 const state = (page) => page.evaluate(() => window.unplugged.state);
 const picks = (page) => page.evaluate(() => window.unplugged.picks);
 
-/** Runs the recovery or the payment that is under way to its end. */
+/** Waits until the recovery or the payment that is under way is done. */
 async function finish(page) {
-  await page.waitForFunction(() => window.unplugged.state.task === "idle");
+  await page.waitForFunction(() => window.unplugged.state.task === "idle" && !window.unplugged.running);
 }
+
+const said = async (page) => [await page.locator("#say").textContent(), await page.locator("#now").textContent()];
 
 async function stepTimes(page, n) {
-  for (let i = 0; i < n; i++) await button(page, "Step").click();
+  for (let i = 0; i < n; i++) await button(page, "Next step").click();
 }
 
-/** Pulls the plug after three steps of the second puzzle, whose log writes are not synced yet. */
+/** Pulls the plug after three steps of the first puzzle, whose log writes are not synced yet. */
 async function cutEarly(page) {
   await stepTimes(page, 3);
   await button(page, "Pull the plug").click();
@@ -146,21 +148,147 @@ test("the page opens on the first puzzle and lists seven", async () => {
   await visit(DESKTOP, async (page) => {
     assert.equal(await page.title(), "Unplugged");
     assert.equal(await page.locator("#puzzles li").count(), 7);
-    assert.equal(await page.locator("#task-title").textContent(), "Straight to the file");
-    assert.match(await page.locator("#task-text").textContent(), /^This database has one mistake\./);
-    assert.match(await page.locator(".intro").textContent(), /^\s*Once a database has confirmed a payment, it has to keep it/);
-    assert.match(await page.locator("#say").textContent(), /^The database is running\. Next: .+ pays .+ \d+\.$/);
+    assert.equal(await page.locator("#task-title").textContent(), "Confirmed too early");
+    assert.match(await page.locator("#task-text").textContent(), /^This version tells the customer .* find a moment to pull the plug/);
+    assert.match(await page.locator(".intro").textContent(), /^\s*A small bank keeps its accounts in a database\./);
+    assert.deepEqual(await said(page), ["Next: Ana pays Ben 10.", "Press Next step to see what the database does first."]);
     assert.equal(await page.locator("#memory .page").count(), 4);
     assert.equal(await page.locator("#total").textContent(), "200");
+    assert.equal(await page.locator("#check-row").isHidden(), true);
+    assert.equal(await page.locator("#more").isHidden(), true);
     await noOverflow(page);
   });
+});
+
+/** The button that is filled in as the one to press next. */
+const pressNext = (page) => page.locator("#controls .press:visible");
+
+test("the first puzzle says what to press until it has been broken and repaired", async () => {
+  for (const size of [DESKTOP, PHONE]) {
+    await visit(size, async (page) => {
+      const cards = () => page.locator("#design .flow li").evaluateAll((all) => all.map((li) => li.className));
+      assert.deepEqual(await cards(), ["next", "later", "later", "later"]);
+      assert.equal(await page.locator("#steps-title").textContent(), "Ana pays Ben 10, step by step");
+      for (const now of [/^The striped blocks are written, but may not be/, /^This record marks the payment as complete/]) {
+        assert.equal(await pressNext(page).textContent(), "Next step");
+        await pressNext(page).click();
+        assert.match((await said(page))[1], now);
+      }
+      await pressNext(page).click();
+      assert.deepEqual(await said(page), [
+        "Told the customer that the payment is done.",
+        "The customer has been told, but the blocks with the payment are still striped. Pull the plug now.",
+      ]);
+      assert.deepEqual(await cards(), ["done", "done", "done", "next"]);
+      assert.equal(await pressNext(page).textContent(), "Pull the plug");
+      await pressNext(page).click();
+      assert.deepEqual(await cards(), ["done", "done", "done", "never"]);
+      assert.match((await said(page))[1], /leave them as they are and plug it back in\.$/);
+      assert.equal(await pressNext(page).textContent(), "Plug it back in");
+      await pressNext(page).click();
+      await page.locator("#news.failed").waitFor();
+      assert.equal(await pressNext(page).textContent(), "Now fix it");
+      await pressNext(page).click();
+      assert.equal(await page.locator("#part-fix").getAttribute("aria-pressed"), "true");
+      assert.match(await page.locator("#task-text").textContent(), /^Change the steps so that no power failure/);
+      // The mistake is in the steps of a payment, so the rest of the design is folded away.
+      assert.equal(await page.locator("#more").evaluate((e) => e.open), false);
+      await page.getByRole("button", { name: "Move later: Confirm the payment" }).click();
+      await button(page, "Check it").click();
+      await page.locator("#next").waitFor({ state: "visible" });
+      await page.locator("#next").click();
+      assert.equal(await page.locator("#task-title").textContent(), "Straight to the file");
+      assert.equal(await page.locator("#part-break").getAttribute("aria-pressed"), "true");
+    });
+  }
+});
+
+test("the first puzzle says what to do differently after a power failure that did no harm", async () => {
+  const cases = [
+    [1, null, /^The customer had not been told that the payment is done\. Start again/],
+    [4, null, /^The log was on the disk already\. Start again and pull the plug one step sooner\.$/],
+    [3, "All of them", /^You let the whole payment reach the disk\. Start again/],
+  ];
+  await visit(DESKTOP, async (page) => {
+    for (const [steps, choice, now] of cases) {
+      await stepTimes(page, steps);
+      await button(page, "Pull the plug").click();
+      if (choice) await button(page, choice).click();
+      await button(page, "Plug it back in").click();
+      await page.locator("#news.fine").waitFor();
+      const [say, then] = await said(page);
+      assert.equal(say, "Nothing was lost.");
+      assert.match(then, now);
+      assert.equal(await pressNext(page).textContent(), "Start again");
+      await pressNext(page).click();
+      assert.equal((await state(page)).steps, 0);
+    }
+    // Going past the moment says so too.
+    await stepTimes(page, 4);
+    assert.match((await said(page))[1], /^This payment is safe now\. Go on to the next one/);
+  });
+});
+
+test("the other puzzles say what can be lost, and not where the mistake is", async () => {
+  await visit(DESKTOP, async (page) => {
+    assert.deepEqual(await said(page), ["Next: Ana pays Finn 10.", "Press Next step to begin."]);
+    await stepTimes(page, 1);
+    assert.match((await said(page))[1], /^The \d+ striped blocks may not be on the disk yet\. A power failure now can lose any of them\.$/);
+    await stepTimes(page, 1);
+    assert.deepEqual(await said(page), [
+      "Synced the data file. Everything written to it is on the disk now.",
+      "Everything written so far is on the disk.",
+    ]);
+    await stepTimes(page, 1);
+    assert.match((await said(page))[1], /^That was the last payment\./);
+    assert.equal(await page.locator("#step").isDisabled(), true);
+    assert.equal(await page.locator("#run").isDisabled(), true);
+  }, "#2");
+});
+
+test("one button at most is filled in, and it can be pressed", async () => {
+  await visit(DESKTOP, async (page) => {
+    for (const hash of ["1", "2", "5", "7"]) {
+      await page.evaluate((h) => (location.hash = h), hash);
+      await page.waitForFunction((n) => window.unplugged.open === n, Number(hash) - 1);
+      for (let n = 0; n < 12; n++) {
+        const filled = await pressNext(page).all();
+        assert.equal(filled.length, 1, `puzzle ${hash} after ${n} steps`);
+        assert.equal(await filled[0].isEnabled(), true);
+        if (await page.locator("#step").isDisabled()) break;
+        await button(page, "Next step").click();
+      }
+    }
+  });
+});
+
+test("the cards follow the emptying of the log and the recovery", async () => {
+  await visit(DESKTOP, async (page) => {
+    const title = () => page.locator("#steps-title").textContent();
+    const whats = () => page.locator("#design .what").allTextContents();
+    await button(page, "Finish the payment").click();
+    await finish(page);
+    await button(page, "Finish the payment").click();
+    await finish(page);
+    assert.equal(await title(), "Ema pays Finn 5, step by step");
+    assert.equal(await page.locator("#design li.done").count(), 4);
+    await button(page, "Next step").click();
+    assert.equal(await title(), "Empty the log, step by step");
+    assert.equal(await page.locator("#design li.done").count(), 1);
+    await button(page, "Pull the plug").click();
+    await button(page, "Plug it back in").click();
+    assert.equal(await title(), "What the database does when the power is back");
+    assert.equal((await whats())[0], "Read the log");
+    await finish(page);
+    assert.equal(await page.locator("#design li.done").count(), (await whats()).length);
+  }, "#5");
 });
 
 test("the log shows its used sectors and the data file its pages as pairs", async () => {
   await visit(DESKTOP, async (page) => {
     const log = await page.locator("#log .blk").count();
     assert.ok(log >= 12 && log % 12 === 0 && log < 40, `${log} sectors of the log are shown`);
-    assert.match(await page.locator("#log-used").textContent(), /^\d+ of 40 sectors in use$/);
+    assert.match(await page.locator("#log-used").textContent(), /^\d+ of 40 blocks are in use\.$/);
     const pages = await page.locator("#data .pg").count();
     assert.ok(pages >= 1 && pages < 32);
     assert.equal(await page.locator("#data .pg .blk").count(), 2 * pages);
@@ -215,14 +343,14 @@ test("a block shows what it holds on focus", async () => {
   });
 });
 
-test("the text of the status line follows the payment", async () => {
+test("the payments follow what is under way", async () => {
   await visit(DESKTOP, async (page) => {
     await stepTimes(page, 1);
-    assert.match(await page.locator("#say").textContent(), /^.+ pays .+ \d+\. Wrote/);
+    assert.match(await page.locator("#say").textContent(), /^Wrote page \d with the new balances to the log\.$/);
     const items = await page.locator("#payments li").allTextContents();
     assert.match(items[0], /under way/);
     assert.match(items[1], /waiting/);
-  }, "#2");
+  }, "#1");
 });
 
 test("break it by hand: a confirmed payment is lost", async () => {
@@ -231,36 +359,54 @@ test("break it by hand: a confirmed payment is lost", async () => {
     // Memory is dark and empty.
     assert.equal(await page.locator("#memory.dark").count(), 1);
     assert.equal(await page.locator("#step").isHidden(), true);
-    assert.equal(await page.locator('input[type="radio"]').count(), 0);
-    assert.equal(
-      await page.locator("#say").textContent(),
-      "The power is out. The blocks with an orange edge had writes that were not synced. Press them to choose which writes reached the disk.",
-    );
-    await button(page, "None").click();
+    assert.equal(await page.locator("#say").textContent(), "The power is out, and everything in memory is gone.");
+    await button(page, "None of them").click();
     await button(page, "Plug it back in").click();
-    await button(page, "Run").click();
-    await finish(page);
-    const result = page.locator("#result");
-    await result.waitFor({ state: "visible" });
-    assert.equal(await page.locator("#result-text").textContent(), "Ana's payment of 10 to Ben was confirmed, and it is gone.");
-    assert.match(await page.locator("#task-text").textContent(), /^Now repair it\./);
+    await page.locator("#news.failed").waitFor();
+    assert.equal(await page.locator("#say").textContent(), "Ana's payment of 10 to Ben was confirmed, and it is gone.");
+    assert.equal(await page.locator("#step").isHidden(), true);
     assert.equal(await page.locator("#result-fix").isVisible(), true);
-    assert.equal(await page.locator("#result-fix").textContent(), "Fix it");
     assert.match((await page.locator("#payments li").allTextContents())[0], /lost/);
+  }, "#1");
+});
+
+test("a wrong total says what it should be", async () => {
+  await visit(DESKTOP, async (page) => {
+    // The first of the two pages reaches the disk and the second doesn't.
+    await stepTimes(page, 1);
+    await button(page, "Pull the plug").click();
+    assert.match((await said(page))[1], /^The \d+ blocks with an orange edge may or may not have reached the disk\. Press the ones that did/);
+    await page.locator("#data .blk.choose").first().click();
+    assert.match((await said(page))[1], /^1 of the \d+ writes reached the disk\./);
+    await button(page, "Plug it back in").click();
+    await page.locator("#news.failed").waitFor();
+    assert.match(await page.locator("#say").textContent(), /^There are \d+ coins now\. There should be 200\.$/);
+    assert.match(await page.locator("#total.wrong").textContent(), /^\d+, should be 200$/);
   }, "#2");
+});
+
+test("the verdict goes with the next step", async () => {
+  await visit(DESKTOP, async (page) => {
+    await stepTimes(page, 1);
+    await button(page, "Pull the plug").click();
+    await button(page, "Plug it back in").click();
+    await page.locator("#news.fine").waitFor();
+    await button(page, "Next step").click();
+    assert.equal(await page.locator("#news.fine").count(), 0);
+    await button(page, "Finish the payment").click();
+    await finish(page);
+    assert.equal(await page.locator("#news.fine").count(), 0);
+  }, "#1");
 });
 
 test("with nothing waiting, the power out says so", async () => {
   await visit(DESKTOP, async (page) => {
     await button(page, "Pull the plug").click();
-    assert.equal(
-      await page.locator("#say").textContent(),
-      "The power is out. No write was waiting, so the disk holds what it held at the last sync.",
-    );
+    assert.equal((await said(page))[1], "Everything written was on the disk already. Plug it back in.");
     assert.equal(await page.locator(".blk.choose").count(), 0);
     assert.equal(await page.locator("#shuffle").isHidden(), true);
     await button(page, "Plug it back in").click();
-  }, "#1");
+  }, "#2");
 });
 
 test("choosing on a block with the mouse", async () => {
@@ -279,16 +425,16 @@ test("choosing on a block with the mouse", async () => {
     assert.equal((await picks(page))[0], 1);
     assert.equal(await first.getAttribute("class").then((c) => c.includes("reached")), true);
     assert.match(await first.getAttribute("aria-label"), /A write reached the disk/);
-    assert.match(await first.locator(".badge").textContent(), /written/);
+    assert.match(await first.locator(".badge").textContent(), /^on disk$/);
     await first.click();
     assert.equal((await picks(page))[0], 0);
     assert.equal(await first.getAttribute("class").then((c) => c.includes("kept")), true);
-    await button(page, "All").click();
+    await button(page, "All of them").click();
     assert.ok((await picks(page)).every((p) => p === 1));
-    await button(page, "None").click();
+    await button(page, "None of them").click();
     assert.ok((await picks(page)).every((p) => p === 0));
     await button(page, "Plug it back in").click();
-  }, "#2");
+  }, "#1");
 });
 
 test("choosing on a block with the keyboard", async () => {
@@ -307,7 +453,7 @@ test("choosing on a block with the keyboard", async () => {
     // Blocks that cannot be chosen are skipped by Tab.
     const reachable = await page.evaluate(() => [...document.querySelectorAll(".blk")].filter((b) => b.tabIndex >= 0).length);
     assert.equal(reachable, await page.locator(".blk.choose").count());
-  }, "#2");
+  }, "#1");
 });
 
 test("choosing on a block by touch", async () => {
@@ -320,7 +466,7 @@ test("choosing on a block by touch", async () => {
     assert.equal((await picks(page))[1], 1);
     await blocks.first().tap();
     assert.equal((await picks(page))[0], 0);
-  }, "#2");
+  }, "#1");
 });
 
 test("with the power out the controls and the sectors are in view without scrolling", async () => {
@@ -343,7 +489,7 @@ test("with the power out the controls and the sectors are in view without scroll
     });
     assert.deepEqual([seen.bar, seen.log, seen.data, seen.choose], [true, true, true, true], JSON.stringify(seen));
     assert.ok(seen.logTop >= seen.barBottom, "the sectors are below the bar");
-  }, "#2");
+  }, "#1");
   for (const size of [PHONE, NARROW]) {
     await visit(size, async (page) => {
       await cutEarly(page);
@@ -354,11 +500,11 @@ test("with the power out the controls and the sectors are in view without scroll
       });
       const bar = await page.locator("#bar").boundingBox();
       assert.ok(Math.abs(bar.y + bar.height - size[1]) < 2, "the controls are at the bottom of the screen");
-      for (const id of ["plug-in", "shuffle", "all", "none"]) {
+      for (const id of ["plug-in", "shuffle", "all", "none", "again", "now"]) {
         const box = await page.locator(`#${id}`).boundingBox();
         assert.ok(box.y >= bar.y && box.y + box.height <= size[1], id);
       }
-    }, "#2");
+    }, "#1");
   }
 });
 
@@ -369,32 +515,32 @@ test("fix it: moving the confirmation passes and marks the puzzle solved", async
     await page.locator("#show").waitFor({ state: "visible" });
     assert.match(await page.locator("#check-text").textContent(), /^Found a way to lose a payment, after [\d,]+ tries\.$/);
     // The confirmation goes after the sync of the log.
-    await page.getByRole("button", { name: "Move down: Confirm the payment" }).first().click();
+    await page.getByRole("button", { name: "Move later: Confirm the payment" }).first().click();
     await button(page, "Check it").click();
     await page.waitForFunction(() => /Every confirmed payment survived/.test(document.getElementById("check-text").textContent));
     const text = await page.locator("#check-text").textContent();
     assert.match(text, /^Tried [\d,]+ ways to lose power\. Every confirmed payment survived\. Each payment takes 1 sync\.$/);
     assert.match(await page.locator("#why").textContent(), /The log was still waiting to be written when the payment was confirmed\./);
-    assert.match(await page.locator("#puzzles li").nth(1).textContent(), /solved/);
-    assert.equal(await page.evaluate(() => localStorage.getItem("unplugged.solved")), "[1]");
+    assert.match(await page.locator("#puzzles li").nth(0).textContent(), /solved/);
+    assert.equal(await page.evaluate(() => localStorage.getItem("unplugged.solved")), "[0]");
     const next = page.locator("#next");
     assert.equal(await next.isVisible(), true);
     await next.click();
-    assert.equal(await page.locator("#task-title").textContent(), "Ahead of the log");
-  }, "#2");
+    assert.equal(await page.locator("#task-title").textContent(), "Straight to the file");
+  }, "#1");
 });
 
 test("a repaired design passing shows why, in view", async () => {
   await visit(PHONE, async (page) => {
     await fixIt(page);
-    await page.getByRole("button", { name: "Move down: Confirm the payment" }).first().click();
+    await page.getByRole("button", { name: "Move later: Confirm the payment" }).first().click();
     await button(page, "Check it").click();
     await page.waitForFunction(() => /Every confirmed payment survived/.test(document.getElementById("check-text").textContent));
     await page.waitForFunction(() => {
       const r = document.getElementById("why").getBoundingClientRect();
       return r.top >= 0 && r.top < window.innerHeight;
     });
-  }, "#2");
+  }, "#1");
 });
 
 test("a design that never confirms is refused", async () => {
@@ -405,10 +551,51 @@ test("a design that never confirms is refused", async () => {
     await page.locator("#show").waitFor({ state: "visible" });
     assert.match(await page.locator("#check-text").textContent(), /^Found a payment that is never confirmed, after [\d,]+ tries?\.$/);
     await button(page, "Show me").click();
-    await page.locator("#result.failed").waitFor();
-    assert.equal(await page.locator("#result-text").textContent(), "The payment was never confirmed.");
+    await page.locator("#news.failed").waitFor();
+    assert.deepEqual(await said(page), ["The payment was never confirmed.", "Change the steps and check them again."]);
     assert.equal((await state(page)).power, true);
-  }, "#2");
+  }, "#1");
+});
+
+test("show me a repair puts in steps that pass, for every puzzle", async () => {
+  await visit(DESKTOP, async (page) => {
+    for (let n = 1; n <= 7; n++) {
+      await page.evaluate((h) => (location.hash = h), String(n));
+      await page.waitForFunction((i) => window.unplugged.open === i, n - 1);
+      await fixIt(page);
+      assert.equal(await button(page, "Undo my changes").isDisabled(), true);
+      await button(page, "Show me a repair").click();
+      assert.match(await page.locator("#check-text").textContent(), /\. Press Check it to see whether it holds\.$/);
+      await button(page, "Check it").click();
+      await page.locator("#check-out.passed").waitFor();
+      assert.equal(await page.locator("#why").isVisible(), true);
+      // What is not in the steps of a payment is in view when that is where the mistake is.
+      assert.equal(await page.locator("#more").evaluate((e) => e.open), n > 3, `puzzle ${n}`);
+      await button(page, "Undo my changes").click();
+      assert.equal(await page.locator("#check-out").isHidden(), true);
+    }
+  });
+});
+
+test("the focus goes with a step that is moved, and stays in the controls", async () => {
+  await visit(DESKTOP, async (page) => {
+    const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label") ?? document.activeElement.textContent);
+    await stepTimes(page, 3);
+    await page.locator("#pull").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await focused(), "Plug it back in");
+    await page.keyboard.press("Enter");
+    await page.locator("#news.failed").waitFor();
+    assert.equal(await focused(), "Now fix it");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Move earlier: Sync the log" }).focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await focused(), "Move earlier: Sync the log");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    // At the front it can only go the other way.
+    assert.equal(await focused(), "Move later: Sync the log");
+  }, "#1");
 });
 
 test("a repair that fits only its own payments is refused, and show me plays the other payments", async () => {
@@ -416,7 +603,7 @@ test("a repair that fits only its own payments is refused, and show me plays the
     const found = await page.evaluate(() => {
       const S = window.unplugged;
       for (const [i, p] of S.puzzles.entries()) {
-        const checker = S.engine.checker(p.design, S.puzzles[0].list);
+        const checker = S.engine.checker(p.design, S.list);
         let r;
         do r = checker.run(2000);
         while (r.state === "running");
@@ -424,7 +611,7 @@ test("a repair that fits only its own payments is refused, and show me plays the
       }
       return -1;
     });
-    assert.ok(found >= 0, "a design of the puzzles passes puzzle 1's payments and fails others");
+    assert.ok(found >= 0, "a design of the puzzles passes this one's payments and fails others");
     await fixIt(page);
     await page.evaluate((i) => {
       const S = window.unplugged;
@@ -435,12 +622,11 @@ test("a repair that fits only its own payments is refused, and show me plays the
     const text = await page.locator("#check-text").textContent();
     assert.match(text, /^With other payments: .+ (pays|opens an account for) .+\. Found a way to /);
     await button(page, "Show me").click();
-    await page.locator("#result.failed").waitFor();
+    await page.locator("#news.failed").waitFor();
     const played = await page.evaluate(() => window.unplugged.state.payments.map((p) => p.text));
     const asked = text.match(/^With other payments: (.+)\. Found/)[1].split(", ");
     assert.deepEqual(played, asked);
-    // Adding to the visitor's own list starts again with it.
-  }, "#1");
+  }, "#2");
 });
 
 test("the checker's example plays on the machine", async () => {
@@ -449,46 +635,62 @@ test("the checker's example plays on the machine", async () => {
     await button(page, "Check it").click();
     await button(page, "Show me").waitFor({ state: "visible" });
     await button(page, "Show me").click();
-    await page.locator("#result.failed").waitFor();
-    assert.match(await page.locator("#result").textContent(), /confirmed, and it is gone|There are \d+ coins now|can't be read|never confirmed/);
+    await page.locator("#news.failed").waitFor();
+    assert.match(await page.locator("#say").textContent(), /confirmed, and it is gone|There are \d+ coins now|can't be read|never confirmed/);
   }, "#4");
 });
 
 test("show me how plays an example while breaking it", async () => {
   await visit(DESKTOP, async (page) => {
-    assert.equal(await page.locator("#how").evaluate((e) => e.closest(".actions") !== null), true);
-    assert.equal(await page.locator("#how").evaluate((e) => e.closest("#steps") === null), true);
-    await button(page, "Show me how").click();
-    await page.locator("#result.failed").waitFor();
-    assert.match(await page.locator("#how-text").textContent(), /^Found a way to/);
-    assert.match(await page.locator("#task-text").textContent(), /^Now repair it\./);
-  }, "#7");
+    for (let n = 1; n <= 7; n++) {
+      await page.evaluate((h) => (location.hash = h), String(n));
+      await page.waitForFunction((i) => window.unplugged.open === i, n - 1);
+      await button(page, "Show me how to break it").click();
+      await page.locator("#news.failed").waitFor();
+      assert.match(await page.locator("#how-text").textContent(), /^Found a way to/);
+      assert.equal(await page.locator("#result-fix").isVisible(), true);
+    }
+  });
+});
+
+test("an example says what it does, and stops when the visitor uses a control", async () => {
+  await visit(DESKTOP, async (page) => {
+    await button(page, "Show me how to break it").click();
+    await page.waitForFunction(() => window.unplugged.playing === "settled");
+    assert.match((await said(page))[1], /^(None|\d+) of the \d+ writes reached the disk\.$/);
+    assert.equal(await page.locator("#all").isHidden(), true);
+    assert.equal(await pressNext(page).count(), 0);
+    await button(page, "Start again").click();
+    await page.waitForTimeout(1500);
+    const s = await state(page);
+    assert.deepEqual([s.power, s.steps], [true, 0]);
+    assert.equal(await pressNext(page).textContent(), "Next step");
+  }, "#1", { pace: 300 });
 });
 
 test("the power can be cut during the recovery", async () => {
   await visit(DESKTOP, async (page) => {
     await stepTimes(page, 3);
     await button(page, "Pull the plug").click();
-    await button(page, "Shuffle").click();
-    await button(page, "All").click();
+    await button(page, "At random").click();
+    await button(page, "All of them").click();
     await button(page, "Plug it back in").click();
     assert.equal((await state(page)).task, "recovery");
-    await button(page, "Step").click();
+    await button(page, "Stop").click();
+    await button(page, "Next step").click();
+    assert.equal((await state(page)).task, "recovery");
     await button(page, "Pull the plug").click();
     assert.equal((await state(page)).power, false);
     await button(page, "Plug it back in").click();
-    await button(page, "Run").click();
     await finish(page);
-    const result = page.locator("#result");
-    await result.waitFor({ state: "visible" });
     const s = await state(page);
-    assert.equal(s.verdict.text, await page.locator("#result-text").textContent());
-  }, "#3");
+    assert.equal(s.verdict.text, await page.locator("#say").textContent());
+  }, "#3", { pace: 700 });
 });
 
-test("pulling the plug during Run stops it", async () => {
+test("pulling the plug while the steps go on stops them", async () => {
   await visit(DESKTOP, async (page) => {
-    await button(page, "Run").click();
+    await button(page, "Finish the payment").click();
     assert.equal(await button(page, "Stop").count(), 1);
     await button(page, "Pull the plug").click();
     const s = await state(page);
@@ -496,7 +698,7 @@ test("pulling the plug during Run stops it", async () => {
     assert.ok(s.steps < 4, "it stopped in the middle of the payment");
     await page.waitForTimeout(1200);
     assert.equal((await state(page)).steps, s.steps);
-  }, "#1", { pace: 700 });
+  }, "#2", { pace: 700 });
 });
 
 test("the workbench takes payments, empties the log, and checks the design", async () => {
@@ -517,8 +719,8 @@ test("the workbench takes payments, empties the log, and checks the design", asy
     );
     await button(page, "Check it").click();
     await page.waitForFunction(() => /Every confirmed payment survived/.test(document.getElementById("check-text").textContent));
-    for (let i = 0; i < 3; i++) {
-      await button(page, "Run").click();
+    for (const name of ["Finish the payment", "Finish the payment", "Finish"]) {
+      await button(page, name).click();
       await finish(page);
     }
     assert.equal(await page.locator("#payments li.st-confirmed").count(), 2);
@@ -550,7 +752,7 @@ test("the workbench refuses a payment of nothing, an account of nothing and a ba
     assert.equal(await page.locator("#payments li.none").count(), 1);
     await page.locator("#pay-coins").fill("999");
     await button(page, "Add the payment").click();
-    await button(page, "Run").click();
+    await button(page, "Finish the payment").click();
     await finish(page);
     assert.match(await page.locator("#say").textContent(), /refused/);
     assert.match((await page.locator("#payments li").allTextContents())[0], /refused/);
@@ -562,12 +764,12 @@ test("storage that throws loses only the marks", async () => {
     DESKTOP,
     async (page) => {
       await fixIt(page);
-      await page.getByRole("button", { name: "Move down: Confirm the payment" }).first().click();
+      await page.getByRole("button", { name: "Move later: Confirm the payment" }).first().click();
       await button(page, "Check it").click();
       await page.waitForFunction(() => /Every confirmed payment survived/.test(document.getElementById("check-text").textContent));
-      assert.match(await page.locator("#puzzles li").nth(1).textContent(), /solved/);
+      assert.match(await page.locator("#puzzles li").nth(0).textContent(), /solved/);
     },
-    "#2",
+    "#1",
     {
       first: () => {
         const fail = () => {
@@ -585,17 +787,18 @@ test("a design is changed by moving, adding and removing steps", async () => {
     const count = () => page.locator("#design ol").first().locator("li").count();
     assert.equal(await count(), 3);
     await page.locator("#add-pay").selectOption("sync-log");
-    await page.getByRole("button", { name: "Add the step" }).first().click();
+    await page.getByRole("button", { name: "Add this step" }).first().click();
     assert.equal(await count(), 4);
     await page.getByRole("button", { name: "Remove: Sync the log" }).first().click();
     assert.equal(await count(), 3);
+    await page.locator("#more summary").click();
     await page.locator("#checksums").uncheck();
     assert.equal((await state(page)).total, 200);
-  }, "#1");
+  }, "#2");
 });
 
 for (const [name, size] of [["phone", PHONE], ["narrow", NARROW]]) {
-  test(`${name}: one column, the controls in a bar, steps on one line, nothing cut off`, async () => {
+  test(`${name}: one column, the controls in a bar, a step's buttons beside it, nothing cut off`, async () => {
     await visit(size, async (page) => {
       await noOverflow(page);
       assert.equal(await page.locator("#pick").isVisible(), true);
@@ -603,18 +806,26 @@ for (const [name, size] of [["phone", PHONE], ["narrow", NARROW]]) {
       const bar = await page.locator("#bar").boundingBox();
       assert.ok(Math.abs(bar.y + bar.height - size[1]) < 2, "the controls are at the bottom of the screen");
       await page.locator("#pick").selectOption("1");
-      assert.equal(await page.locator("#task-title").textContent(), "Confirmed too early");
+      assert.equal(await page.locator("#task-title").textContent(), "Straight to the file");
       await noCut(page);
+      // At the end of the page the bar covers nothing but the space left for it.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const [footer, top] = await page.evaluate(() => [
+        document.querySelector("footer ul").getBoundingClientRect().bottom,
+        document.getElementById("bar").getBoundingClientRect().top,
+      ]);
+      assert.ok(footer <= top, `the footer ends at ${footer} and the bar starts at ${top}`);
       await fixIt(page);
+      await page.locator("#more summary").click();
       await noCut(page);
       const lines = await page.evaluate(() =>
-        [...document.querySelectorAll("#design .line")].map((line) => {
+        [...document.querySelectorAll("#steps .flow li")].map((line) => {
           const l = line.getBoundingClientRect();
           const buttons = [...line.querySelectorAll(".edit button")].map((b) => b.getBoundingClientRect());
-          const text = line.firstElementChild.getBoundingClientRect();
+          const text = line.querySelector(".what").getBoundingClientRect();
           return {
             count: buttons.length,
-            small: buttons.some((b) => b.width < 32 || b.height < 32),
+            small: buttons.some((b) => b.width < 34 || b.height < 34),
             tops: new Set(buttons.map((b) => Math.round(b.top))).size,
             inside: buttons.every((b) => b.top >= l.top - 1 && b.bottom <= l.bottom + 1),
             beside: buttons.every((b) => b.left >= text.right - 1),
@@ -623,19 +834,10 @@ for (const [name, size] of [["phone", PHONE], ["narrow", NARROW]]) {
       );
       assert.ok(lines.length > 3);
       for (const l of lines) assert.deepEqual(l, { count: 3, small: false, tops: 1, inside: true, beside: true });
-      await page.locator("#add-pay").scrollIntoViewIfNeeded();
-      await noCut(page);
       await page.evaluate(() => (location.hash = "#workbench"));
       await page.locator("#bench").waitFor({ state: "visible" });
       await noCut(page);
       await noOverflow(page);
-      // At the end of the page the bar still covers the footer.
-      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-      const covered = await page.evaluate(
-        ([x, y]) => document.elementFromPoint(x, y)?.closest("#bar") !== null,
-        [size[0] / 2, size[1] - 4],
-      );
-      assert.equal(covered, true);
     });
   });
 }
@@ -663,7 +865,7 @@ test("the plug is clear of the panels and stays on screen", async () => {
         assert.equal(r.hit, false, `the plug overlaps a panel (out: ${out}, ${size})`);
         assert.ok(r.plug.left >= 0 && r.plug.right <= r.width && r.plug.top >= 0 && r.plug.bottom <= r.height, JSON.stringify(r.plug));
       }
-    }, "#2");
+    }, "#1");
   }
 });
 
@@ -673,7 +875,7 @@ test("on a phone the cord is clear of the text", async () => {
       await page.waitForTimeout(600);
       const over = await page.evaluate(() => {
         const text = document.createRange();
-        const lines = [...document.querySelectorAll("h1, .intro, .picker label")].flatMap((e) => {
+        const lines = [...document.querySelectorAll("h1, .intro, .picker label, .task p, .flow .what")].flatMap((e) => {
           text.selectNodeContents(e);
           return [...text.getClientRects()];
         });
@@ -740,7 +942,7 @@ test("the lights go out with the power, and all text can still be read", async (
     await button(page, "Plug it back in").click();
     await page.waitForTimeout(700);
     assert.ok((await faint()).page > 0.6, "the page is light again");
-  }, "#2");
+  }, "#1");
 });
 
 test("reduced motion still works", async () => {
@@ -776,14 +978,12 @@ for (const [name, size] of [["desktop", DESKTOP], ["phone", PHONE], ["narrow", N
         await tap(page.locator(".blk.choose").nth(1));
         assert.deepEqual((await picks(page)).slice(0, 2), [1, 1]);
         await snap(page, `${name}-2-power-out`, null);
-        await button(page, "None").click();
+        await button(page, "None of them").click();
         await button(page, "Plug it back in").click();
-        await button(page, "Run").click();
-        await finish(page);
-        await page.locator("#result.failed").waitFor();
+        await page.locator("#news.failed").waitFor();
         await snap(page, `${name}-3-after-failure`, phone ? ".task" : "");
         await tap(page.locator("#result-fix"));
-        await page.getByRole("button", { name: "Move down: Confirm the payment" }).first().click();
+        await page.getByRole("button", { name: "Move later: Confirm the payment" }).first().click();
         await button(page, "Check it").click();
         await page.waitForFunction(() => /Every confirmed payment survived/.test(document.getElementById("check-text").textContent));
         await snap(page, `${name}-4-repair-passed`, phone ? "#steps" : "");
@@ -795,7 +995,7 @@ for (const [name, size] of [["desktop", DESKTOP], ["phone", PHONE], ["narrow", N
         await snap(page, `${name}-5-workbench`, phone ? "#bench" : "");
         await noOverflow(page);
       },
-      "#2",
+      "#1",
     );
   });
 }
