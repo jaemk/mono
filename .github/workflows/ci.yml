@@ -34,9 +34,20 @@ jobs:
       # ignores live in .cargo/audit.toml, each with its reason
       - run: cargo audit --deny warnings
 
+  # The tests of a crate share a database, so they run one at a time. nod's take as long as all the
+  # others. tidepool-sim has none, and is in the tidepool job.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: nod
+            tests: cargo test -p nod
+          - part: others
+            tests: cargo test --workspace --exclude nod --exclude tidepool-sim
+    name: test (${{ matrix.part }})
     services:
       postgres:
         image: postgres:18
@@ -75,7 +86,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # both use the same cache, and nod needs less of it
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ matrix.part == 'others' }}
       - run: sudo apt-get update && sudo apt-get install --yes postgresql-client libpq-dev libssl-dev
       - name: cache migrant
         id: migrant
@@ -97,9 +111,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: make test-rust
+      - run: make test-rust TESTS="${{ matrix.tests }}"
       # here for the database; the runner's preinstalled chrome is the browser
-      - run: ./bin/threeway-e2e.sh
+      - if: matrix.part == 'others'
+        run: ./bin/threeway-e2e.sh
         env:
           CHROME: /usr/bin/google-chrome
 
@@ -174,14 +189,34 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - run: cargo test -p tidepool-sim
       - run: make test-tidepool
-      # the runner's preinstalled chrome is the browser
-      - run: ./bin/tidepool-e2e.sh
-        env:
-          CHROME: /usr/bin/google-chrome
       - run: cargo clippy -p tidepool-sim --lib --target wasm32-unknown-unknown -- -D warnings
       - name: the page has the wasm of this source
         run: make tidepool-wasm && git diff --exit-code --stat -- static/tidepool
+
+  tidepool-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # whatever the first leaves out is in the second
+        include:
+          - part: buttons
+            tests: --test-name-pattern=^every button
+          - part: others
+            tests: --test-skip-pattern=^every button
+    name: tidepool-e2e (${{ matrix.part }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/tidepool-e2e.sh "${{ matrix.tests }}"
+        env:
+          CHROME: /usr/bin/google-chrome
 
   docker:
     runs-on: ubuntu-latest
