@@ -4521,7 +4521,11 @@
 
   let saved = null;
   /** The replies the reader saved on GitHub, asked for once (DWEB-155). */
-  const savedReplies = () => (saved ||= ask("/api/replies").catch(() => []));
+  const savedReplies = () => (saved ||= ask("/api/replies").catch(() => {
+    // They are asked for again by what is written in next.
+    saved = null;
+    return [];
+  }));
 
   /** The choice of a saved reply to write in `text`, there once it is written in and there are any. */
   function savedIn(text, chosen, put) {
@@ -4533,11 +4537,12 @@
     } } });
     const holder = el("span", { class: "saved", hidden: true }, icon("reply"), pick);
     text.addEventListener("focus", async () => {
+      if (all.length) return;
       all = await savedReplies();
       pick.replaceChildren(el("option", { value: "" }, "Saved reply"), ...all.map(({ title }, i) => el("option", { value: i }, title)));
       pick.value = "";
       holder.hidden = !all.length;
-    }, { once: true });
+    });
     return holder;
   }
 
@@ -7330,9 +7335,13 @@
     // What was said of a commit comes after its files (DWEB-156).
     const talk = el("div", {});
     if (!range.from) {
-      const read = ask(`${api}/commit/${found.head}`);
-      Promise.all([read, login()]).then(([{ comments }, user]) => {
-        if (!comments || !talk.isConnected) return;
+      const read = async () => {
+        const [{ checks, pulls, comments }, user] = await Promise.all([ask(`${api}/commit/${found.head}`), login()]);
+        if (!talk.isConnected) return;
+        facts.append(...present([pulls.map((pull) => el("a", { href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, `#${pull.number}`)),
+          checks && el("span", {}, "Checks: ", state(checks))]));
+        talk.replaceChildren();
+        if (!comments) return;
         const toLine = (comment) => {
           const i = found.files.findIndex((file) => file.path === comment.path);
           const line = i >= 0 && lineAt(found.files[i].patch, comment.position);
@@ -7351,11 +7360,10 @@
         };
         aim = there;
         there();
-      }, () => {});
-      read.then(({ checks, pulls }) => {
-        facts.append(...present([pulls.map((pull) => el("a", { href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, `#${pull.number}`)),
-          checks && el("span", {}, "Checks: ", state(checks))]));
-      }, () => {});
+      };
+      read().catch((error) => {
+        if (![403, 404].includes(error.status)) talk.replaceChildren(lacking("The checks and comments of this commit could not be read.", read));
+      });
     }
     // One of branches can be made a pull request, or is one (DWEB-80).
     if (range.from && found.commits.length && !/^(HEAD|[0-9a-f]{40})$/.test(range.to)) {

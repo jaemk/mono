@@ -4529,13 +4529,21 @@ test("a reply saved on GitHub is written where the cursor is", async () => {
   pick.value = "0";
   pick.dispatchEvent(new window.Event("change"));
   assert.deepEqual([text.value, text.selectionStart, pick.value], ["So: Thank\nyou!", 13, ""]);
-  // Asked for once for all boxes, and hidden when there are none or they are refused.
+  text.blur();
+  text.focus();
+  await settle(window);
+  assert.equal(asked.filter((what) => what === "GET /api/replies").length, 1);
+  // Hidden when there are none or they are refused, which has them asked for again.
   for (const answer of [[], [502, { error: "no" }]]) {
     const none = await page("/pr/o/r/7", { ...given, "/api/replies": answer });
     const other = none.view.querySelector(".compose");
     other.querySelector("textarea").focus();
     await settle(none.window);
     assert.equal(other.querySelector(".saved").hidden, true);
+    other.querySelector("textarea").blur();
+    other.querySelector("textarea").focus();
+    await settle(none.window);
+    assert.equal(none.asked.filter((what) => what === "GET /api/replies").length, answer.length ? 2 : 1);
   }
 });
 
@@ -7098,6 +7106,23 @@ test("a commit shows what was said of it, and takes a comment", async () => {
   const missing = await page("/commit/o/r/abc1234#commitcomment-9", given);
   await settle(missing.window);
   assert.match(missing.view.querySelector(".missed").textContent, /comment linked to is not shown/);
+  // What could not be read is said, and read again.
+  const at = `/api/repo/o/r/commit/${COMMIT}`;
+  const later = { ...given, [at]: [502, { error: "GitHub did not answer." }] };
+  const failed = await page("/commit/o/r/abc1234", later);
+  await settle(failed.window);
+  assert.match(failed.view.textContent, /The checks and comments of this commit could not be read/);
+  button(failed.view, "Try again").click();
+  await settle(failed.window);
+  assert.match(failed.view.textContent, /GitHub did not answer/);
+  later[at] = { checks: "SUCCESS", pulls: [], comments: { totalCount: 1, nodes: [says(1)] } };
+  button(failed.view, "Try again").click();
+  await settle(failed.window);
+  assert.deepEqual([card(failed.view, "Comments").querySelectorAll(".said").length, /could not be read/.test(failed.view.textContent)], [1, false]);
+  assert.match(failed.view.querySelector(".facts").textContent, /Checks: passed/);
+  const refused = await page("/commit/o/r/abc1234", { ...given, [at]: [404, { error: "Not found" }] });
+  await settle(refused.window);
+  assert.doesNotMatch(refused.view.textContent, /could not be read/);
   const out = await page("/commit/o/r/abc1234", { ...given, "/api/who": { login: "" } });
   await settle(out.window);
   assert.equal(out.view.querySelector("textarea"), null);
