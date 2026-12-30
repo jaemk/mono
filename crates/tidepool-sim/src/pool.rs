@@ -186,12 +186,15 @@ impl Pool {
         self.logic((unix / 60.0).ceil() as i64)
     }
 
-    fn step(&mut self) {
+    /// Works out the next minute. Nobody looks at what was before it unless it is the last one for now.
+    fn step(&mut self, last: bool) {
         let minute = self.minute() + 1;
         let weather = self
             .around
             .weather(self.logic(minute), self.world.seed, minute);
-        self.before.clone_from(&self.world);
+        if last {
+            self.before.clone_from(&self.world);
+        }
         let known = self.log.len();
         self.world.step(&weather, &mut self.log);
         if minute > self.chapter.start {
@@ -202,8 +205,8 @@ impl Pool {
             self.log.truncate(known);
         }
         if let Ok(i) = self.checkpoints.binary_search_by_key(&minute, |c| c.at)
-            && let Some(world) = begin(&self.around, &self.checkpoints[i])
             && !matches!(self.checkpoints[i].start, Start::Carried(_))
+            && let Some(world) = begin(&self.around, &self.checkpoints[i])
         {
             self.before.clone_from(&world);
             self.world = world;
@@ -222,11 +225,11 @@ impl Pool {
             // One earlier, so that `before` is right too.
             self.go_back(goal - 1);
         }
-        for _ in 0..steps {
+        for left in (0..steps).rev() {
             if self.minute() >= goal {
                 break;
             }
-            self.step();
+            self.step(left == 0 || self.minute() + 1 >= goal);
         }
         self.minute() - self.chapter.start
     }

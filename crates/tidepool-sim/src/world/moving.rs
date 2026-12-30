@@ -1,6 +1,8 @@
 //! Getting around, and out of the way.
 
-use super::{DAY, Weather, World, arrivals::PASSABLE, birds::wading, event, inside, nearest};
+use super::{
+    DAY, Weather, World, arrivals::PASSABLE, birds::wading, event, inside, is_hunter, nearest,
+};
 use crate::animal::{Animal, Doing, Kind};
 use crate::log::{Event, What};
 use crate::math::{PI, V2, turn};
@@ -147,8 +149,10 @@ impl World {
     }
 
     pub(super) fn threat(&self, a: &Animal, reach: f32, kinds: &[Kind]) -> Option<V2> {
-        self.animals
+        debug_assert!(kinds.iter().all(|kind| is_hunter(*kind)));
+        self.hunters
             .iter()
+            .map(|i| &self.animals[*i as usize])
             .filter(|b| {
                 kinds.contains(&b.kind())
                     && !b.gone

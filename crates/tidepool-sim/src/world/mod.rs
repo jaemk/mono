@@ -22,7 +22,7 @@ use crate::math::{Rng, V2, hash};
 use crate::rock::{COLUMNS, HEIGHT, ROWS, WIDTH};
 use crate::rules::Trait;
 
-use film::most_film;
+pub(crate) use film::most_film;
 pub use weather::Weather;
 
 use Doing::*;
@@ -51,6 +51,9 @@ pub struct World {
     rng: Rng,
     next_id: u32,
     next_name: u32,
+    /// Where the hunters and the shrimp are in `animals`, only right while the animals act.
+    hunters: Vec<u32>,
+    shrimps: Vec<u32>,
 }
 
 /// In the minutes of the world, for `Pool` to change into those of the clock.
@@ -75,6 +78,14 @@ fn nearest(points: impl Iterator<Item = V2>, to: V2) -> V2 {
     best.1
 }
 
+/// Those that `World::threat` can be asked about.
+fn is_hunter(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Star | Whelk | Crab | ShoreCrab | Lobster | Ochre | Octopus | Aama | Striped | Moray | Fish
+    )
+}
+
 fn inside(p: V2) -> bool {
     (12.0..WIDTH - 12.0).contains(&p.x) && (12.0..HEIGHT - 12.0).contains(&p.y)
 }
@@ -94,9 +105,11 @@ impl World {
             rng: Rng(seed ^ 0x7001),
             next_id: id,
             next_name: 0,
+            hunters: Vec::new(),
+            shrimps: Vec::new(),
         };
         for cell in 0..COLUMNS * ROWS {
-            let most = f32::from(most_film(weather, cell));
+            let most = f32::from(weather.most_film[cell]);
             world.film.push((most * world.rng.range(0.25, 0.6)) as u8);
         }
         for &kind in weather.place.first {
@@ -159,6 +172,7 @@ impl World {
         self.gull(weather, log);
         self.shorebird(weather, log);
         self.spawners(weather, log);
+        self.look_around();
         // Those that get added on the way start with the next minute.
         for i in 0..self.animals.len() {
             if !self.animals[i].gone {
@@ -166,6 +180,20 @@ impl World {
             }
         }
         self.animals.retain(|a| !a.gone);
+    }
+
+    /// Lists those that many others look for. None of them come while the animals act, and all keep
+    /// their places until the end of the minute.
+    fn look_around(&mut self) {
+        self.hunters.clear();
+        self.shrimps.clear();
+        for (i, a) in self.animals.iter().enumerate() {
+            if is_hunter(a.kind()) {
+                self.hunters.push(i as u32);
+            } else if a.kind() == Shrimp {
+                self.shrimps.push(i as u32);
+            }
+        }
     }
 
     fn act(&mut self, i: usize, weather: &Weather, log: &mut Vec<Event>) {

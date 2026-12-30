@@ -1,5 +1,7 @@
 //! What the sky and the sea do in a minute, and what that means for a kind.
 
+use std::rc::Rc;
+
 use super::{DAY, HOUR};
 use crate::animal::{Animal, KINDS, Kind};
 use crate::math::{V2, hash, lerp, smooth, unit};
@@ -17,6 +19,8 @@ pub struct Weather<'a> {
     pub rules: &'a Rules,
     pub logic: &'static Logic,
     pub seed: u64,
+    /// The most algae that each cell can carry.
+    pub most_film: Rc<[u8]>,
     /// Millimeters of water above the rim, 0 when the pool is cut off.
     pub level: f32,
     pub ebbing: bool,
