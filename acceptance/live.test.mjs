@@ -135,18 +135,21 @@ test("the homepage's files load, and a browser checks its copies", async () => {
 const hostTest = HOSTS ? test : test.skip;
 
 const SITES = [
-  "https://kominick.com/komino",
   "https://detente.sh",
   "https://needanod.com",
-  "https://kominick.com/tick",
-  "https://kominick.com/santa-run/2026",
-  "https://kominick.com/flip",
+  "https://jaemk.github.io/mind/",
+  "https://jaemk.github.io/sirene/",
   "https://spotie.app",
   "https://outside.kominick.com",
   "https://kominick.com/strata/",
-  "https://kominick.com/threeway/",
   "https://kominick.com/tidepool/",
   "https://kominick.com/bells/",
+  "https://kominick.com/unplugged/",
+  "https://kominick.com/threeway/",
+  "https://kominick.com/komino",
+  "https://kominick.com/tick",
+  "https://kominick.com/flip",
+  "https://kominick.com/santa-run/2026",
   "https://ip.kominick.com",
 ];
 
@@ -162,7 +165,7 @@ test("the homepage links every site, and each one answers", async () => {
       const resp = await new Client().get(u.pathname, { redirect: "follow" });
       await expectStatus(resp, 200, url);
     } else if (HOSTS) {
-      const resp = await new Client(u.origin).get("/", { redirect: "follow" });
+      const resp = await new Client(u.origin).get(u.pathname, { redirect: "follow" });
       await expectStatus(resp, 200, url);
     }
   }
@@ -461,12 +464,13 @@ test("santa-run serves the 2026 page", async () => {
 // threeway, tidepool, strata (its sign in only when STRATA_ENABLED=true)
 // ---------------------------------------------------------------------------
 
-test("threeway, bells, and tidepool serve their pages and files", async () => {
+test("threeway, bells, tidepool, and unplugged serve their pages and files", async () => {
   const c = new Client();
   for (const [name, title, file, kind] of [
     ["threeway", "Threeway", "app.js", "text/javascript"],
     ["bells", "Bells", "app.js", "text/javascript"],
     ["tidepool", "Quonnie tide pool", "tidepool.wasm", "application/wasm"],
+    ["unplugged", "Unplugged", "unplugged.wasm", "application/wasm"],
   ]) {
     expectRedirect(await c.get(`/${name}`), `/${name}/`, `/${name}`);
     const page = await expectStatus(await c.get(`/${name}/`), 200, name);

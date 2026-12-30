@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Unplugged</title>
+    <meta property="og:title" content="Unplugged" />
+    <meta
+      property="og:description"
+      content="Seven puzzles about a small bank's database: pull the plug at the wrong moment to make it lose money, then repair it."
+    />
+    <meta
+      name="description"
+      content="Seven puzzles about a small bank's database: pull the plug at the wrong moment to make it lose money, then repair it."
+    />
+    <meta name="theme-color" content="#e3e0f3" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%23ff5f1f' d='M6 1h2v5h4V1h2v5h1v4a5 5 0 0 1-4 4.9V19H9v-4.1A5 5 0 0 1 5 10V6h1z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <svg id="cord" aria-hidden="true" focusable="false">
+      <path id="cord-line" />
+    </svg>
+
+    <header class="top">
+      <div class="title">
+        <h1>Unplugged</h1>
+        <p class="intro">
+          A small bank keeps its accounts in a database. Once the database has told a customer that a
+          payment is done, the payment has to be there, even if the power fails a second later. Each
+          of these seven versions has a mistake. Pull the plug at the wrong moment to make it lose
+          money, then repair it.
+        </p>
+      </div>
+      <div id="outlet">
+        <div id="socket" aria-hidden="true"><i></i><i></i></div>
+        <button id="plug" type="button" aria-label="Pull the cord out of the socket">
+          <span class="prongs" aria-hidden="true"><i></i><i></i></span>
+          <span class="body" aria-hidden="true"></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="app" id="app">
+      <nav class="picker" aria-label="Puzzles">
+        <label class="phone-only" for="pick">Puzzle</label>
+        <select id="pick" class="phone-only"></select>
+        <ol id="puzzles"></ol>
+        <button id="workbench-link" type="button" class="pick">Workbench</button>
+      </nav>
+
+      <main class="machine">
+        <section class="task" aria-labelledby="task-title">
+          <h2 id="task-title"></h2>
+          <div class="parts" id="parts" role="group" aria-label="The two parts of the puzzle">
+            <button type="button" id="part-break" aria-pressed="true">1. Break it</button>
+            <button type="button" id="part-fix" aria-pressed="false">2. Fix it</button>
+          </div>
+          <p id="task-text"></p>
+          <div class="row" id="how-row">
+            <button type="button" id="how" class="quiet">Show me how to break it</button>
+            <p id="how-text" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+
+        <section id="steps" aria-labelledby="steps-title">
+          <h2 id="steps-title"></h2>
+          <div id="design"></div>
+          <details id="more" hidden>
+            <summary>The rest of the design</summary>
+            <div id="design-more"></div>
+            <div id="switches" class="switches">
+              <label
+                ><input type="checkbox" id="checksums" /> Checksums on the log's records, to tell
+                whether one is complete</label
+              >
+              <label
+                ><input type="checkbox" id="new-round" /> A new number each time the log starts over,
+                to tell new records from old ones</label
+              >
+            </div>
+          </details>
+          <div class="row" id="check-row" hidden>
+            <button type="button" id="check" class="primary">Check it</button>
+            <button type="button" id="reset-design" class="quiet">Undo my changes</button>
+            <button type="button" id="repair" class="quiet">Show me a repair</button>
+          </div>
+          <div id="check-out" hidden>
+            <progress id="progress" max="1" value="0" aria-label="How far the check is"></progress>
+            <p id="check-text" role="status" aria-live="polite"></p>
+            <div id="why" hidden></div>
+            <div class="row">
+              <button type="button" id="show" class="primary" hidden>Show me</button>
+              <button type="button" id="next" class="primary" hidden>Next puzzle</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="bar" id="bar" aria-label="What is happening, and the controls">
+          <div id="news" class="news" role="status" aria-live="polite">
+            <p id="say"></p>
+            <p id="now"></p>
+          </div>
+          <div class="controls" id="controls">
+            <button type="button" id="result-fix" hidden>Now fix it</button>
+            <button type="button" id="step">Next step</button>
+            <button type="button" id="run">Finish the payment</button>
+            <button type="button" id="pull" class="danger">Pull the plug</button>
+            <button type="button" id="all" hidden>All of them</button>
+            <button type="button" id="none" hidden>None of them</button>
+            <button type="button" id="shuffle" hidden>At random</button>
+            <button type="button" id="plug-in" hidden>Plug it back in</button>
+            <button type="button" id="again" class="quiet">Start again</button>
+          </div>
+        </section>
+
+        <section class="memory" aria-labelledby="memory-title">
+          <div class="head">
+            <h2 id="memory-title">Memory</h2>
+            <p class="about">Where the database works. All of it is gone when the power fails.</p>
+          </div>
+          <div id="memory" class="pages"></div>
+        </section>
+
+        <section class="disk" aria-labelledby="disk-title">
+          <div class="head">
+            <h2 id="disk-title">Disk</h2>
+            <p class="key" id="key-on">
+              <span class="k"><i class="swatch disk"></i> on the disk</span>
+              <span class="k"><i class="swatch hat"></i> written, but may not be on the disk yet</span>
+              <span class="k" id="key-old" hidden
+                ><i class="swatch old"></i> left over from before the log was emptied</span
+              >
+            </p>
+            <p class="key" id="key-out" hidden>
+              <span class="k"><i class="swatch reached"></i> this write reached the disk</span>
+              <span class="k"><i class="swatch kept"></i> this one didn't</span>
+            </p>
+          </div>
+          <div class="head">
+            <h3 id="log-title">Log</h3>
+            <p class="about">
+              Changes, in order. The database reads them when the power comes back.
+              <span id="log-used"></span>
+            </p>
+          </div>
+          <div id="log" class="blocks" role="group" aria-labelledby="log-title"></div>
+          <div class="head">
+            <h3 id="data-title">Data file</h3>
+            <p class="about">All the accounts, a few to a page.</p>
+          </div>
+          <div id="data" class="blocks data" role="group" aria-labelledby="data-title"></div>
+        </section>
+      </main>
+
+      <aside class="side">
+        <section id="bench" aria-labelledby="bench-title" hidden>
+          <h2 id="bench-title">Add payments</h2>
+          <form id="pay-form" autocomplete="off" novalidate>
+            <h3>Pay</h3>
+            <div class="fields">
+              <label>From <input id="pay-from" list="names" maxlength="12" value="Ana" /></label>
+              <label>To <input id="pay-to" list="names" maxlength="12" value="Ben" /></label>
+              <label>Coins <input id="pay-coins" type="number" min="1" max="999" value="5" /></label>
+            </div>
+            <div class="row">
+              <button type="submit" id="add-payment">Add the payment</button>
+              <button type="button" id="add-empty">Empty the log</button>
+            </div>
+            <p id="form-error" role="alert"></p>
+          </form>
+          <form id="open-form" autocomplete="off" novalidate>
+            <h3>Open an account</h3>
+            <div class="fields">
+              <label>Name <input id="open-name" maxlength="12" value="Zed" /></label>
+              <label>Coins <input id="open-coins" type="number" min="1" max="999" value="5" /></label>
+              <label>From <input id="open-from" list="names" maxlength="12" value="Ana" /></label>
+            </div>
+            <div class="row">
+              <button type="submit" id="add-open">Add the account</button>
+            </div>
+            <p id="open-error" role="alert"></p>
+          </form>
+          <datalist id="names"></datalist>
+        </section>
+
+        <section aria-labelledby="payments-title">
+          <h2 id="payments-title">Payments</h2>
+          <ol id="payments" class="payments"></ol>
+        </section>
+
+        <section aria-labelledby="accounts-title">
+          <h2 id="accounts-title">Accounts</h2>
+          <table id="accounts">
+            <caption class="visually-hidden">The accounts and their coins</caption>
+            <tbody></tbody>
+            <tfoot>
+              <tr><th scope="row">Total</th><td id="total"></td></tr>
+            </tfoot>
+          </table>
+        </section>
+      </aside>
+    </div>
+
+    <footer>
+      <h2>Further reading</h2>
+      <ul>
+        <li><a href="https://sqlite.org/wal.html">SQLite's description of its log</a></li>
+        <li><a href="https://sqlite.org/walformat.html">The file format of SQLite's log</a></li>
+        <li>
+          <a href="https://www.postgresql.org/docs/current/runtime-config-wal.html"
+            >The settings of PostgreSQL's log</a
+          >
+        </li>
+      </ul>
+    </footer>
+
+    <div id="tip" role="tooltip" hidden></div>
+  </body>
+</html>

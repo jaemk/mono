@@ -227,7 +227,15 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     startup::run(sites, waiting.clone(), Some("migrations".into()), QUICK)
         .await
         .unwrap();
-    for path in ["/", "/status", "/tick", "/flip", "/threeway/", "/tidepool/"] {
+    for path in [
+        "/",
+        "/status",
+        "/tick",
+        "/flip",
+        "/threeway/",
+        "/tidepool/",
+        "/unplugged/",
+    ] {
         server.get(path).await.assert_status_ok();
     }
     let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/nod"];
@@ -992,25 +1000,31 @@ async fn test_homepage_host() {
         .find(r#"href="https://detente.sh" aria-label="detente web app""#)
         .expect("detente's web app");
     assert!(docs < app);
+    // the sites, in the order of the page
+    let mut above = 0;
     for site in [
-        "https://kominick.com/komino",
         "https://detente.sh",
         "https://needanod.com",
-        "https://kominick.com/tick",
-        "https://kominick.com/santa-run/2026",
-        "https://kominick.com/flip",
+        "https://jaemk.github.io/mind/",
+        "https://jaemk.github.io/sirene/",
         "https://spotie.app",
         "https://outside.kominick.com",
         "https://kominick.com/strata/",
-        "https://kominick.com/threeway/",
         "https://kominick.com/tidepool/",
         "https://kominick.com/bells/",
+        "https://kominick.com/unplugged/",
+        "https://kominick.com/threeway/",
+        "https://kominick.com/komino",
+        "https://kominick.com/tick",
+        "https://kominick.com/flip",
+        "https://kominick.com/santa-run/2026",
         "https://ip.kominick.com",
     ] {
-        assert!(
-            text.contains(&format!(r#"href="{site}" class="card""#)),
-            "{site}"
-        );
+        let place = text
+            .find(&format!(r#"href="{site}" class="card""#))
+            .unwrap_or_else(|| panic!("{site}"));
+        assert!(place > above, "{site}");
+        above = place;
     }
     // every icon the page asks for is on its sheet
     let icons: Vec<&str> = text
@@ -1027,6 +1041,13 @@ async fn test_homepage_host() {
     let place = |id: &str| text.find(&format!("id=\"{id}\"")).unwrap();
     let landing = &text[place("top")..place("projects")];
     assert_eq!(landing.matches("class=\"pill ").count(), 4);
+    // with a way down to each of the two lists
+    for (list, name) in [("projects", "Projects"), ("sites", "Sites")] {
+        assert!(
+            landing.contains(&format!("<a href=\"#{list}\">{name}<svg")),
+            "{list}"
+        );
+    }
     assert!(!landing.contains("class=\"card\"") && !landing.contains("<img"));
     assert!(place("projects") < place("sites") && place("sites") < place("about"));
     // paste is private, so the homepage does not advertise it
@@ -1248,6 +1269,14 @@ async fn test_sites_of_files_serve() {
         ("bells", "Bells", "cabin.woff2", "font/woff2"),
         ("strata", "strata", "strata.wasm", "application/wasm"),
         ("strata", "strata", "data/cached.json", "application/json"),
+        (
+            "unplugged",
+            "Unplugged",
+            "unplugged.wasm",
+            "application/wasm",
+        ),
+        ("unplugged", "Unplugged", "worker.js", "text/javascript"),
+        ("unplugged", "Unplugged", "spline-sans.woff2", "font/woff2"),
     ] {
         let page = server.get(&format!("/{name}/")).await;
         page.assert_status_ok();

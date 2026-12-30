@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js test-tidepool test-bells test-bin tidepool-wasm acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool test-bells test-unplugged test-bin tidepool-wasm unplugged-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
@@ -17,7 +17,7 @@ fmt:
 
 # Everything, with no manual setup: test-db.sh brings its own postgres when
 # none is reachable, and test-js.sh finds node or runs it in docker.
-test: test-rust test-js test-tidepool test-bells test-bin
+test: test-rust test-js test-tidepool test-bells test-unplugged test-bin
 
 # TESTS is a part of them: make test-rust TESTS="cargo test -p nod"
 test-rust: crates/strata/web/node_modules/.package-lock.json
@@ -63,6 +63,26 @@ tidepool-wasm:
 	cargo rustc -p tidepool-sim --profile wasm --lib --crate-type cdylib \
 		--target wasm32-unknown-unknown --locked
 	install -m 644 target/wasm32-unknown-unknown/wasm/tidepool_sim.wasm static/tidepool/tidepool.wasm
+
+# unplugged's page, and that its wasm does the same as the native build. Needs node on PATH.
+test-unplugged:
+	cargo test -p unplugged
+	cargo build -p unplugged
+	node --test 'crates/unplugged/tests/*.test.mjs'
+
+# Build the engine for unplugged's page, with the same compiler and prefixes as tidepool's.
+unplugged-wasm: UNPLUGGED_SYSROOT := $(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc --print sysroot 2>/dev/null)
+unplugged-wasm: UNPLUGGED_COMMIT := $(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc -vV 2>/dev/null | awk '/^commit-hash/ { print $$2 }')
+unplugged-wasm: export RUSTUP_TOOLCHAIN := $(TIDEPOOL_RUST)
+unplugged-wasm: export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS := \
+	--remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
+	--remap-path-prefix=$(UNPLUGGED_SYSROOT)=/rust \
+	--remap-path-prefix=$(UNPLUGGED_SYSROOT)/lib/rustlib/src/rust=/rustc/$(UNPLUGGED_COMMIT) \
+	--remap-path-prefix=$(CURDIR)=/mono
+unplugged-wasm:
+	cargo rustc -p unplugged --profile wasm --lib --crate-type cdylib \
+		--target wasm32-unknown-unknown --locked
+	install -m 644 target/wasm32-unknown-unknown/wasm/unplugged.wasm static/unplugged/unplugged.wasm
 
 # post-deploy checks against the live site (node 22+ on PATH, and chrome or
 # firefox for the browser checks); see acceptance/live.test.mjs for

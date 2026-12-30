@@ -209,15 +209,23 @@ h1 {
 .hero-next {
     position: absolute;
     bottom: 24px;
-    display: grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    color: var(--ink-soft);
+    display: flex;
+    gap: 16px;
 }
-.hero-next:hover { background: var(--line); }
-.hero-next .icon { width: 32px; height: 32px; }
+.hero-next a {
+    display: grid;
+    justify-items: center;
+    width: 104px;
+    padding: 6px 0 2px;
+    border-radius: 12px;
+    color: var(--ink-soft);
+    font-size: 0.95rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-decoration: none;
+}
+.hero-next a:hover { background: var(--line); }
+.hero-next .icon { width: 28px; height: 28px; }
 
 /* Projects and sites */
 .cards {
@@ -359,6 +367,7 @@ div.job > ul { flex: 0 0 100%; }
 
 @media (max-width: 600px) {
     .section { padding: 72px 16px; }
+    .hero-next { bottom: 12px; }
     .card { padding: 18px; }
     .about { grid-template-columns: 1fr; gap: 20px; justify-items: center; text-align: center; }
     .about h2 { text-align: center; }
