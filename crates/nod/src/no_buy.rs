@@ -130,7 +130,7 @@ impl NoBuy {
     }
 
     /// What was bought in it (NOD-39), and for how much.
-    async fn bought(&self, conn: &mut PgConnection, tz: &TimeZone) -> Result<(i64, i64)> {
+    async fn bought(&self, conn: &mut PgConnection, tz: &TimeZone) -> Result<summary::Purchases> {
         let end = self.ended.unwrap_or(self.until(tz)?);
         summary::bought(conn, self.member, self.from(tz)?, end).await
     }
@@ -142,7 +142,7 @@ impl NoBuy {
 
     async fn to_json(&self, conn: &mut PgConnection, me: &Me, tz: &TimeZone) -> Result<Value> {
         let (last, today) = (self.last(tz), self.today(tz));
-        let (buys, cents) = self.bought(conn, tz).await?;
+        let bought = self.bought(conn, tz).await?;
         Ok(json!({
             "id": self.id,
             "member_id": self.member,
@@ -156,8 +156,8 @@ impl NoBuy {
             "day": self.length(today.min(last)).max(0),
             "set_by_me": self.set_by == me.id(),
             "can": self.ended.is_none().then(|| self.can(me, tz)).flatten(),
-            "buys": buys,
-            "spent_cents": cents,
+            "buys": bought.count,
+            "spent_cents": bought.cents,
         }))
     }
 }
@@ -518,8 +518,8 @@ pub async fn sweep(
             .bind(n.member)
             .execute(&mut *conn)
             .await?;
-            let (buys, cents) = n.bought(conn, &tz).await?;
-            let went = outcome(n.length(n.last_on), buys, cents);
+            let bought = n.bought(conn, &tz).await?;
+            let went = outcome(n.length(n.last_on), bought.count, bought.cents);
             let mine = match n.kept(conn, &tz).await? {
                 0 => went.clone(),
                 kept => format!("{went} {} asked for but not spent.", dollars(kept)),

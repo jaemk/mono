@@ -45,8 +45,9 @@
   const WORTH_DAYS = 30;
   // how long after it's marked "bought" can be taken back (NOD-46)
   const UNBUY_MS = 24 * 3600000;
-  // how many days back a small buy can be of (NOD-20)
-  const SMALL_DAYS = 31;
+  // how many days back a small buy (NOD-20) or something bought without
+  // asking (NOD-91) can be of
+  const LOG_DAYS = 31;
   // how much can be asked for before a yes counts (NOD-79)
   const MAX_TODOS = 10;
   // how long typing in the history's search pauses before it's looked for,
@@ -56,6 +57,7 @@
   // what history can be narrowed to, and what it says with none of it
   const OUTCOMES = [
     ["bought", "bought", "Nothing bought."],
+    ["unasked", "without asking", "Nothing bought without asking."],
     ["refused", "turned down", "Nothing turned down."],
     ["withdrawn", "withdrawn", "Nothing withdrawn."],
     ["expired", "approval ended", "No approval ended before it was bought."],
@@ -103,11 +105,11 @@
   // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
     history: "history", stats: "stats", spent: "spent", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
-    connect: "connect an app", agents: "connect an agent", signin: "sign in", start: "start a household", recover: "set a new password" };
+    bought: "already bought", connect: "connect an app", agents: "connect an agent", signin: "sign in", start: "start a household", recover: "set a new password" };
   // the ways in, for someone who isn't in yet
   const WAYS_IN = ["signin", "start", "recover"];
   // the pages `more` leads to (NOD-64)
-  const UNDER_MORE = ["wants", "history", "stats", "spent", "gifts", "goal", "no_buy", "settings", "account", "agents"];
+  const UNDER_MORE = ["wants", "bought", "history", "stats", "spent", "gifts", "goal", "no_buy", "settings", "account", "agents"];
   // the pages for someone without a partner, and those with what is theirs once
   // one left (NOD-76); the rest are between two people
   const ALONE = ["account", "settings", "connect", "agents"];
@@ -351,7 +353,7 @@
     const rest = pathname.slice(base.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/spent": "spent", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/more": "more",
+      "/history": "history", "/stats": "stats", "/spent": "spent", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/bought": "bought", "/more": "more",
       "/connect": "connect", "/agents": "agents", "/sign-in": "signin", "/start": "start", "/recover": "recover" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
@@ -1544,6 +1546,8 @@
         start && !start.rules_set && !kept(RULES_KEY)
           ? setting(`When ${p} asks you`, `over ${dollars(start.partner_ask_over_cents)}, until you change it`, to("/settings", "look")) : null,
         start ? setting("Ask for something", `over ${dollars(start.ask_over_cents)} that you'd buy for yourself`, to("/ask", "ask")) : null,
+        // absent from a server a deploy hasn't reached yet
+        start && start.subs_added === false ? setting("Subscriptions you already have", "no asking needed, and what they cost counts from then on", to("/bought?every=month", "add")) : null,
       ].filter(Boolean);
       if (!rows.length) return null;
       const hide = el("button", { class: "link-btn", type: "button" }, "hide");
@@ -1894,10 +1898,15 @@
       }, button);
     }
 
+    /** When a subscription is paid next, which one that costs nothing until
+     *  then is free until. */
+    function nextPaid(r) {
+      return `${r.paid_cents || r.unasked ? "next paid" : "free until"} ${dayText(r.renews_on)}`;
+    }
+
     /** Subscriptions as a group, with what they cost together (NOD-58). */
     function subsGroup(title, subs) {
-      return group(title, subs.length ? yearText(subs) : null,
-        subs.map((r) => tag(r, r.paid_cents ? `next paid ${dayText(r.renews_on)}` : `free until ${dayText(r.renews_on)}`)));
+      return group(title, subs.length ? yearText(subs) : null, subs.map((r) => tag(r, nextPaid(r))));
     }
 
     /** Whether my request has waited long enough to nudge (NOD-44). */
@@ -1928,7 +1937,7 @@
       // one at a time, so a busy month doesn't push everything else down
       const more = d.worth_due.length - 1;
       const worth = d.worth_due.slice(0, 1).map((r) => el("section", { class: "worth", "aria-label": "Worth it" },
-        el("p", {}, el("b", {}, r.title), r.every ? `, started ${dateText(r.bought_at)}, ${perText(r.renew_cents, r.every)}. Worth it?`
+        el("p", {}, el("b", {}, r.title), r.every ? `, ${r.unasked ? "added" : "started"} ${dateText(r.bought_at)}, ${perText(r.renew_cents, r.every)}. Worth it?`
           : `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. Worth it?`),
         worthPicker(r, false, (body) => {
           say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`, () => act(async () => {
@@ -1973,6 +1982,8 @@
       const boughtFor = (d.bought_for || []).map((r) => tag(r, dateText(r.bought_at)));
       const open = approved.length + toDo.length + waiting.length + cooling.length + parked.length;
       const subs = d.subs || [];
+      const subscribed = subsGroup("Subscriptions", subs);
+      if (subscribed) subscribed.append(el("p", { class: "had" }, nav(BASE + "/bought?every=month", "add one you already have", { class: "link-btn" })));
       return show(
         pageName("Mine"),
         setup,
@@ -1990,7 +2001,7 @@
         group("Sleeping on it", null, cooling),
         group("Later", "not now", parked),
         open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
-        subsGroup("Subscriptions", subs),
+        subscribed,
         group(`${boughtFor.length ? d.bought_for[0].buyer : p} bought for you`, "the last week", boughtFor),
         group("Not this time", "the last week", ended));
     }
@@ -2007,6 +2018,7 @@
         pageName("More"),
         el("nav", { class: "panel", "aria-label": "Looking back and ahead" },
           row("/wants", "Things you want", "a list to keep, without asking"),
+          row("/bought", "Already bought something?", "record it, or add a subscription you have"),
           row("/history", "History", "what was asked for, and how it ended"),
           row("/stats", "Stats", "spending by month and by category"),
           row("/gifts", `Gift ideas for ${p}`, `what ${p} wants, or asked for and didn't buy`),
@@ -2024,6 +2036,8 @@
     /** The answers (NOD-13): why now as it was written, then the rest as
      *  short sentences with what was answered standing out. */
     function answers(r) {
+      // nothing was answered of what was never asked for (NOD-91)
+      if (r.unasked) return r.why ? el("div", { class: "answers" }, el("p", { class: "why" }, r.why)) : null;
       const fact = (before, answer, after) => [before, el("b", {}, answer), after];
       return el("div", { class: "answers" }, el("p", { class: "why" }, r.why),
         el("p", { class: "facts" }, fact("Would be used ", r.use, ". "),
@@ -2087,7 +2101,7 @@
     }
 
     function sub(r, who) {
-      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}asked ${sinceText(r.asked_at)}`);
+      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}${r.unasked ? "added" : "asked"} ${sinceText(r.asked_at)}`);
     }
 
     /** A button to the shop, for a request with a link (NOD-13): green once
@@ -2146,10 +2160,12 @@
     }
 
     /** A field for the day `r` was bought: one from when it was asked for
-     *  until today, which it starts at unless it has one. Null when that
-     *  leaves nothing to pick (NOD-18). */
+     *  until today, which it starts at unless it has one, or as far back as
+     *  it could be recorded from. Null when that leaves nothing to pick
+     *  (NOD-18). */
     function boughtDay(r) {
-      const first = dayAt(Date.parse(r.asked_at));
+      const asked = dayAt(Date.parse(r.asked_at));
+      const first = r.unasked ? addDays(asked, -LOG_DAYS) : asked;
       const today = dayValue(0);
       return first === today ? null : input({ type: "date", name: "bought_on", min: first, max: today, value: r.bought_at ? dayAt(Date.parse(r.bought_at)) : today });
     }
@@ -2489,6 +2505,7 @@
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
+      const unasked = (d.partner_unasked || []).map((r) => tag(r, dateText(r.bought_at)));
       const decided = (d.decided || []).map((r) => {
         const give = r.time_asked && r.can_give_time ? el("button", { class: "btn small yes", type: "button" }, "give more time") : null;
         if (give) give.addEventListener("click", () => act(async () => {
@@ -2507,6 +2524,7 @@
         d.partner_no_buy ? el("section", { class: "group summary" }, noBuyLine(d.partner_no_buy, p)) : null,
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
           : el("p", { class: "empty" }, "Nothing to decide."),
+        group(`${p} bought without asking`, "the last week", unasked),
         group(`${p} is sleeping on`, null, sleeping),
         // some by whoever was here before (NOD-76)
         group((d.decided || []).some((r) => r.decided_by && !r.decided_by.mine) ? "Decided" : "You decided", "open one to change your mind", decided),
@@ -2723,6 +2741,7 @@
         // one typed for all of it stays where it can be seen
         linkField.hidden = many && !link.value.trim();
         if (list) list.parentNode.hidden = many;
+        if (had) had.parentNode.hidden = many;
         const above = many ? items.box : priceField;
         if (most && above.nextSibling !== items.add) above.after(items.add);
         offer();
@@ -2747,7 +2766,7 @@
           el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : again ? "ask again" : `ask ${p}`)));
       full.querySelector("textarea").value = from.why || "";
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
-      const smallDay = input({ type: "date", name: "on", value: dayValue(0), min: dayValue(-SMALL_DAYS), max: dayValue(0) });
+      const smallDay = input({ type: "date", name: "on", value: dayValue(0), min: dayValue(-LOG_DAYS), max: dayValue(0) });
       const small = el("div", { class: "form", id: "small-actions", hidden: true }, field("Bought on", smallDay),
         el("div", { class: "form-actions" }, cancel(), logSmall));
       const month = el("div", { id: "ask-month" });
@@ -2846,9 +2865,14 @@
           await go(BASE + "/wants", true);
         }, list);
       });
+      // bought by now, which has a form of its own that begins with what is
+      // typed here (NOD-91)
+      const had = r ? null : nav(BASE + "/bought?draft=1", "record it", { class: "link-btn", id: "bought-it" });
+      if (had) had.addEventListener("click", keep);
       f.append(editing && r.state === "todo" ? el("p", { class: "wait none", id: "edit-tell" }, `${p} said yes to it as it is, so a change asks ${p} to decide again.`) : "",
         often, items.box, titleField, before, priceField, pays, wait, month,
-        list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "", categories, full, small);
+        list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "",
+        had ? el("p", { class: "not-yet" }, "Already bought it?", had) : "", categories, full, small);
       priceBox.addEventListener("input", update);
       smallDay.addEventListener("input", update);
       categories.addEventListener("change", update);
@@ -2903,20 +2927,128 @@
         const problem = missing(d);
         if (problem) return wrong(...problem);
         return act(async () => {
-          const { id } = await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category,
-            on: earlier(smallDay), want: d.want });
+          await logSmallBuy({ title: d.title, price_cents: d.price_cents, category: d.category, on: earlier(smallDay), want: d.want });
           if (!r) keepDraft(null);
-          say(`Logged ${d.title.trim()}.`, () => act(async () => {
-            await api("POST", `/small-buys/${id}/remove`);
-            if (d.want) await api("POST", `/wants/${d.want}/restore`);
-            say("Not logged after all.");
-            await render();
-          }));
           await go(HOME, true);
         }, logSmall);
       };
       logSmall.addEventListener("click", logIt);
       return f;
+    }
+
+    /** Log a small buy, with a way back (NOD-20). */
+    async function logSmallBuy(s) {
+      const { id } = await api("POST", "/small-buys", s);
+      say(`Logged ${s.title.trim()}.`, () => act(async () => {
+        await api("POST", `/small-buys/${id}/remove`);
+        if (s.want) await api("POST", `/wants/${s.want}/restore`);
+        say("Not logged after all.");
+        await render();
+      }));
+    }
+
+    /** The form to record what I bought without asking (NOD-91), or a
+     *  subscription I already have (NOD-92), which `title`, the page's, says.
+     *  It starts from the fields in `start`, as the ask form keeps them. */
+    function boughtForm(rr, start, heading, back) {
+      const p = partnerName();
+      const f = el("form", { class: "form", id: "bought-form", novalidate: true });
+      const title = input({ name: "title", maxlength: "120", value: start.title });
+      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: start.price });
+      const pays = seg("How often is it paid?", "pays", Object.keys(PAYS), start.pays || "once");
+      const on = input({ type: "date", name: "bought_on", value: dayValue(0), min: dayValue(-LOG_DAYS), max: dayValue(0) });
+      const next = input({ type: "date", name: "next_on", min: dayValue(1), max: dayValue(365) });
+      const link = input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: start.link });
+      const why = el("textarea", { name: "why", maxlength: "500", placeholder: "optional, like why it couldn't wait" });
+      why.value = start.why || "";
+      const titleField = field("What did you buy?", title);
+      const priceField = field("What it cost", el("span", { class: "price-in" }, priceBox));
+      const onField = field("Bought on", on);
+      const nextField = field("Next payment", next, "what you paid before isn't counted");
+      const linkField = field("Link", link);
+      const whyField = field(`Anything to tell ${p}?`, why);
+      const tell = el("div", { class: "wait", id: "bought-tell", "aria-live": "polite" });
+      const month = el("div", { id: "ask-month" });
+      const save = el("button", { class: "btn yes", type: "submit" }, "save");
+      const every = () => PAYS[picked(f, "pays")] || null;
+      const isSmall = () => {
+        const cents = parseDollars(priceBox.value);
+        return cents !== null && !every() && cents <= rr.mine.ask_over_cents;
+      };
+      const categories = seg("Category", "category", rr.categories ? rr.categories.mine : CATEGORIES, start.category);
+      // a no-buy counts what was bought in it (NOD-74)
+      const inNoBuy = () => onNoBuy(rr.no_buy) && (on.value || dayValue(0)) >= rr.no_buy.first_on;
+      const update = () => {
+        const [cents, sub, small] = [parseDollars(priceBox.value), every(), isSmall()];
+        const counts = `It counts toward your spending${inNoBuy() ? ", and as bought in your no-buy" : ""}.`;
+        heading.textContent = sub ? "A subscription you already have" : "Already bought";
+        titleField.querySelector("span").textContent = sub ? "What is it?" : "What did you buy?";
+        title.setAttribute("placeholder", sub ? "e.g. music streaming" : "e.g. mechanical keyboard");
+        priceField.querySelector("span").textContent = sub ? `What it costs a ${sub}` : "What it cost";
+        onField.hidden = Boolean(sub);
+        nextField.hidden = !sub;
+        // a small buy is logged without them
+        linkField.hidden = small;
+        whyField.hidden = small;
+        tell.className = small ? "wait small" : sub ? "wait none" : "wait";
+        tell.replaceChildren(...(small ? [el("b", {}, `${dollars(rr.mine.ask_over_cents)} or under`), ` doesn't need asking. ${counts}`]
+          : sub ? [el("b", {}, "No asking needed"), ` for one you already have. ${p} is told, and it counts from the next payment on.`]
+            : [el("b", {}, `${p} is told`), ` that you bought it without asking. ${counts}`]));
+        save.textContent = small ? "log as a small buy" : sub ? "add it" : "save";
+        month.replaceChildren(...[cents === null || sub ? null : withThis("", ...countsOn(on.value, rr.allowance, rr.buys), cents)].filter(Boolean));
+      };
+      f.append(titleField, priceField, pays, onField, nextField, tell, month, categories, linkField, whyField,
+        el("div", { class: "form-actions" }, nav(back, "cancel", { class: "btn quiet" }), save));
+      f.addEventListener("input", update);
+      f.addEventListener("change", update);
+      update();
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const [cents, sub, small] = [parseDollars(priceBox.value), every(), isSmall()];
+        const url = cleanLink(link.value);
+        const problem = !title.value.trim() ? [sub ? "Say what it is." : "Say what you bought.", title]
+          : cents === null ? [sub ? "Type what it costs, like 15 or 15.99." : "Type what it cost, like 32 or 31.99.", priceBox]
+            : sub && !next.value ? ["Pick the day of its next payment.", next]
+              : !picked(f, "category") ? ["Pick a category.", categories]
+                : url === null && !small ? ["Paste a web address, or leave the link blank.", link] : null;
+        if (problem) return wrong(...problem);
+        const want = Number(start.want) || undefined;
+        const bought = { title: title.value, price_cents: cents, category: picked(f, "category"), want };
+        return act(async () => {
+          let to = HOME;
+          if (small) {
+            await logSmallBuy({ ...bought, on: earlier(on) });
+          } else {
+            const v = await api("POST", "/requests/record", { ...bought, link: url || undefined, why: why.value,
+              ...(sub ? { every: sub, next_on: next.value } : { bought_on: earlier(on) }) });
+            say(sub ? `Added ${v.title}.` : `Saved. ${p} will be told.`, () => act(async () => {
+              await api("POST", `/requests/${v.id}/not-bought`);
+              if (want) await api("POST", `/wants/${want}/restore`);
+              say("Removed.");
+              await go(HOME, true);
+            }));
+            if (!sub) to = `${BASE}/r/${v.id}`;
+          }
+          if (start.kept) keepDraft(null);
+          await go(to, true);
+        }, save);
+      });
+      return f;
+    }
+
+    /** Something I bought without asking, or with `?every=month` a
+     *  subscription I already have; with `?draft=1` it's what was typed in the
+     *  ask form. */
+    async function boughtPage(route) {
+      const rr = await load("/rules");
+      if (!rr) return undefined;
+      const draft = route.params.get("draft") ? readDraft() : null;
+      const every = route.params.get("every");
+      const start = draft ? { ...draft, kept: true } : { pays: Object.keys(PAYS).find((k) => PAYS[k] && PAYS[k] === every) };
+      const back = draft ? `${BASE}/ask${draft.want ? `?want=${encodeURIComponent(draft.want)}` : ""}` : every ? HOME : BASE + "/more";
+      const heading = el("h1", { class: "lede" });
+      const f = boughtForm(rr, start, heading, back);
+      return show(nav(back, "back", { class: "back" }), heading, f);
     }
 
     /** A new ask: empty, for something I want, from what another app shared,
@@ -2978,9 +3110,9 @@
           return (r.approved_cents !== r.price_cents ? `approved up to ${perText(r.approved_cents, r.every)}` : "approved")
             + `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`;
         case "bought":
-          if (r.every) return r.cancelled_at ? endedMeta(r) : r.paid_cents ? `next paid ${dayText(r.renews_on)}` : `free until ${dayText(r.renews_on)}`;
+          if (r.every) return r.cancelled_at ? endedMeta(r) : nextPaid(r);
           if (r.buyer_id) return `${boughtByMe(r) ? `you bought it for ${r.requester}` : `${r.buyer} bought it for ${r.mine ? "you" : r.requester}`}, ${dateText(r.bought_at)}`;
-          return `bought for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
+          return `bought ${r.unasked ? "without asking " : ""}for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
         case "returned":
           return `returned ${dateText(r.ended_at)}, ${dollars(r.actual_cents)} back`;
         case "refused":
@@ -3070,6 +3202,9 @@
         case "bought":
           if (d.every) return [`${who} started it at ${perText(d.actual_cents, d.every)}${d.first_on ? `, first paid ${dayText(d.first_on)}` : ""}`];
           return [`${who} bought it for ${dollars(d.actual_cents)}${d.on ? ` on ${dayText(d.on)}` : ""}${d.return_by ? `, to return by ${dayText(d.return_by)}` : ""}`];
+        case "recorded":
+          if (d.every) return [`${who} added it, a subscription ${who === "You" ? "you" : "they"} already had, at ${perText(d.price_cents, d.every)}, next paid ${dayText(d.next_on)}`];
+          return [`${who} bought it for ${dollars(d.price_cents)}${d.on ? ` on ${dayText(d.on)}` : ""}, without asking`];
         case "corrected":
           return [`${who} corrected ${[d.actual_cents ? `what it cost, from ${dollars(d.from_cents)} to ${dollars(d.actual_cents)}` : null,
             d.day ? `the day it was bought, from ${dayText(d.from_day)} to ${dayText(d.day)}` : null].filter(Boolean).join(", and ")}`];
@@ -3136,7 +3271,16 @@
         return post("withdraw", {}, b, toward(r) ? `Withdrawn. ${toward(r)}.` : "Withdrawn.");
       });
       const again = nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn" });
-      const notBought = (b) => post("not-bought", {}, b, r.every ? "Not started after all." : "Not bought after all.");
+      const notBought = (b) => {
+        if (!r.unasked) return post("not-bought", {}, b, r.every ? "Not started after all." : "Not bought after all.");
+        // it was never asked for, so nothing is left of it
+        if (win.confirm && !win.confirm(`Remove ${r.title}? It goes as if you never added it.`)) return undefined;
+        return act(async () => {
+          await api("POST", `/requests/${r.id}/not-bought`);
+          say(`Removed ${r.title}.`);
+          await go(HOME, true);
+        }, b);
+      };
       // on a partner's request, where I stand if I buy it for them (NOD-59)
       const mine = { allowance: r.my_allowance, buys: r.my_buys };
       let buy = null;
@@ -3242,7 +3386,7 @@
           out.append(bought, withdraw, drawer);
         } else if (r.state === "bought" && r.every) {
           subActions(r, out, extras, button, post);
-          if (now() - Date.parse(r.ended_at) < UNBUY_MS) extras.append(button("not started after all", "small quiet", notBought));
+          if (now() - Date.parse(r.ended_at) < UNBUY_MS) extras.append(button(r.unasked ? "I don't have it after all" : "not started after all", "small quiet", notBought));
         } else if (r.state === "bought") {
           if (boughtByMe(r)) boughtActions();
         } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
@@ -3394,7 +3538,7 @@
         el("h1", { class: "name" }, r.title),
         sub(r, r.mine ? null : r.requester),
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
-        r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
+        r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.unasked ? `${r.mine ? "you" : "they"} already had it, ` : ""}${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
         open || r.state === "approved" ? insteadOf(r) : null,
         // said where it's decided on, or bought (NOD-74)
         (open || r.state === "approved") && onNoBuy(r.no_buy)
@@ -3901,6 +4045,7 @@
           "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
           "Mark what you had to do first as done.",
           "Mark things bought, not bought, or returned, correct what they cost or when you bought them, say whether they were worth it, and look after your subscriptions.",
+          "Note what you bought without asking, or a subscription you already have.",
           "Log and change small buys, and keep your list of things you want and what you're saving for.",
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
           "Look through your history, your stats, and each payment behind them, and find and mark gift ideas.",
@@ -4210,8 +4355,8 @@
       const day = dateText(r.state === "bought" ? r.bought_at : r.ended_at);
       switch (r.state) {
         case "bought":
-          if (r.every) return r.cancelled_at ? `cancelled ${dateText(r.cancelled_at)}` : `started ${day}`;
-          return `bought ${r.buyer_id ? `by ${boughtByMe(r) ? "you" : r.buyer} ` : ""}${day}`;
+          if (r.every) return r.cancelled_at ? `cancelled ${dateText(r.cancelled_at)}` : `${r.unasked ? "added" : "started"} ${day}`;
+          return `bought ${r.buyer_id ? `by ${boughtByMe(r) ? "you" : r.buyer} ` : ""}${day}${r.unasked ? ", without asking" : ""}`;
         case "returned":
           return `returned ${day}`;
         case "refused":
@@ -4312,7 +4457,7 @@
       const boughtFor = (d.bought_for || []).map((r) => tag(r, endedMeta(r)));
       const small = d.small_buys.map((s) => smallRow(s, who === "me"));
       return [
-        group("Asked", null, d.requests.map((r) => tag(r, endedMeta(r)))),
+        group(outcome === "unasked" ? "Bought without asking" : "Asked", null, d.requests.map((r) => tag(r, endedMeta(r)))),
         more.requests ? older() : null,
         group(`Bought for ${who === "me" ? p : "you"}`, `counted as ${who === "me" ? "yours" : `${p}'s`}`, boughtFor),
         more.bought_for ? older() : null,
@@ -4348,7 +4493,7 @@
       const title = input({ name: "title", maxlength: "120", value: s.title });
       const priceBox = input({ name: "price", inputmode: "decimal", value: priceInput(s.price_cents) });
       // it may be of longer ago than one can be logged for
-      const [was, first] = [dayAt(Date.parse(s.at)), dayValue(-SMALL_DAYS)];
+      const [was, first] = [dayAt(Date.parse(s.at)), dayValue(-LOG_DAYS)];
       const day = input({ type: "date", name: "on", value: was, min: was < first ? was : first, max: dayValue(0) });
       // absent from a server a deploy hasn't reached yet
       const names = rr.categories ? rr.categories.mine : CATEGORIES;
@@ -4575,8 +4720,10 @@
         t.approved += m.approved;
         t.refused += m.refused;
         t.withdrawn += m.withdrawn;
+        // absent from a server a deploy hasn't reached yet
+        t.unasked += m.unasked || 0;
         return t;
-      }, { approved: 0, refused: 0, withdrawn: 0 });
+      }, { approved: 0, refused: 0, withdrawn: 0, unasked: 0 });
       const total = decided.approved + decided.refused + decided.withdrawn;
       const chart = spentChart(name, s.months, label, who);
       const table = quiet ? null : el("table", { class: "stats" },
@@ -4586,8 +4733,8 @@
           el("th", { scope: "row" }, m.bought_cents || m.small_cents || m.kept_cents ? nav(spentPath(who, { month: m.month }), label(m.month)) : label(m.month)),
           el("td", {}, whole(m.bought_cents)), el("td", {}, whole(m.small_cents)), el("td", {}, whole(m.kept_cents))))));
       return el("section", { class: "group" }, el("h2", {}, name),
-        el("p", { class: "sub" }, total ? `In the last year: ${decided.approved} approved, ${decided.refused} turned down, ${decided.withdrawn} withdrawn.`
-          : "Nothing decided in the last year."),
+        el("p", { class: "sub" }, (total ? `In the last year: ${decided.approved} approved, ${decided.refused} turned down, ${decided.withdrawn} withdrawn`
+          : "Nothing decided in the last year") + (decided.unasked ? `, ${decided.unasked} bought without asking.` : ".")),
         // the chart says most of what the table does
         chart, chart && table ? el("details", { class: "by-month" }, el("summary", {}, "month by month"), table) : table,
         s.categories.length ? el("table", { class: "stats" },
@@ -4615,7 +4762,7 @@
       const what = [d.category ? `on ${d.category}` : "", d.month ? `in ${monthText(d.month)}` : ""].filter(Boolean).join(" ");
       const title = mine ? `Spent ${what}` : `What ${partnerName()} spent ${what}`;
       const payment = (p) => {
-        const about = [d.category ? null : p.category, dateText(p.at), p.kind === "small" ? "small buy" : p.kind === "renewal" ? "renewed" : p.sub ? "started" : null,
+        const about = [d.category ? null : p.category, dateText(p.at), p.kind === "small" ? "small buy" : p.kind === "renewal" ? "renewed" : p.sub ? "started" : p.unasked ? "without asking" : null,
           p.for ? `for ${mine ? p.for : "you"}` : null].filter(Boolean).join(", ");
         return p.kind === "small" ? smallRow({ ...p, price_cents: p.cents }, mine, about) : requestRow(p, about);
       };
@@ -4797,6 +4944,7 @@
       mine: minePage,
       decide: decidePage,
       ask: askPage,
+      bought: boughtPage,
       request: requestPage,
       settings: settingsPage,
       account: accountPage,

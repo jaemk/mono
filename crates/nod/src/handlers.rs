@@ -9,7 +9,7 @@ use crate::hearing::{self, Hearing, Quiet};
 use crate::households;
 use crate::items;
 use crate::no_buy;
-use crate::purchases::{self, Correction, SmallBuy, SmallEdit};
+use crate::purchases::{self, Correction, Record, SmallBuy, SmallEdit};
 use crate::requests::{self, Bought, Decision, Draft, Worth};
 use crate::rules::{self, Rules};
 use crate::todos;
@@ -1040,6 +1040,19 @@ pub async fn create_request(
     request_response(&state, &me, jar, id).await
 }
 
+/// Record something bought without asking, or a subscription they already had
+/// (NOD-91, NOD-92).
+pub async fn record(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Json(req): Json<FromWant<Record>>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let id = purchases::record(&state.db, &me, &req.it, req.want).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
 pub async fn get_request(
     AxumState(state): AxumState<State>,
     jar: Browser,
@@ -1194,8 +1207,11 @@ pub async fn not_bought(
     Json(_): Json<Empty>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    requests::not_bought(&state.db, &me, id).await?;
+    let there = requests::not_bought(&state.db, &me, id).await?;
     state.kick();
+    if !there {
+        return Ok((jar, Json(json!({ "removed": true }))).into_response());
+    }
     request_response(&state, &me, jar, id).await
 }
 

@@ -216,7 +216,7 @@ its cooling off (NOD-11) if that is longer. A price edit (NOD-15) keeps that wai
 during it. The partner can skip the wait (NOD-17) for something they need. What was asked before it began
 goes on as usual, and both `decide` and the request's page say that the requester is on a no-buy. A
 purchase at or under `ask over` can still be logged, and the ask form says that it counts as bought during
-the no-buy. An approval that would end during it, or within 7 days after, lasts until 7 days after it, so it
+the no-buy, as does the form for what was bought without asking (NOD-91). An approval that would end during it, or within 7 days after, lasts until 7 days after it, so it
 hurries nobody. Subscriptions renew as usual.
 
 Only the partner can end one early. A member can call off one they set for themselves until it begins, and
@@ -283,7 +283,8 @@ A request moves through these states:
 
 `decide_after` is the asked time plus the wait (NOD-11), or the end of a no-buy if that is later (NOD-74);
 a request whose `decide_after` has passed moves from cooling to waiting within a minute, and one with no
-wait starts in waiting.
+wait starts in waiting. What was bought without asking (NOD-91) and a subscription they already had (NOD-92)
+are in bought from the start.
 
 ### NOD-15
 Until it is approved or refused (while cooling, waiting, todo, or parked) the requester can edit every
@@ -309,8 +310,9 @@ and it counts toward nothing. The owner adds, edits, and removes; the message sh
 an `undo`, which works for 30 days. The very same thing already on the list isn't added again. Each
 shows when it was added, newest first, with a button to its shop.
 
-`ask for it` opens the ask form with what is known filled in, the note as why now; sending it, or
-logging it as a small buy, takes it off the list, and undoing the small buy puts it back. A half-written
+`ask for it` opens the ask form with what is known filled in, the note as why now; sending it, logging
+it as a small buy, or recording it as bought (NOD-91) takes it off the list, and undoing either of the last
+two puts it back. A half-written
 one (NOD-42) stays tied to the list. The form for a new ask can add what is typed so far, which needs only
 a title, to the list instead of asking, also for what another app shared (NOD-41).
 
@@ -407,6 +409,21 @@ notified of what it was and what it is, and of what they approved when it is ove
 the price slack. Both are in the history, and what was counted before is counted as corrected. A
 subscription's price and next payment are changed instead (NOD-55).
 
+### NOD-91
+What a member bought without asking, that they should have asked for, can be recorded so that it counts:
+its title, price, category, the day it was bought (up to 31 days ago), and, if they like, a link and
+something to tell their partner. It is bought from the start, nobody decides on it, and the partner is
+notified. It counts toward the allowance, the purchase limit, a no-buy, and the stats like any purchase, and
+the recap (NOD-50), the history (NOD-63), and the stats (NOD-36, NOD-90) say that it wasn't asked for.
+`decide` lists the partner's from the last 7 days. The rest is as for any purchase: a return day (NOD-61),
+"worth it?" (NOD-24), returning it (NOD-46), and correcting it (NOD-89), to a day up to 31 days before it was
+recorded. For 24 hours after it was recorded it can be taken back. Nothing was asked for, so that removes it,
+after asking, and the partner is notified, unless quiet hours still hold what they were to hear of it (NOD-51).
+
+The form for it is under `more`, and the ask form leads to it with what is typed so far. A price at or under
+`ask over` makes it one for a small buy (NOD-20). The very same thing recorded again within 5 minutes is the
+same purchase and not a second one.
+
 ### NOD-61
 Marking a purchase bought can say the last day to return it, from tomorrow to a year out. Whoever paid
 for it (NOD-59) can set, change, or clear that day on its page for as long as it is bought, and both
@@ -491,6 +508,14 @@ is in the history.
 `mine` lists the member's subscriptions after their open requests, the next to be paid first, with
 what they cost a year together. `decide` lists the partner's the same way, last.
 
+### NOD-92
+A subscription the member already has is added without asking for it, with what it costs, however little,
+how often it is paid, and the day of its next payment, up to a year out. What was paid before isn't known and
+isn't counted, and adding it is no purchase (NOD-39). Its payments count from the next one on, and it goes on
+like any other (NOD-55 to NOD-58), with the price it was added at as the approved one. The partner is notified.
+For 24 hours it can be taken back as in NOD-91. The form is that of NOD-91, for something paid monthly or
+yearly. The subscriptions on `mine` and "getting started" (NOD-71) lead to it.
+
 ## Small buys
 
 ### NOD-20
@@ -512,7 +537,8 @@ fills in the title, price, and category as it was last logged, to change or log.
 ### NOD-21
 Either member can comment on any request, in any state, at most 1000 characters. Every state
 change, edit, decision, and comment is kept in the request's history in order, with who and when,
-and through which app if an agent did it (NOD-67). History is never edited or deleted. A comment
+and through which app if an agent did it (NOD-67). History is never edited, and is deleted only with what was
+recorded and taken back (NOD-91). A comment
 being written is kept until it is sent, for as long as the app stays open, whatever else is done or
 looked at meanwhile.
 
@@ -520,7 +546,8 @@ looked at meanwhile.
 The history page lists a member's ended requests, what they bought for the other (NOD-59), and small
 buys, newest first, 100 of each, with `show older` under each that has more, up to 2,000. Typing in its
 search box narrows all three to titles, those of a request's items (NOD-84) included, with every word typed, in any order and ignoring case. A choice next to it shows
-only what was bought, turned down, withdrawn, or returned, whose approval ended, or small buys. What is looked for
+only what was bought, bought without asking (NOD-91), turned down, withdrawn, or returned, whose approval ended,
+or small buys. What is looked for
 is in the page's address, so going back returns to it, and it carries over between the two members'
 histories.
 
@@ -553,7 +580,8 @@ approved, and what this one would make it.
 Money not spent is the price of refused, withdrawn, and expired requests (for an expired one, its
 approved amount), and what returned ones cost, in the period each ended. Requests linked by asking
 again (NOD-16) count once, by the last one in the chain: its price if it ended in one of those,
-nothing if it was bought or is still open. Parked requests count as nothing until they end. The api calls it `kept`; the interface says
+nothing if it was bought or is still open. Parked requests count as nothing until they end, and what was bought
+without asking (NOD-91) counts as nothing when it is returned. The api calls it `kept`; the interface says
 `asked for but not spent`.
 
 ### NOD-62
@@ -612,6 +640,8 @@ A member is notified, unless they turned that off (NOD-88), when:
 - their partner joined the household, or left it (NOD-76)
 - their partner took back a decision on their request (NOD-40)
 - a partner's request was bought: the actual price, and the approved one if it differs
+- their partner bought something without asking (NOD-91), or added a subscription they already had (NOD-92), or
+  took either back
 - their partner nudged them (NOD-44)
 - their request's cooling off ended, or it came back from later, asking whether they still want it
   (NOD-47)
@@ -646,7 +676,7 @@ request back from later, a no-buy that begins or is over, "still using it?", and
 A member can turn off notifications by topic in settings, for all their devices and households:
 requests (asked, edited, nudged, or done with their to-dos, and more time asked for), answers
 (decisions on their own requests, and what the partner bought for them), comments, purchases (the
-partner's, their returns and corrections, and changes to their subscriptions), reminders (a wait
+partner's, asked for or not, their returns and corrections, and changes to their subscriptions), reminders (a wait
 that ended, an approval about to end, "worth it?", "still using it?", and "keeping it?"), the
 monthly recap, and rules (with categories and no-buys). All are on until turned off. What is turned
 off is not kept for later. What the pages show is the same. Notifications about the account, someone
@@ -691,8 +721,8 @@ history. The button is on the home page and on the request's page.
 
 ### NOD-50
 At 9:00 on the 1st, by the household's time zone, each member is sent a recap of their own last
-month: what they spent (NOD-22), how many purchases that was, small buys included, how much of it went
-to subscriptions (NOD-55), what was asked for
+month: what they spent (NOD-22), how many purchases that was, small buys included, and how many of them were made
+without asking (NOD-91), how much of it went to subscriptions (NOD-55), what was asked for
 but not spent (NOD-23), and how many purchases they rated in it with their average rating (NOD-24). It
 leaves out what there was none of, and isn't sent for a month with nothing in it. It is sent once; one
 missed while the server was down goes out as late as the 7th, between 9:00 and 22:00. A tap opens the
@@ -764,8 +794,8 @@ notifications on or off for a device:
 | `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo` | the member's own requests |
 | `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
-| `mark_bought`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, or didn't after all |
-| `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
+| `mark_bought`, `record_purchase`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, asked for or not (NOD-91), or didn't after all |
+| `add_subscription`, `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
 | `log_small_buy`, `edit_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
 | `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
 | `notification_settings`, `set_quiet_hours`, `set_notification_topic` | the member's quiet hours (NOD-51) and what they are notified of (NOD-88) |
@@ -812,7 +842,7 @@ against the limit, for each that is set, each a bar with what is approved and no
 part of its own; and the member's requests grouped as approved (go buy, with time left), to do first (NOD-79, with
 each to-do to tick), waiting on
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
-(parked, with the date), subscriptions (NOD-58), what <partner> bought for them in the last 7 days (NOD-59), and not this time (refused or expired in the last 7 days and not asked
+(parked, with the date), subscriptions (NOD-58) with a link to add one they already have (NOD-92), what <partner> bought for them in the last 7 days (NOD-59), and not this time (refused or expired in the last 7 days and not asked
 again). What happens soonest comes first in each open group, and what ended last in the last one.
 Each group hides when empty. A request opens from anywhere on it but its buttons. An approved one says
 where it is sold and has a button that opens the shop, if it has a link, and one to say it was
@@ -822,13 +852,14 @@ bought, which opens its page at what it cost. One waiting, cooling, or parked ha
 Someone who has never asked for anything sees "getting started" at the top of `mine` for the first 14
 days after there are two of them: installing the app while the browser offers it, turning on
 notifications on this device, looking at the rules they set for <partner> (until they change them or
-open settings), and asking for something, with the amounts each of them asks over. Anyone else sees
+open settings), asking for something, with the amounts each of them asks over, and adding the subscriptions they
+already have (until they add one; NOD-92). What was recorded and not asked for doesn't count as asking. Anyone else sees
 only the row for notifications, on a device that can get them and doesn't. Before the partner joins,
 the invite page has that row, to hear when they do. `hide` puts the list away on that device, per
 member.
 
 ### NOD-64
-`more` lists the other pages, each with a line on what it holds: things you want (NOD-65), history, stats (NOD-36), gift ideas,
+`more` lists the other pages, each with a line on what it holds: things you want (NOD-65), what was already bought (NOD-91), history, stats (NOD-36), gift ideas,
 saving for something (NOD-62), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
 name. Each of them has its name at the top, under `back`. Without a partner, the invite page links to settings and the account instead, and after one left
 (NOD-76) to the other pages that are the member's own.
@@ -836,7 +867,7 @@ name. Each of them has its name at the top, under `back`. Without a partner, the
 ### NOD-32
 `decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link, items (NOD-84),
 category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the to-dos done for it with a `not done yet` (NOD-79), the last thing said (NOD-45), the partner's allowance and
-purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
+purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them are what the partner bought without asking in the last 7 days (NOD-91), and their cooling requests,
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
 one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
 partner's approved, todo (NOD-79, with how much is done), and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
@@ -849,7 +880,7 @@ which, marks it, and goes to it; the rules form (NOD-35) does the same with a va
 
 ### NOD-42
 A half-written new ask is kept on the device, per member, and is there when the ask form is opened
-again, with a way to start over. Sending, logging, or cancelling it forgets it. Something shared to
+again, with a way to start over. Sending it, logging it, recording it as bought (NOD-91), or cancelling it forgets it. Something shared to
 the app starts a new one. Edits and asking again are not kept (NOD-60).
 
 ### NOD-60
@@ -875,7 +906,8 @@ notifications for this device, the household time zone, and the account (NOD-9).
 
 ### NOD-36
 Stats show, per month for the last 12 months: bought (subscription payments included), not spent
-(NOD-23), and small buys for each member; how many requests were approved, refused, and withdrawn;
+(NOD-23), and small buys for each member; how many requests were approved, refused, and withdrawn, and
+how much was bought without asking (NOD-91);
 spend by category; and the average "worth it?" rating by category. Once two months have spending, a
 column chart shows each month's, bought and small buys together, from the first with any (at least
 the last 6 months). Tapping a column says its amount, and the table of months is folded away under
