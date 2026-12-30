@@ -444,6 +444,11 @@ button:disabled {
 
 .task > p {
   margin: 0;
+  grid-column: 1;
+}
+
+.bench .task > p {
+  grid-column: 1 / -1;
 }
 
 #how-row {
@@ -800,7 +805,11 @@ input:not([type="checkbox"]) {
   padding: 0 8px;
 }
 
-/* The disk. */
+/* The disk. How many blocks go in a row depends on how wide it is. */
+
+.machine > section.disk {
+  container-type: inline-size;
+}
 
 .disk .head ~ .head {
   margin-top: 10px;
@@ -862,6 +871,25 @@ input:not([type="checkbox"]) {
   --pages: 6;
   grid-template-columns: repeat(var(--pages), minmax(0, 1fr));
   gap: 6px 10px;
+}
+
+@container (max-width: 700px) {
+  .blocks {
+    --cols: 8;
+  }
+  .blocks.data {
+    --pages: 4;
+  }
+}
+
+@container (max-width: 460px) {
+  .blocks {
+    --cols: 6;
+  }
+  .blocks.data {
+    --pages: 3;
+    gap: 6px 8px;
+  }
 }
 
 .pg {
@@ -959,8 +987,17 @@ input:not([type="checkbox"]) {
   cursor: pointer;
 }
 
+/* a write that was lost */
 .blk.choose.kept {
   border: 2px dashed var(--cord);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+}
+
+.blk.choose.kept .badge {
+  background: transparent;
+  color: var(--ink);
 }
 
 .blk.choose.reached {
@@ -988,8 +1025,9 @@ input:not([type="checkbox"]) {
 
 .payments li {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 10px;
+  gap: 0 10px;
   padding: 4px 6px;
   border-bottom: 1px solid var(--rule);
 }
@@ -1000,6 +1038,15 @@ input:not([type="checkbox"]) {
 
 .payments li .state {
   text-align: right;
+  font-size: 0.85rem;
+}
+
+.payments li .what {
+  flex: 1 1 60%;
+}
+
+.payments li .why {
+  flex: 1 1 100%;
   font-size: 0.85rem;
 }
 
@@ -1112,6 +1159,15 @@ footer ul {
   pointer-events: none;
 }
 
+/* With room for them, the payments and the accounts stay beside the machine. */
+
+@media (min-width: 801px) {
+  body:not(.bench) .side {
+    position: sticky;
+    top: 8px;
+  }
+}
+
 /* A narrower page. */
 
 @media (max-width: 1100px) {
@@ -1130,6 +1186,12 @@ footer ul {
   }
   #pick {
     width: 100%;
+  }
+}
+
+@media (max-width: 960px) {
+  .task {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1177,9 +1239,6 @@ footer ul {
   .machine > section,
   .side > section {
     padding: 8px;
-  }
-  .task {
-    grid-template-columns: minmax(0, 1fr);
   }
   .parts button {
     flex: 1;
@@ -1301,13 +1360,6 @@ footer ul {
   footer {
     padding: 8px 20px 24px;
   }
-  .blocks {
-    --cols: 6;
-  }
-  .blocks.data {
-    --pages: 3;
-    gap: 6px 8px;
-  }
 }
 
 @media (max-width: 360px) {
@@ -1337,10 +1389,15 @@ footer ul {
     content: "\2713";
     font-size: 0.7rem;
   }
+  .kept .badge::after {
+    content: "\2715";
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
   }

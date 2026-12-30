@@ -524,7 +524,7 @@ impl Machine {
                 self.disk.write(File::Log, 0, log::header(self.round));
                 self.end = 1;
                 format!(
-                    "Started the log over with a new header, round {}.",
+                    "Started the log over with a new header, number {}.",
                     self.round
                 )
             }

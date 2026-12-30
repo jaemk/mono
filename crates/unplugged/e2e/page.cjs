@@ -17,6 +17,8 @@ const TYPES = {
 };
 
 const DESKTOP = [1440, 900];
+/** Where the machine is narrow and its columns are still beside each other. */
+const BETWEEN = [[1180, 800], [1024, 768], [820, 1180]];
 const PHONE = [390, 844];
 const NARROW = [320, 700];
 
@@ -288,7 +290,10 @@ test("the log shows its used sectors and the data file its pages as pairs", asyn
   await visit(DESKTOP, async (page) => {
     const log = await page.locator("#log .blk").count();
     assert.ok(log >= 12 && log % 12 === 0 && log < 40, `${log} sectors of the log are shown`);
-    assert.match(await page.locator("#log-used").textContent(), /^\d+ of 40 blocks are in use\.$/);
+    assert.equal(await page.locator("#log-used").textContent(), "1 of 40 blocks is in use.");
+    await stepTimes(page, 1);
+    assert.equal(await page.locator("#log-used").textContent(), "4 of 40 blocks are in use.");
+    await button(page, "Start again").click();
     const pages = await page.locator("#data .pg").count();
     assert.ok(pages >= 1 && pages < 32);
     assert.equal(await page.locator("#data .pg .blk").count(), 2 * pages);
@@ -319,6 +324,17 @@ test("the log shows its used sectors and the data file its pages as pairs", asyn
   });
 });
 
+test("the rows of the log are full after the window gets narrower", async () => {
+  await visit(DESKTOP, async (page) => {
+    const blocks = () => page.locator("#log .blk").count();
+    assert.equal(await blocks(), 12);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForFunction(() => document.querySelectorAll("#log .blk").length === 8);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelectorAll("#log .blk").length === 6);
+  });
+});
+
 test("a puzzle can be opened from the address, and the address follows the puzzle", async () => {
   await visit(DESKTOP, async (page) => {
     assert.equal(await page.locator("#task-title").textContent(), "Ahead of the log");
@@ -337,7 +353,7 @@ test("a block shows what it holds on focus", async () => {
     await block.focus();
     const tip = page.locator("#tip");
     await tip.waitFor({ state: "visible" });
-    assert.match(await tip.textContent(), /^Data file sector 2\. On the disk: .*Ana 30/);
+    assert.match(await tip.textContent(), /^Data file, block 3\. On the disk: .*Ana 30/);
     await page.keyboard.press("Escape");
     await tip.waitFor({ state: "hidden" });
   });
@@ -419,7 +435,7 @@ test("choosing on a block with the mouse", async () => {
     assert.equal(await dim.getAttribute("tabindex"), "-1");
     assert.equal(await dim.getAttribute("aria-disabled"), "true");
     const first = blocks.first();
-    assert.match(await first.getAttribute("aria-label"), /^Log sector \d+\. Nothing reached the disk: .*Press to let a write reach the disk/);
+    assert.match(await first.getAttribute("aria-label"), /^Log, block \d+\. Nothing reached the disk, which holds: Empty\. Press to let a write reach the disk: Start of a record/);
     assert.deepEqual((await picks(page)).slice(0, 2), [0, 0]);
     await first.click();
     assert.equal((await picks(page))[0], 1);
@@ -429,12 +445,132 @@ test("choosing on a block with the mouse", async () => {
     await first.click();
     assert.equal((await picks(page))[0], 0);
     assert.equal(await first.getAttribute("class").then((c) => c.includes("kept")), true);
+    assert.match(await first.locator(".badge").textContent(), /^lost$/);
     await button(page, "All of them").click();
     assert.ok((await picks(page)).every((p) => p === 1));
     await button(page, "None of them").click();
     assert.ok((await picks(page)).every((p) => p === 0));
     await button(page, "Plug it back in").click();
   }, "#1");
+});
+
+test("with the power out each block says what was written, whether it is lost or not", async () => {
+  await visit(DESKTOP, async (page) => {
+    await stepTimes(page, 2);
+    const written = await page.locator(".blk.pend .txt").allTextContents();
+    assert.ok(written.includes("Commit"), written.join(" | "));
+    await button(page, "Pull the plug").click();
+    const texts = () => page.locator(".blk.choose .txt").allTextContents();
+    assert.deepEqual(await texts(), written);
+    assert.deepEqual(new Set(await page.locator(".blk.choose .badge").allTextContents()), new Set(["lost"]));
+    assert.equal(await page.locator("#log-used").textContent(), "");
+    await button(page, "All of them").click();
+    assert.deepEqual(await texts(), written);
+    assert.deepEqual(new Set(await page.locator(".blk.choose .badge").allTextContents()), new Set(["on disk"]));
+  }, "#4");
+});
+
+test("records from before the log was emptied are pale, also when the database can't tell them apart", async () => {
+  for (const hash of ["#6", "#7"]) {
+    await visit(DESKTOP, async (page) => {
+      const old = () => page.locator("#log .blk.old").count();
+      for (const name of ["Finish the payment", "Finish the payment"]) {
+        await button(page, name).click();
+        await finish(page);
+      }
+      assert.equal(await old(), 0);
+      assert.equal(await page.locator("#key-old").isHidden(), true);
+      const { used } = await state(page);
+      await button(page, "Finish").click();
+      await finish(page);
+      assert.equal(await old(), used - 1);
+      assert.equal(await page.locator("#key-old").isVisible(), true);
+      await stepTimes(page, 1);
+      assert.equal(await old(), used - (await state(page)).used);
+    }, hash);
+  }
+});
+
+test("a page in memory says whether it is in the data file", async () => {
+  const changed = (page) => page.locator("#memory .page.dirty").count();
+  await visit(DESKTOP, async (page) => {
+    assert.equal(await changed(page), 0);
+    // This version writes payments to the data file.
+    await stepTimes(page, 1);
+    assert.equal(await changed(page), 0);
+  }, "#2");
+  await visit(DESKTOP, async (page) => {
+    await stepTimes(page, 4);
+    assert.equal(await changed(page), 1);
+  }, "#1");
+});
+
+test("the payments and the accounts stay in view beside the machine", async () => {
+  for (const size of [DESKTOP, BETWEEN[1]]) {
+    await visit(size, async (page) => {
+      await cutEarly(page);
+      await page.waitForTimeout(700);
+      assert.ok(await page.evaluate(() => window.scrollY > 0));
+      for (const id of ["payments", "accounts"]) {
+        const box = await page.locator(`#${id}`).boundingBox();
+        assert.ok(box.y >= 0 && box.y + box.height <= size[1], `${id} at ${box.y}, ${size}`);
+      }
+    }, "#1");
+  }
+});
+
+test("the page is as short after the workbench as it was before", async () => {
+  for (const size of [DESKTOP, PHONE]) {
+    await visit(size, async (page) => {
+      const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+      const go = async (hash) => {
+        await page.evaluate((h) => (location.hash = h), hash);
+        await page.waitForFunction((h) => window.unplugged.open === (h === "workbench" ? "bench" : Number(h) - 1), hash);
+      };
+      const before = await height();
+      await go("workbench");
+      assert.ok((await height()) > before);
+      await go("1");
+      assert.equal(await height(), before);
+    }, "#1");
+  }
+});
+
+test("the title of the task is clear of its text", async () => {
+  for (const size of [DESKTOP, ...BETWEEN, PHONE]) {
+    for (const hash of ["#1", "#workbench"]) {
+      await visit(size, async (page) => {
+        const title = await page.locator("#task-title").boundingBox();
+        const text = await page.locator("#task-text").boundingBox();
+        assert.ok(text.y >= title.y + title.height, `${hash} ${size}`);
+        assert.ok(text.width > 0.5 * (await page.locator(".task").boundingBox()).width, `${hash} ${size}`);
+      }, hash);
+    }
+  }
+});
+
+test("the last puzzle leads to the workbench, and says when all are solved", async () => {
+  const solve = async (page) => {
+    await fixIt(page);
+    await button(page, "Show me a repair").click();
+    await button(page, "Check it").click();
+    await page.locator("#check-out.passed").waitFor();
+  };
+  await visit(DESKTOP, async (page) => {
+    await solve(page);
+    assert.equal(await page.locator("#why .all").count(), 0);
+    await button(page, "Open the workbench").click();
+    assert.equal(await page.locator("#task-title").textContent(), "Workbench");
+  }, "#7");
+  await visit(
+    DESKTOP,
+    async (page) => {
+      await solve(page);
+      assert.match(await page.locator("#why .all").textContent(), /^You have solved all seven\./);
+    },
+    "#3",
+    { first: () => localStorage.setItem("unplugged.solved", "[0,1,3,4,5,6]") },
+  );
 });
 
 test("choosing on a block with the keyboard", async () => {
@@ -565,7 +701,7 @@ test("show me a repair puts in steps that pass, for every puzzle", async () => {
       await fixIt(page);
       assert.equal(await button(page, "Undo my changes").isDisabled(), true);
       await button(page, "Show me a repair").click();
-      assert.match(await page.locator("#check-text").textContent(), /\. Press Check it to see whether it holds\.$/);
+      assert.match(await page.locator("#check-text").textContent(), /\. Press Check it to see whether it works\.$/);
       await button(page, "Check it").click();
       await page.locator("#check-out.passed").waitFor();
       assert.equal(await page.locator("#why").isVisible(), true);
@@ -755,7 +891,8 @@ test("the workbench refuses a payment of nothing, an account of nothing and a ba
     await button(page, "Finish the payment").click();
     await finish(page);
     assert.match(await page.locator("#say").textContent(), /refused/);
-    assert.match((await page.locator("#payments li").allTextContents())[0], /refused/);
+    assert.equal(await page.locator("#payments li .state").first().textContent(), "refused");
+    assert.equal(await page.locator("#payments li .why").first().textContent(), "Ana has only 30 coins.");
   }, "#workbench");
 });
 
@@ -895,9 +1032,10 @@ test("on a phone the cord is clear of the text", async () => {
 });
 
 test("a block has room for a name and its coins", async () => {
-  for (const size of [DESKTOP, PHONE]) {
+  for (const size of [DESKTOP, ...BETWEEN, PHONE]) {
     await visit(size, async (page) => {
       await page.evaluate(() => document.fonts.ready);
+      await stepTimes(page, 3);
       const cut = await page.evaluate(() =>
         [...document.querySelectorAll(".blk .txt > span")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent),
       );

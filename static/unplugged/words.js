@@ -21,13 +21,13 @@ export const BENCH =
 
 /** What each repair changes. */
 export const REPAIR = [
-  "The log is synced before the payment is confirmed now.",
-  "The payment goes to the log now, with a commit record, and is confirmed after a sync. The data file is written later, when the log is emptied.",
-  "Nothing goes to the data file during a payment now. It is written later, when the log is emptied.",
-  "The records in the log have checksums now.",
-  "The data file is synced before the log starts over now.",
-  "The log gets a new number each time it starts over now.",
-  "The log is synced after it starts over now.",
+  "The log is now synced before the payment is confirmed.",
+  "Each payment now goes to the log, with a commit record, and is confirmed after a sync. The data file is written later, when the log is emptied.",
+  "A payment no longer writes to the data file. That happens later, when the log is emptied.",
+  "The records in the log now have checksums.",
+  "The data file is now synced before the log starts over.",
+  "The log now gets a new number each time it starts over.",
+  "The log is now synced after it starts over.",
 ];
 
 export const WHY = [
@@ -39,6 +39,9 @@ export const WHY = [
   "The log is written over from the start, and older records stay behind the new ones. SQLite changes two numbers in the log's header each time so that it can tell them apart.",
   'The new header did not reach the disk, so the old records counted again, and some of them had been written over. SQLite syncs the header for this reason. Its source says that otherwise "an out-of-order write following a WAL restart could result in database corruption".',
 ];
+
+export const ALL_SOLVED =
+  "You have solved all seven. On the workbench you can add payments of your own and try other orders of the steps.";
 
 /** In the first puzzle, what to do after each step of a payment. */
 const GUIDE = {
