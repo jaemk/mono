@@ -12,8 +12,8 @@ primary_region = "sjc"
   PORT = "8080"
   STATE_FILE = "/data/state.json"
   TZ_SHOWN = "America/New_York"
-  # a domain that Resend sends for
-  ALERT_FROM = "Watch <watch@notifications.needanod.com>"
+  # a domain that Resend sends for, and that RESEND_API_KEY may send from
+  ALERT_FROM = "Watch <watch@notifications.kominick.com>"
 
 [mounts]
   source = "state"
