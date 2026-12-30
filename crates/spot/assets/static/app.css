@@ -243,11 +243,13 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 /* history */
 .history {
   display: grid;
-  grid-template: "chart most" auto "latest most" 1fr "setting setting" auto / 1.3fr 1fr;
+  grid-template: "chart latest" "songs most" "setting setting" / 1fr 1fr;
   gap: 2rem;
 }
 .chart { grid-area: chart; }
 .latest { grid-area: latest; }
+.latest .button { margin-top: 1rem; }
+.songs { grid-area: songs; }
 .most { grid-area: most; }
 .history > * { min-width: 0; }
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; }
@@ -281,6 +283,24 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 .rows .name, .rows .by { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rows .by { grid-row: 2; color: var(--muted); font-size: 0.9rem; }
 .rows .when, .rows .rank { color: var(--muted); }
+.rows.ranked .by { grid-column: 2; }
+/* a song's name is a button, and its whole row can be pressed */
+.rows li:has(button) { position: relative; }
+.rows button {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+}
+.rows button::after { content: ""; position: absolute; inset: 0; }
+.rows li:hover button { text-decoration: underline; text-underline-offset: 0.2em; }
+.rows button:focus-visible { outline: none; }
+.rows button:focus-visible::after { outline: 2px solid var(--loop); outline-offset: -2px; border-radius: 0.3rem; }
+.rows button[aria-current] { color: var(--loop); font-weight: 600; }
 .empty { margin: 0; }
 .setting { grid-area: setting; }
 .setting label { display: inline-flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; font-weight: 600; cursor: pointer; }
@@ -310,6 +330,6 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 @media (max-width: 40rem) {
   .band { height: 4.5rem; margin-top: 1.5rem; }
   .track { grid-template-columns: 4.5rem 1fr; gap: 1rem; min-height: 4.5rem; }
-  .history { grid-template: "chart" "latest" "most" "setting" / 1fr; }
+  .history { grid-template: "chart" "latest" "songs" "most" "setting" / 1fr; }
   .welcome .primary { display: block; text-align: center; }
 }

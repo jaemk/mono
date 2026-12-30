@@ -132,7 +132,8 @@
     for (const id of [
       "art", "at", "axis-from", "back", "band", "count", "day-note", "days", "device", "artists",
       "end", "end-here", "end-less", "end-more", "fwd", "handle-end", "handle-start", "loop-span",
-      "loop-toggle", "minutes", "notice", "pips", "recent", "region", "save-note", "save-plays", "scrub", "start",
+      "loop-toggle", "minutes", "notice", "pips", "recent", "region", "save-note", "save-plays", "scrub",
+      "songs", "start",
       "start-here", "start-less", "start-more", "title", "toggle", "top", "total",
     ]) el[id] = $(id);
 
@@ -175,10 +176,13 @@
     // when Spotify takes calls again, after it said there were too many
     let heldUntil = 0;
 
-    async function spotify(method, path, params) {
+    async function spotify(method, path, params, body) {
       const url = `${PLAYER}${path}?${new win.URLSearchParams(params)}`;
-      const send = async () =>
-        win.fetch(url, { method, headers: { Authorization: `Bearer ${await getToken()}` }, signal: limit() });
+      const send = async () => {
+        const headers = { Authorization: `Bearer ${await getToken()}` };
+        if (body) headers["Content-Type"] = "application/json";
+        return win.fetch(url, { method, headers, body: body && JSON.stringify(body), signal: limit() });
+      };
       let res = await send();
       if (res.status === 401) {
         // it ran out early; the next one is fresh
@@ -240,11 +244,11 @@
     let settled = 0;
 
     /** Send a command. The page already shows what it will do. */
-    async function command(path, params = {}) {
+    async function command(path, params = {}, { body, device = song.device } = {}) {
       out += 1;
       try {
-        const id = song.device && song.device.id;
-        await spotify("PUT", path, id ? { ...params, device_id: id } : params);
+        const id = device && device.id;
+        await spotify("PUT", path, id ? { ...params, device_id: id } : params, body);
         settled = time() + SETTLE_MS;
       } catch (e) {
         // it didn't happen, so the next answer is right
@@ -292,6 +296,47 @@
       }
     }
 
+    // the song that was picked from a list and whether Spotify took it, until
+    // it says what is playing
+    let starting = null;
+
+    /** Where to play when nothing is: a device that has Spotify open. */
+    async function idleDevice() {
+      const { devices = [] } = (await spotify("GET", "/devices")) || {};
+      const usable = devices.filter((d) => d.id && !d.is_restricted);
+      if (!usable.length) throw new Refused("Spotify isn't open on any device. Open it, then pick the song again.");
+      return usable.find((d) => d.is_active) || usable[0];
+    }
+
+    /** Play a song from a list, from its beginning. */
+    async function startSong(uri) {
+      if (starting && starting.uri === uri && !starting.sent) return;
+      if (loop.active) stopLoop();
+      const pick = { uri, sent: false };
+      starting = pick;
+      paintCurrent();
+      let refused = false;
+      await act(async () => {
+        try {
+          const device = song.device || (await idleDevice());
+          // another one was picked meanwhile
+          if (starting !== pick) return;
+          await command("/play", {}, { body: { uris: [uri] }, device });
+          pick.sent = true;
+          // see it as soon as an answer counts
+          win.clearTimeout(pollTimer);
+          pollTimer = win.setTimeout(poll, SETTLE_MS + 100);
+        } catch (e) {
+          refused = true;
+          if (starting === pick) starting = null;
+          paintCurrent();
+          throw e;
+        }
+      });
+      // the lists are far below the notice on a phone
+      if (refused) el.notice.scrollIntoView({ block: "center" });
+    }
+
     // ---- now playing -----------------------------------------------------
 
     /** Take in what Spotify says is playing. */
@@ -322,6 +367,8 @@
         else if (!song.playing) stopLoop("Stopped looping: it was paused in Spotify.");
         else scheduleBack();
       }
+      if (starting && starting.sent) starting = null;
+      paintCurrent();
       paintDevice();
       paintTransport();
       tick();
@@ -596,7 +643,7 @@
 
     let historyAt = 0;
 
-    /** Load the three lists. One that fails leaves what it showed before. */
+    /** Load the chart, the lists, and the setting. One that fails leaves what it showed before. */
     function history() {
       historyAt = time();
       const tz = encodeURIComponent(win.Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -610,6 +657,7 @@
       return Promise.all([
         load(`/spot/api/summary?days=${HISTORY_DAYS}&tz=${tz}`, paintDays, "days"),
         load(`/spot/api/recent?days=${HISTORY_DAYS}&limit=${RECENT}`, paintRecent, "recent"),
+        load("/spot/api/songs", paintSongs, "songs"),
         load("/spot/api/top", paintTop, "top"),
         loadSetting(),
       ]);
@@ -671,16 +719,41 @@
       el[box].replaceChildren(note);
     }
 
-    /** A row of a list, from its class names and texts. */
-    function row(parts) {
+    /** A row of a list, from its class names and texts. With a `song`, its name
+     * is a button that plays it. */
+    function row(parts, song) {
       const li = doc.createElement("li");
       for (const [name, text] of parts) {
-        const span = doc.createElement("span");
-        span.className = name;
-        span.textContent = text;
-        li.append(span);
+        const press = song && name === "name";
+        const part = doc.createElement(press ? "button" : "span");
+        part.className = name;
+        part.textContent = text;
+        if (press) {
+          part.type = "button";
+          part.dataset.uri = `spotify:track:${song.spotify_id}`;
+          part.setAttribute("aria-label", `Play ${song.name} by ${song.artist_names.join(", ")}`);
+        }
+        li.append(part);
       }
       return li;
+    }
+
+    /** Put songs in a list, leaving the keyboard on the one it was on. */
+    function fill(box, rows) {
+      const held = el[box].contains(doc.activeElement) && doc.activeElement.dataset.uri;
+      el[box].replaceChildren(...rows);
+      paintCurrent();
+      const again = held && [...el[box].querySelectorAll("button")].find((b) => b.dataset.uri === held);
+      if (again) again.focus({ preventScroll: true });
+    }
+
+    /** Mark the song that plays, or is about to, in the lists. */
+    function paintCurrent() {
+      const current = starting ? starting.uri : song.id;
+      for (const button of doc.querySelectorAll(".rows button")) {
+        if (button.dataset.uri === current)button.setAttribute("aria-current", "true");
+        else button.removeAttribute("aria-current");
+      }
     }
 
     function paintDays({ summary }) {
@@ -743,8 +816,22 @@
         empty("recent", "No songs yet.");
         return;
       }
-      el.recent.replaceChildren(
-        ...recent.map((p) => row([["name", p.name], ["by", p.artist_names.join(", ")], ["when", when(p.played_at)]])),
+      fill(
+        "recent",
+        recent.map((p) => row([["name", p.name], ["by", p.artist_names.join(", ")], ["when", when(p.played_at)]], p)),
+      );
+    }
+
+    function paintSongs({ songs }) {
+      if (!songs.length) {
+        empty("songs", "No songs yet.");
+        return;
+      }
+      fill(
+        "songs",
+        songs.map((s, i) =>
+          row([["rank", i + 1], ["name", s.name], ["by", s.artist_names.join(", ")], ["when", plays(s.count)]], s),
+        ),
       );
     }
 
@@ -853,6 +940,12 @@
         else startLoop();
       });
       el["save-plays"].addEventListener("change", saveSetting);
+      for (const list of ["recent", "songs"]) {
+        el[list].addEventListener("click", (e) => {
+          const button = e.target.closest("button");
+          if (button) startSong(button.dataset.uri);
+        });
+      }
 
       // the color is read from the cover's pixels
       el.art.crossOrigin = "anonymous";

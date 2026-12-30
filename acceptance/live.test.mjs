@@ -269,7 +269,7 @@ test("spot shows strangers what it is, and keeps the api for whoever signed in",
   for (const path of ["/spot/static/app.js", "/spot/static/app.css", "/spot/favicon.ico"]) {
     await expectStatus(await c.get(path), 200, path);
   }
-  for (const path of ["current", "top", "recent", "summary", "token", "settings"]) {
+  for (const path of ["current", "top", "recent", "summary", "token", "settings", "songs"]) {
     expectRedirect(await c.get(`/spot/api/${path}`), /\/spot\/login\?redirect=\/spot/, path);
   }
 });

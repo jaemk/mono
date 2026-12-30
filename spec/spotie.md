@@ -13,7 +13,7 @@ the same. Looking at the page saves nothing. The scripts and styles are under `/
 `GET /` on spotie.app redirects to `/spot`.
 
 ### SPOT-2
-Each route under `/spot/api` but `token` and `settings` also exists without the `api` part, as it did before the
+Each route under `/spot/api` but `token`, `settings`, and `songs` also exists without the `api` part, as it did before the
 page used them. A request for a user's data without a session is redirected (307) to `/spot/login`, which the
 page takes for being signed out. A failure answers 500 with `{"error": ...}` and no details, which
 are logged.
@@ -71,6 +71,8 @@ be read is skipped.
 ### SPOT-10
 - `GET /spot/api/current`: the last play and whether it is still going, or 404 with none
 - `GET /spot/api/top`: the 10 most played artists of all time, with a count
+- `GET /spot/api/songs`: the 10 most played songs of all time, with a count, the one heard last first
+  among equals
 - `GET /spot/api/recent?days=<n>&limit=<n>`: plays, latest first, of 7 days by default
 - `GET /spot/api/summary?days=<n>&tz=<zone>`: plays per day, latest first, without the days that had
   none. A play counts for the day it started on in `tz`, an IANA zone, or UTC
@@ -132,7 +134,7 @@ A bar per day for 14 days, by the days of the browser's time zone. Pointing at a
 names it with its count; otherwise the total shows.
 
 ### SPOT-21
-The last 5 songs with when they were played, and the most played artists.
+The last 5 songs with when they were played, the most played songs, and the most played artists.
 
 ### SPOT-22
 It is loaded again every minute while the page is visible. A part that fails to load keeps what it
@@ -143,6 +145,16 @@ A `Save the songs I play` box under the history turns saving on and off for the 
 next poll on. Turning it off keeps what was saved, and turning it on doesn't add what was played
 before. The box is disabled until its state is known. A change that fails is taken back, and the page
 says so.
+
+### SPOT-25
+Pressing a song in the last songs or the most played ones plays that one song from its beginning, on
+the device Spotify is on. With none, it plays on one that has Spotify open and can be controlled, and
+the page says so when there is no such device. A loop ends. The song that plays, or was just pressed,
+is marked in both lists. The player shows it once Spotify does. When it can't be started, the reason
+is scrolled into view.
+
+### SPOT-26
+`Open Spotify`, under the last songs, opens Spotify (`https://open.spotify.com/`) for everything else.
 
 ## Installing
 
