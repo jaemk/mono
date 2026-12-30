@@ -25,6 +25,7 @@ pub const TOPICS: [(&str, &str, &[&str]); 7] = [
             "back",
             "edited",
             "todos_done",
+            "offer",
         ],
     ),
     (
@@ -60,7 +61,7 @@ pub const TOPICS: [(&str, &str, &[&str]); 7] = [
     (
         "reminders",
         "reminders",
-        &["ready", "ending", "worth", "still", "return"],
+        &["ready", "ending", "offer_yours", "worth", "still", "return"],
     ),
     ("recap", "the monthly recap", &["recap"]),
     (
@@ -352,6 +353,7 @@ mod tests {
             include_str!("categories.rs"),
             include_str!("email.rs"),
             include_str!("no_buy.rs"),
+            include_str!("offers.rs"),
             include_str!("purchases.rs"),
             include_str!("requests.rs"),
             include_str!("returns.rs"),

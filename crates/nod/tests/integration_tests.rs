@@ -5694,6 +5694,239 @@ async fn test_a_return_day_missed_or_wrong_asks_nothing() {
     assert_eq!(code(&resp), "invalid");
 }
 
+/// Ask for something on offer until `ends`.
+async fn ask_offer(server: &TestServer, title: &str, cents: i64, ends: String) -> i64 {
+    let body = with(draft(title, cents), json!({ "offer_ends": ends }));
+    let resp = post(server, "/api/requests", body).await;
+    resp.assert_status_ok();
+    id(&resp.json())
+}
+
+/// Bring the last day of an offer four days closer.
+const CLOSER: &str = "UPDATE requests SET offer_ends = offer_ends - 4 WHERE id = $1";
+
+#[tokio::test]
+async fn test_the_one_to_act_next_is_reminded_that_an_offer_ends() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let last = day_words(5);
+    let tomorrow = day_words(1);
+    for bad in [day(-1), day(400), "soon".to_string()] {
+        let body = with(draft("tent", 4_900), json!({ "offer_ends": bad }));
+        let resp = post(&james, "/api/requests", body).await;
+        assert_eq!(code(&resp), "invalid");
+    }
+
+    // to decide on
+    let tent = ask_offer(&james, "tent", 4_900, day(5)).await;
+    let v = view(&alex, tent).await;
+    assert_eq!(v["offer_ends"], json!(day(5)));
+    let n = notes(&alex).await;
+    let body = format!("$49. The offer ends {last}.");
+    assert_eq!(said(&n), [("James asked for tent", body.as_str())]);
+    assert_eq!(sweep(&state).await.total(), 0);
+    exec(&state, CLOSER, tent).await;
+    assert_eq!(sweep(&state).await.offers, 1);
+    assert_eq!(sweep(&state).await.total(), 0);
+    let n = notes(&alex).await;
+    let title = format!("Offer ends {tomorrow}: tent");
+    assert_eq!(
+        said(&n),
+        [(title.as_str(), "$49. James is waiting for your answer.")]
+    );
+    assert_eq!(n[0]["decide"]["price"], "$49");
+    assert!(notes(&james).await.is_empty());
+    // a yes says it too, so nothing follows that
+    decide(&alex, tent, json!({ "decision": "yes", "note": "Go." }))
+        .await
+        .assert_status_ok();
+    let n = notes(&james).await;
+    let body = format!("14 days to buy it. The offer ends {tomorrow}. Go.");
+    assert_eq!(said(&n), [("Alex said yes to tent", body.as_str())]);
+    assert_eq!(sweep(&state).await.total(), 0);
+
+    // to buy
+    let hat = ask_offer(&james, "hat", 4_900, day(5)).await;
+    let up_to = json!({ "decision": "up_to", "amount_cents": 4_000 });
+    decide(&alex, hat, up_to).await.assert_status_ok();
+    exec(&state, CLOSER, hat).await;
+    notes(&james).await;
+    notes(&alex).await;
+    assert_eq!(sweep(&state).await.offers, 1);
+    let n = notes(&james).await;
+    let title = format!("Offer ends {tomorrow}: hat");
+    assert_eq!(said(&n), [(title.as_str(), "It's approved for $40.")]);
+    assert_eq!(n[0]["decide"], Value::Null);
+    assert!(notes(&alex).await.is_empty());
+
+    // to do something for first, and to check that it was
+    let pan = ask_offer(&james, "pan", 2_000, day(5)).await;
+    yes_once(&alex, pan, &["give the old one away"], true).await;
+    let n = notes(&james).await;
+    let body = format!("give the old one away. Then Alex checks. The offer ends {last}.");
+    assert_eq!(
+        n[0]["body"].as_str().unwrap().to_lowercase(),
+        body.to_lowercase()
+    );
+    exec(&state, CLOSER, pan).await;
+    notes(&alex).await;
+    assert_eq!(sweep(&state).await.offers, 1);
+    let n = notes(&james).await;
+    let title = format!("Offer ends {tomorrow}: pan");
+    let body = "$20. Alex says yes once you've done what was asked.";
+    assert_eq!(said(&n), [(title.as_str(), body)]);
+    mark(&james, pan, 0, true).await.assert_status_ok();
+    let n = notes(&alex).await;
+    let body = format!("$20. Check it, then decide. The offer ends {tomorrow}.");
+    assert_eq!(n[0]["body"], body);
+    assert_eq!(sweep(&state).await.total(), 0);
+
+    // what is over by the time it's looked at has nothing to remind of
+    let mug = ask_offer(&james, "mug", 2_000, day(0)).await;
+    let n = notes(&alex).await;
+    assert_eq!(
+        n[0]["body"],
+        format!("$20. The offer ends {}.", day_words(0))
+    );
+    let missed =
+        "UPDATE requests SET offer_ends = offer_ends - 1, offer_told = false WHERE id = $1";
+    exec(&state, missed, mug).await;
+    assert_eq!(sweep(&state).await.total(), 0);
+    decide(&alex, mug, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&james).await[0]["body"], "14 days to buy it.");
+    assert_eq!(sweep(&state).await.total(), 0);
+}
+
+#[tokio::test]
+async fn test_an_offer_that_ends_before_the_wait_is_said_in_time_to_skip_it() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // three days of sleeping on it, for an offer until tomorrow
+    let skis = ask_offer(&james, "skis", 25_000, day(1)).await;
+    assert!(notes(&alex).await.is_empty());
+    assert_eq!(sweep(&state).await.offers, 1);
+    let n = notes(&alex).await;
+    let title = format!("Offer ends {}: skis", day_words(1));
+    let body = format!(
+        "$250. James asked for it, and it waits until {}. You can skip the wait.",
+        day_words(3)
+    );
+    assert_eq!(said(&n), [(title.as_str(), body.as_str())]);
+    assert_eq!(n[0]["decide"], Value::Null);
+    act(&alex, skis, "skip-wait", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(sweep(&state).await.total(), 0);
+
+    // a wait that is over in time says it when it is
+    let lamp = ask_offer(&james, "lamp", 6_000, day(1)).await;
+    assert_eq!(sweep(&state).await.offers, 0);
+    let slept = "UPDATE requests SET decide_after = now() - interval '61 seconds' WHERE id = $1";
+    exec(&state, slept, lamp).await;
+    let swept = sweep(&state).await;
+    assert_eq!((swept.ready, swept.offers), (1, 0));
+    assert_eq!(sweep(&state).await.total(), 0);
+    let n = notes(&alex).await;
+    let body = format!("$60, done sleeping on it. The offer ends {}.", day_words(1));
+    assert_eq!(said(&n), [("James asked for lamp", body.as_str())]);
+
+    // put off, it's nobody's to act on until it's back
+    let vase = ask_offer(&james, "vase", 2_000, day(5)).await;
+    decide(&alex, vase, json!({ "decision": "later", "days": 7 }))
+        .await
+        .assert_status_ok();
+    exec(&state, CLOSER, vase).await;
+    assert_eq!(sweep(&state).await.offers, 0);
+    notes(&alex).await;
+    let back = "UPDATE requests SET parked_until = now() - interval '61 seconds' WHERE id = $1";
+    exec(&state, back, vase).await;
+    assert_eq!(sweep(&state).await.back, 1);
+    let n = notes(&alex).await;
+    let body = format!("$20. The offer ends {}.", day_words(1));
+    assert_eq!(said(&n), [("Back from later: vase", body.as_str())]);
+    assert_eq!(sweep(&state).await.total(), 0);
+}
+
+#[tokio::test]
+async fn test_the_day_an_offer_ends_changes_with_the_request() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let tent = ask_offer(&james, "tent", 4_900, day(5)).await;
+    // the same ask again is the same one, and one with another day isn't
+    assert_eq!(ask_offer(&james, "tent", 4_900, day(5)).await, tent);
+    let other = ask_offer(&james, "tent", 4_900, day(6)).await;
+    assert_ne!(other, tent);
+    act(&james, other, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+
+    // told at night, it waits for the morning, unless the day moves meanwhile
+    exec(&state, CLOSER, tent).await;
+    notes(&alex).await;
+    assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.offers, 1);
+    assert!(notes(&alex).await.is_empty());
+    let v: Value = act(
+        &james,
+        tent,
+        "edit",
+        with(draft("tent", 4_900), json!({ "offer_ends": day(9) })),
+    )
+    .await
+    .json();
+    assert_eq!(v["offer_ends"], json!(day(9)));
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        last["data"]["changes"],
+        json!([{ "field": "offer_ends", "from": day(1), "to": day(9) }])
+    );
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.total(), 0);
+    assert!(notes(&alex).await.is_empty());
+    exec(
+        &state,
+        "UPDATE requests SET offer_ends = offer_ends - 8 WHERE id = $1",
+        tent,
+    )
+    .await;
+    assert_eq!(sweep(&state).await.offers, 1);
+
+    // an edit that says nothing of it leaves it, over or not
+    let over = "UPDATE requests SET offer_ends = offer_ends - 3 WHERE id = $1";
+    exec(&state, over, tent).await;
+    let resp = act(&james, tent, "edit", draft("big tent", 4_900)).await;
+    assert_eq!(resp.json::<Value>()["offer_ends"], json!(day(-2)));
+    let same = with(draft("tent", 4_900), json!({ "offer_ends": day(-2) }));
+    act(&james, tent, "edit", same).await.assert_status_ok();
+    let bad = with(draft("tent", 4_900), json!({ "offer_ends": day(-1) }));
+    assert_eq!(code(&act(&james, tent, "edit", bad).await), "invalid");
+
+    // asked again, one that is over isn't asked with
+    decide(&alex, tent, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let v: Value = act(&james, tent, "again", json!({})).await.json();
+    assert_eq!(v["offer_ends"], Value::Null);
+    let again = id(&v);
+    let v: Value = act(
+        &james,
+        again,
+        "edit",
+        with(draft("tent", 4_900), json!({ "offer_ends": day(3) })),
+    )
+    .await
+    .json();
+    assert_eq!(v["offer_ends"], json!(day(3)));
+    decide(&alex, again, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let v: Value = act(&james, again, "again", json!({})).await.json();
+    assert_eq!(v["offer_ends"], json!(day(3)));
+    let none = with(draft("tent", 4_900), json!({ "offer_ends": "" }));
+    let v: Value = act(&james, id(&v), "edit", none).await.json();
+    assert_eq!(v["offer_ends"], Value::Null);
+}
+
 #[tokio::test]
 async fn test_whoever_paid_is_asked_about_returning_it() {
     let state = get_state().await;
@@ -9410,6 +9643,21 @@ async fn test_an_agent_asks_and_buys_for_its_member() {
         .await;
     assert_eq!(r.get("link"), None);
     assert_eq!(r["replaces"], "the old one");
+    // a day is left as it is too, until it's given or taken off
+    for (ends, shown) in [(day(4), json!(day(4))), (String::new(), Value::Null)] {
+        let args = json!({ "id": req, "offer_ends": ends });
+        gemini.does("edit_request", args).await;
+        let r = gemini
+            .does("edit_request", json!({ "id": req, "why": "it sticks" }))
+            .await;
+        assert_eq!(r["offer_ends"], shown);
+        gemini
+            .does(
+                "edit_request",
+                json!({ "id": req, "why": "the old one sticks" }),
+            )
+            .await;
+    }
     let r = gemini.does("get_request", json!({ "id": req })).await;
     assert_eq!(r["history"][2]["what"], "edited");
     assert_eq!(

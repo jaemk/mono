@@ -11,6 +11,7 @@ use crate::items::{self, Item};
 use crate::money::{check_price, days_text, dollars};
 use crate::no_buy::{self, Hold};
 use crate::notify::{self, Note};
+use crate::offers;
 use crate::purchases;
 use crate::returns;
 use crate::rules;
@@ -19,7 +20,7 @@ use crate::todos;
 use crate::wants;
 use axum::http::StatusCode;
 use common::db::DbPool;
-use jiff::Timestamp;
+use jiff::{civil::Date, Timestamp};
 use jiff_sqlx::ToSqlx;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -69,6 +70,10 @@ pub struct Draft {
     /// an edit leaves them as they are; an empty list takes them off.
     #[serde(default)]
     pub items: Option<Vec<Item>>,
+    /// The last day of a sale or offer on it, `YYYY-MM-DD` (NOD-93). Without
+    /// it an edit leaves the day as it is; a blank one takes it off.
+    #[serde(default)]
+    pub offer_ends: Option<String>,
 }
 
 /// A [`Draft`] that passed its checks.
@@ -84,6 +89,7 @@ pub struct Clean {
     pub use_freq: String,
     pub checked: String,
     pub items: Vec<Item>,
+    pub offer_ends: Option<Date>,
 }
 
 impl Clean {
@@ -144,7 +150,8 @@ pub fn check_link(raw: Option<&str>) -> Result<Option<String>> {
 
 impl Draft {
     /// Its checks, but for whether the category is one of theirs, which
-    /// [`categories::pick`] knows.
+    /// [`categories::pick`] knows, and whether the offer's day is near enough,
+    /// for [`offers::check`].
     fn clean(&self) -> Result<Clean> {
         Ok(Clean {
             title: text(&self.title, "title", 1, MAX_TITLE_CHARS, false)?,
@@ -168,17 +175,22 @@ impl Draft {
             use_freq: one_of(&self.use_freq, &USES, "use")?,
             checked: one_of(&self.checked, &CHECKED, "checked")?,
             items: items::clean(self.items.as_deref().unwrap_or_default())?,
+            offer_ends: offers::read(self.offer_ends.as_deref())?,
         })
     }
 
-    /// [`Draft::clean`] for a change to `r`, whose category will do, and whose
-    /// items it keeps when it doesn't say.
-    async fn clean_from(&self, conn: &mut PgConnection, r: &Req) -> Result<Clean> {
+    /// [`Draft::clean`] for a change to `me`'s request `r`, whose category will
+    /// do, and whose items and offer it keeps when it doesn't say.
+    async fn clean_from(&self, conn: &mut PgConnection, me: &Me, r: &Req) -> Result<Clean> {
         let mut d = self.clean()?;
         d.category = categories::pick(conn, r.requester_id, &d.category, Some(&r.category)).await?;
         if self.items.is_none() {
             d.items = r.items.clone();
         }
+        if self.offer_ends.is_none() {
+            d.offer_ends = r.offer_ends;
+        }
+        offers::check(d.offer_ends, r.offer_ends, subs::today(me))?;
         Ok(d)
     }
 }
@@ -235,7 +247,8 @@ pub(crate) use parked_until;
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
 /// `items` is what it's for when that's more than one thing, or null (NOD-84).
 /// `unasked` is true of what was bought without asking (NOD-91), and of a
-/// subscription they already had (NOD-92).
+/// subscription they already had (NOD-92). `offer_ends` is the last day of the
+/// offer on it (NOD-93).
 /// `decided_by` is who said yes or no last. `todos` is what had to be done
 /// first, or null, and `todo_check` whether the approver checks it (NOD-79).
 /// `version` is another one after each edit, for a yes to say what it is to
@@ -298,7 +311,7 @@ pub const REQUEST_JSON: &str = concat!(
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
     || jsonb_build_object('buyer_id', r.buyer_id, 'items', r.items,
     'return_by', r.return_by, 'return_due', r.return_due,
-    'unasked', CASE WHEN r.unasked THEN true END,
+    'unasked', CASE WHEN r.unasked THEN true END, 'offer_ends', r.offer_ends,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
     'todos', (SELECT jsonb_agg(jsonb_build_object('id', t.id, 'what', t.what,
@@ -343,6 +356,7 @@ pub struct Req {
     use_freq: String,
     checked: String,
     items: Vec<Item>,
+    offer_ends: Option<Date>,
     pub state: String,
     pub approved_cents: Option<i64>,
     pub asked_at: Timestamp,
@@ -367,6 +381,7 @@ impl Req {
             use_freq: self.use_freq.clone(),
             checked: self.checked.clone(),
             items: self.items.clone(),
+            offer_ends: self.offer_ends,
         }
     }
 
@@ -415,6 +430,9 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         use_freq: row.get("use_freq"),
         checked: row.get("checked_used"),
         items: items::from_stored(row.get("items"))?,
+        offer_ends: row
+            .get::<Option<jiff_sqlx::Date>, _>("offer_ends")
+            .map(|d| d.to_jiff()),
         state: row.get("state"),
         approved_cents: row.get("approved_cents"),
         asked_at: row.get::<jiff_sqlx::Timestamp, _>("asked_at").to_jiff(),
@@ -665,10 +683,10 @@ async fn insert(
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
-             prior_id, every, items, gift)
+             prior_id, every, items, offer_ends, gift)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
-             greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15,
+             greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15, $16,
              coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
          FROM (SELECT now() + make_interval(hours => $11) AS own) w
          RETURNING id, state, own_decide_after IS NOT NULL AS held",
@@ -688,6 +706,7 @@ async fn insert(
     .bind(d.every.map(Every::as_str))
     .bind(hold.as_ref().map(|h| h.until.to_sqlx()))
     .bind(items::stored(&d.items))
+    .bind(d.offer_ends.map(|d| d.to_sqlx()))
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -710,7 +729,8 @@ async fn insert(
     if row.get::<String, _>("state") == "waiting" {
         let partner = me.partner()?;
         let price = cost(d.price_cents, d.every);
-        let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
+        let body = offers::with_end(conn, id, &me.time_zone(), price).await?;
+        let note = waiting_note(partner.id, &me.member.name, id, &d.title, body);
         notify::add(conn, note).await?;
     }
     Ok(id)
@@ -730,6 +750,7 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
              AND link IS NOT DISTINCT FROM $6 AND why = $7
              AND replaces IS NOT DISTINCT FROM $8 AND use_freq = $9 AND checked_used = $10
              AND every IS NOT DISTINCT FROM $11 AND items IS NOT DISTINCT FROM $12
+             AND offer_ends IS NOT DISTINCT FROM $13
          ORDER BY id DESC LIMIT 1",
     )
     .bind(me.id())
@@ -744,6 +765,7 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
     .bind(&d.checked)
     .bind(d.every.map(Every::as_str))
     .bind(items::stored(&d.items))
+    .bind(d.offer_ends.map(|d| d.to_sqlx()))
     .fetch_optional(&mut *conn)
     .await?)
 }
@@ -754,6 +776,7 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
 pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> Result<i64> {
     me.partner()?;
     let mut d = draft.clean()?;
+    offers::check(d.offer_ends, None, subs::today(me))?;
     let mut tx = db.begin().await?;
     // one at a time, so a second try waits to see the first
     accounts::take_turn(&mut tx, me).await?;
@@ -803,6 +826,7 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
     field("replaces", json!(old.replaces), json!(new.replaces));
     field("use", json!(old.use_freq), json!(new.use_freq));
     field("checked", json!(old.checked), json!(new.checked));
+    field("offer_ends", json!(old.offer_ends), json!(new.offer_ends));
     if old.items != new.items {
         // the request has what they are now
         out.push(json!({ "field": "items", "from": items::were(&old.items) }));
@@ -822,7 +846,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
-    let d = draft.clean_from(&mut tx, &r).await?;
+    let d = draft.clean_from(&mut tx, me, &r).await?;
     if !r.is(&["cooling", "waiting", "todo", "parked"]) {
         return Err(not_now(&r));
     }
@@ -844,6 +868,8 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
              replaces = $7, use_freq = $8, checked_used = $9, every = $11, items = $13,
+             offer_ends = $14,
+             offer_told = offer_told AND offer_ends IS NOT DISTINCT FROM $14,
              decide_after = CASE WHEN $10::int IS NULL THEN decide_after
                  ELSE greatest(w.own, $12) END,
              own_decide_after = CASE WHEN $10::int IS NULL THEN own_decide_after
@@ -872,6 +898,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .bind(d.every.map(Every::as_str))
     .bind(hold.map(|h| h.until.to_sqlx()))
     .bind(items::stored(&d.items))
+    .bind(d.offer_ends.map(|d| d.to_sqlx()))
     .fetch_one(&mut *tx)
     .await?;
     if r.is(&["todo"]) {
@@ -889,8 +916,12 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     if let Some(partner) = &me.partner {
         let price = cost(d.price_cents, d.every);
         let name = &me.member.name;
+        let tz = me.time_zone();
         let note = match (r.state.as_str(), state.as_str()) {
-            ("cooling", "waiting") => Some(waiting_note(partner.id, name, id, &d.title, price)),
+            ("cooling", "waiting") => {
+                let body = offers::with_end(&mut tx, id, &tz, price).await?;
+                Some(waiting_note(partner.id, name, id, &d.title, body))
+            }
             ("todo", now) => Some(Note {
                 member: partner.id,
                 // one to decide on has buttons to (NOD-43)
@@ -898,7 +929,8 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
                 request: Some(id),
                 title: format!("{name} changed {}", d.title),
                 body: if now == "waiting" {
-                    format!("{price}. Your yes was to what it was, so decide again.")
+                    let body = format!("{price}. Your yes was to what it was, so decide again.");
+                    offers::with_end(&mut tx, id, &tz, body).await?
                 } else {
                     format!("{price}. Your yes was to what it was. It waits before you decide.")
                 },
@@ -1217,6 +1249,12 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
     if kind != "todo" {
         todos::settle(&mut tx, id).await?;
     }
+    // when to have bought it by, or done what it waits for
+    let body = if ["approved", "todo"].contains(&kind) {
+        offers::with_end(&mut tx, id, &me.time_zone(), body).await?
+    } else {
+        body
+    };
     let body = with_note(body, note.as_deref());
     notify::add(
         &mut tx,
@@ -1741,6 +1779,8 @@ pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     }
     event(&mut tx, id, Some(me), "nudged", json!({})).await?;
     let partner = me.partner()?;
+    let price = cost(r.price_cents, r.every);
+    let body = offers::with_end(&mut tx, id, &me.time_zone(), price).await?;
     notify::add(
         &mut tx,
         Note {
@@ -1748,7 +1788,7 @@ pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             kind: "nudge",
             request: Some(id),
             title: format!("{} is still waiting on {}", me.member.name, r.title),
-            body: cost(r.price_cents, r.every),
+            body,
         },
     )
     .await?;
@@ -1787,6 +1827,7 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     .await?;
     let partner = me.partner()?;
     let body = format!("Sent back at {}.", cost(price, r.every));
+    let body = offers::with_end(&mut tx, id, &me.time_zone(), body).await?;
     let note = waiting_note(partner.id, &me.member.name, id, &r.title, body);
     notify::add(&mut tx, note).await?;
     tx.commit().await?;
@@ -1794,19 +1835,22 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 }
 
 /// Ask again from an ended or parked request (NOD-16): the new request
-/// takes `draft`'s fields, or copies the old one's without it, links to it,
-/// and gets a fresh wait. A parked one is withdrawn, and a subscription goes
-/// on until the new one is bought (NOD-55). Returns the new request's id.
+/// takes `draft`'s fields, or copies the old one's without it, but for an
+/// offer that is over. It links to the old one and gets a fresh wait. A parked
+/// one is withdrawn, and a subscription goes on until the new one is bought
+/// (NOD-55). Returns the new request's id.
 pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
     me.partner()?;
     let mut tx = db.begin().await?;
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
-    let d = match draft {
-        Some(draft) => draft.clean_from(&mut tx, &r).await?,
+    let mut d = match draft {
+        Some(draft) => draft.clean_from(&mut tx, me, &r).await?,
         None => r.clean(),
     };
+    let today = subs::today(me);
+    d.offer_ends = d.offer_ends.filter(|day| *day >= today);
     if !r.active && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
         return Err(not_now(&r));
     }
@@ -2026,6 +2070,7 @@ mod tests {
             use_freq: "daily".into(),
             checked: "didn't check".into(),
             items: None,
+            offer_ends: None,
         }
     }
 
@@ -2056,6 +2101,7 @@ mod tests {
             |d| d.replaces = Some("x".repeat(MAX_REPLACES_CHARS + 1)),
             |d| d.use_freq = "hourly".into(),
             |d| d.checked = "maybe".into(),
+            |d| d.offer_ends = Some("friday".into()),
         ];
         for (i, f) in bad.iter().enumerate() {
             let mut d = draft();
@@ -2074,6 +2120,7 @@ mod tests {
         d.price_cents = 15_000;
         d.every = Some("month".into());
         d.replaces = Some("old one".into());
+        d.offer_ends = Some("2027-01-02".into());
         let changes = diff(&a, &d.clean().unwrap());
         assert_eq!(
             changes,
@@ -2081,6 +2128,7 @@ mod tests {
                 json!({ "field": "price_cents", "from": 18000, "to": 15000 }),
                 json!({ "field": "every", "from": null, "to": "month" }),
                 json!({ "field": "replaces", "from": null, "to": "old one" }),
+                json!({ "field": "offer_ends", "from": null, "to": "2027-01-02" }),
             ]
         );
         assert!(diff(&a, &a).is_empty());
