@@ -120,7 +120,7 @@ night, and the question mark explains the page.
 
 ```
 {
-  "base": { "from": 1799375580, "simulation": 2, "needs": 5, "how": "carried" },
+  "base": { "from": 1799375580, "simulation": 3, "needs": 6, "how": "carried" },
   "checkpoints": [],
   "readings": [{ "from": 1798318800, "needs": 1, "water": 96, "wind": 112, "cloud": 100, "surge": -90, ... }],
   "rules": [{ "from": 1798318800, "needs": 1, "general": { ... }, "kinds": { "weed": { ... }, ... } }]
@@ -156,7 +156,9 @@ What a pool was has to come out the same for good, so what changes gets a number
    they are.
 4. Deploy it, with a migration that adds a checkpoint for the new simulation 3 hours later.
 
-Other numbers for the animals need no new simulation, only rules.
+Other numbers for the animals need no new simulation, only rules. When a simulation gives a number
+another meaning, add its first numbers to `Rules::built_in`, and in the same migration a set of rules for
+each place that has some, from the hour of the checkpoint on. `20261230040000_simulation_3` is an example.
 
 When the pool lives by something new that is measured, raise the site's `needs` in
 `crates/tidepool/src/sources.rs`, and readings need the new version from then on. What is only shown needs nothing.

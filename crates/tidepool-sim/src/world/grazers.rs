@@ -4,7 +4,7 @@ use super::{DAY, HOUR, Weather, World, arrivals::APART, event};
 use crate::animal::{Animal, Doing, Kind};
 use crate::log::{Event, What};
 use crate::math::{V2, turn};
-use crate::rock::Rock;
+use crate::rock::{CELL, Rock};
 
 use Doing::*;
 use Kind::*;
@@ -36,7 +36,7 @@ impl World {
         };
         // From an ochre star's middle to the tip of an arm it is some way.
         let near = if a.kind() == Turban { 130.0 } else { 65.0 };
-        if !urchin && let Some(from) = self.threat(a, near, hunters) {
+        if !urchin && let Some(from) = self.threat(a, weather, near, hunters) {
             a.doing = Wander;
             a.until = self.minute + 15;
             self.steer(a, weather, (a.at - from).angle(), speed * 1.8);
@@ -87,7 +87,7 @@ impl World {
         let hunters = [
             Star, Crab, ShoreCrab, Ochre, Striped, Octopus, Aama, Lobster,
         ];
-        if self.threat(a, 70.0, &hunters).is_some() {
+        if self.threat(a, weather, 70.0, &hunters).is_some() {
             a.doing = Shut;
             a.until = self.minute + 12;
             return;
@@ -148,8 +148,13 @@ impl World {
         } else if self.minute >= a.until {
             // Never over rock that the tide may leave dry.
             let deep = |to: V2| {
-                (1..8).all(|i| {
-                    let between = a.at + (to - a.at) * (i as f32 / 8.0);
+                let parts = if weather.logic.looks_ahead {
+                    (a.at.dist(to) / CELL).ceil() as u32
+                } else {
+                    8
+                };
+                (1..parts).all(|i| {
+                    let between = a.at + (to - a.at) * (i as f32 / parts as f32);
                     weather.rock.at(between) < -90.0
                 })
             };

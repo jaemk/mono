@@ -397,16 +397,23 @@ async fn the_page_can_follow_all_there_is() {
     let mut keys = SITES.map(|site: &Site| site.key);
     keys.sort();
     assert_eq!(known, keys, "a place needs a row in `places`");
-    let first: Vec<(i32, Value)> = sqlx::query_as("SELECT needs, rules FROM rules ORDER BY starts")
-        .fetch_all(&state.db)
-        .await
-        .unwrap();
-    assert!(first.iter().all(|(needs, _)| *needs <= version));
-    // What counts before the first rules is built into the page, and they go on from there.
-    let quonnie = &tidepool_sim::place::QUONNIE;
-    let mut built: Value = serde_json::from_str(&Rules::first(quonnie).json(quonnie)).unwrap();
-    built.as_object_mut().unwrap().remove("needs");
-    assert_eq!(first[0].1, built);
+    let sets: Vec<(i32, Value)> =
+        sqlx::query_as("SELECT needs, rules FROM rules WHERE place = 'quonnie' ORDER BY starts")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+    // What counts before there are any is built into the page, and is the same: at first, and since the
+    // third simulation.
+    let quonnie = place("quonnie");
+    let simulations = [Simulation::FIRST, Simulation::numbered(3).unwrap()];
+    assert_eq!(sets.len(), simulations.len());
+    for (simulation, (needs, rules)) in simulations.into_iter().zip(sets) {
+        let built = Rules::built_in(quonnie, simulation);
+        assert_eq!((needs as u32, needs <= version), (built.needs, true));
+        let mut built: Value = serde_json::from_str(&built.json(quonnie)).unwrap();
+        built.as_object_mut().unwrap().remove("needs");
+        assert_eq!(rules, built);
+    }
 }
 
 /// The rules of the migration are for every kind, and each set counts from its own time.
@@ -423,8 +430,11 @@ async fn rules_come_with_the_time_they_count_from() {
         async { asked.await.json::<Value>()["rules"].take() }
     };
     let first = rules(-24, 4).await;
-    assert_eq!(first.as_array().unwrap().len(), 1);
-    assert_eq!(first[0]["needs"], 1);
+    assert_eq!(first.as_array().unwrap().len(), 2);
+    assert_eq!(
+        (&first[0]["needs"], &first[1]["needs"]),
+        (&json!(1), &json!(6))
+    );
     assert_eq!(first[0]["kinds"].as_object().unwrap().len(), 20);
     assert!(first[0]["from"].as_i64().unwrap() > Timestamp::now().as_second());
     assert_eq!(rules(-48, -24).await, json!([]), "before there were any");
@@ -442,13 +452,13 @@ async fn rules_come_with_the_time_they_count_from() {
     };
     assert!(change(1).await.is_err() && change(-3).await.is_err());
     change(6).await.unwrap();
-    let both = rules(-24, 7).await;
-    assert_eq!(both.as_array().unwrap().len(), 2);
+    let all = rules(-24, 7).await;
+    assert_eq!(all.as_array().unwrap().len(), 3);
     assert_eq!(
-        (&both[1]["needs"], &both[1]["kinds"]["crab"]["room"]),
+        (&all[2]["needs"], &all[2]["kinds"]["crab"]["room"]),
         (&json!(2), &json!(5))
     );
-    assert_eq!(rules(8, 9).await, json!([both[1]]), "those still count");
+    assert_eq!(rules(8, 9).await, json!([all[2]]), "those still count");
     sqlx::query("DELETE FROM rules WHERE needs = 2")
         .execute(&state.db)
         .await
@@ -461,7 +471,7 @@ async fn rules_come_with_the_time_they_count_from() {
 
 /// 28 December 2026 at 10:17 UTC, in the first chapter of every place.
 const CHANGE: i64 = 1_798_453_020;
-const V2: Simulation = Simulation::LATEST;
+const NOW: Simulation = Simulation::LATEST;
 
 fn place(key: &str) -> &'static Place {
     PLACES.into_iter().find(|place| place.key == key).unwrap()
@@ -483,13 +493,14 @@ async fn order(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO checkpoints (place, starts, created, simulation, needs, how, state)
-         VALUES ($1, to_timestamp($2), to_timestamp(0), $3, 5, $4, $5)",
+         VALUES ($1, to_timestamp($2), to_timestamp(0), $3, $6, $4, $5)",
     )
     .bind(place.key)
     .bind(from as f64)
-    .bind(V2.number() as i32)
+    .bind(NOW.number() as i32)
     .bind(how)
     .bind(bytes)
+    .bind(NOW.logic().needs as i32)
     .execute(&state.db)
     .await
     .map(|_| ())
@@ -571,14 +582,15 @@ fn by_hand(
 #[tokio::test]
 async fn states_are_worked_out_when_nothing_can_change_them() {
     let (_, state, _) = site().await;
-    let quonnie = place("quonnie");
-    let [second, third] = chapters(quonnie);
-    order(&state, quonnie, CHANGE, "carried", None)
+    // It has no rules of its own in the database, so it goes by those that `by_hand` has too.
+    let monterey = place("monterey");
+    let [second, third] = chapters(monterey);
+    order(&state, monterey, CHANGE, "carried", None)
         .await
         .unwrap();
     let readings = measure_all(
         &state,
-        quonnie,
+        monterey,
         CHANGE - 5 * 86_400,
         third.start * 60 + 7200,
     )
@@ -586,29 +598,34 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
 
     // The readings of the hour that it is in may still come.
     let change = CHANGE / 60;
-    let early = state.settle(quonnie, due(change) - 1).await.unwrap();
+    let early = state.settle(monterey, due(change) - 1).await.unwrap();
     assert_eq!(early, due(change));
-    assert!(states(&state, quonnie).await.is_empty());
+    assert!(states(&state, monterey).await.is_empty());
 
     assert_eq!(
-        state.settle(quonnie, due(change)).await.unwrap(),
+        state.settle(monterey, due(change)).await.unwrap(),
         due(second.start)
     );
-    let switch = Checkpoint::carried(change, V2, None);
-    let first = by_hand(quonnie, change, &[], &readings);
-    assert!(states(&state, quonnie).await == [(CHANGE, first)]);
+    let switch = Checkpoint::carried(change, NOW, None);
+    let first = by_hand(monterey, change, &[], &readings);
+    assert!(states(&state, monterey).await == [(CHANGE, first)]);
 
     // After it was down for a month, it makes up for all of it.
     let next = state
-        .settle(quonnie, due(third.start) + 9000)
+        .settle(monterey, due(third.start) + 9000)
         .await
         .unwrap();
-    assert_eq!(next, due(third.next(quonnie).start));
-    let all = states(&state, quonnie).await;
+    assert_eq!(next, due(third.next(monterey).start));
+    let all = states(&state, monterey).await;
     let times: Vec<i64> = all.iter().map(|(from, _)| *from).collect();
     assert_eq!(times, [CHANGE, second.start * 60, third.start * 60]);
     for (from, bytes) in &all[1..] {
-        let expected = by_hand(quonnie, from / 60, std::slice::from_ref(&switch), &readings);
+        let expected = by_hand(
+            monterey,
+            from / 60,
+            std::slice::from_ref(&switch),
+            &readings,
+        );
         assert!(*bytes == expected, "at {from}");
     }
     let added: Vec<(i32, i32, String)> = sqlx::query_as(
@@ -618,17 +635,17 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
     .fetch_all(&state.db)
     .await
     .unwrap();
-    assert_eq!(added, vec![(2, 5, "carried".to_string()); 2]);
+    assert_eq!(added, vec![(3, 6, "carried".to_string()); 2]);
 
     // Nothing is left to do, and what is there stays.
     assert_eq!(
         state
-            .settle(quonnie, due(third.start) + 9000)
+            .settle(monterey, due(third.start) + 9000)
             .await
             .unwrap(),
         next
     );
-    assert!(states(&state, quonnie).await == all);
+    assert!(states(&state, monterey).await == all);
 }
 
 /// What the page does with the answers, for a chapter in which the pool was changed twice.
@@ -646,7 +663,7 @@ async fn a_page_can_start_at_the_latest_state() {
     let response = server.get(&path(from, now)).await;
     assert_eq!(response.header("cache-control"), "no-store");
     let none = response.json::<Value>();
-    let switch = json!({ "from": CHANGE, "simulation": 2, "needs": 5, "how": "carried" });
+    let switch = json!({ "from": CHANGE, "simulation": 3, "needs": 6, "how": "carried" });
     assert_eq!(
         (&none["base"], &none["checkpoints"]),
         (&Value::Null, &json!([switch]))
@@ -669,7 +686,7 @@ async fn a_page_can_start_at_the_latest_state() {
 
     let known = server.get(&path(from, now)).await.json::<Value>();
     let entry =
-        |from: i64, how: &str| json!({ "from": from, "simulation": 2, "needs": 5, "how": how });
+        |from: i64, how: &str| json!({ "from": from, "simulation": 3, "needs": 6, "how": how });
     assert_eq!(known["base"], entry(from, "carried"));
     let later = json!([entry(given, "given"), entry(fresh, "fresh")]);
     assert_eq!(known["checkpoints"], later);
@@ -688,9 +705,9 @@ async fn a_page_can_start_at_the_latest_state() {
         assert_eq!(response.header("content-type"), "application/octet-stream");
         fetched.push(World::load(oahu, response.as_bytes()).unwrap());
     }
-    let restored = Checkpoint::given(given / 60, V2, fetched.pop().unwrap());
-    let base = Checkpoint::carried(second.start, V2, fetched.pop());
-    let changes = [restored, Checkpoint::fresh(oahu, fresh / 60, V2)];
+    let restored = Checkpoint::given(given / 60, NOW, fetched.pop().unwrap());
+    let base = Checkpoint::carried(second.start, NOW, fetched.pop());
+    let changes = [restored, Checkpoint::fresh(oahu, fresh / 60, NOW)];
     let mut page = Pool::from(oahu, second, base).unwrap();
     for change in &changes {
         page.plan(change.clone());
@@ -698,7 +715,7 @@ async fn a_page_can_start_at_the_latest_state() {
     for reading in readings.iter().filter(|r| (oldest..now).contains(&r.from)) {
         page.read(*reading);
     }
-    let whole = [&[Checkpoint::carried(CHANGE / 60, V2, None)], &changes[..]].concat();
+    let whole = [&[Checkpoint::carried(CHANGE / 60, NOW, None)], &changes[..]].concat();
     for at in [given - 60, given, fresh - 60, fresh, now - 7200] {
         page.go((at / 60 - second.start) as u32, u32::MAX);
         let expected = by_hand(oahu, at / 60, &whole, &readings);
@@ -728,7 +745,8 @@ async fn a_broken_state_is_not_built_upon() {
     let (_, state, _) = site().await;
     let monterey = place("monterey");
     let [second, _] = chapters(monterey);
-    order(&state, monterey, CHANGE, "given", Some(b"tide pool"))
+    // A minute that no other test has a state at: they are cached, as they never change.
+    order(&state, monterey, CHANGE + 60, "given", Some(b"tide pool"))
         .await
         .unwrap();
     let said = state.settle(monterey, due(second.start)).await.unwrap_err();
@@ -822,31 +840,43 @@ async fn a_checkpoint_has_to_be_ordered_in_time() {
     assert!(odd.execute(&state.db).await.is_err(), "not a whole minute");
 }
 
-/// The migration that let the pools go on ordered the second simulation for each.
+/// Migrations ordered the second simulation for each pool, and then the third, each for a time that
+/// the pages hear of before. Both can run right after each other, as they do here.
 #[tokio::test]
-async fn the_pools_go_on_by_the_second_simulation() {
+async fn the_pools_go_on_by_later_simulations() {
     let (_, state, _) = site().await;
-    let migration =
-        include_str!("../../../migrations/tidepool/migrations/20261229220000_checkpoints/up.sql");
-    let at = migration.find("INSERT INTO checkpoints").unwrap();
-    sqlx::query(&migration[at..])
-        .execute(&state.db)
-        .await
-        .unwrap();
+    for migration in [
+        include_str!("../../../migrations/tidepool/migrations/20261229220000_checkpoints/up.sql"),
+        include_str!("../../../migrations/tidepool/migrations/20261230040000_simulation_3/up.sql"),
+    ] {
+        let order = &migration[migration.find("INSERT INTO checkpoints").unwrap()..];
+        let order = &order[..order.find(';').unwrap()];
+        sqlx::query(order).execute(&state.db).await.unwrap();
+    }
     let ordered: Vec<(String, i32, i32, String, bool)> = sqlx::query_as(
         "SELECT place, simulation, needs, how, starts BETWEEN now() + interval '175 minutes'
-             AND now() + interval '180 minutes'
-         FROM checkpoints",
+             AND now() + interval '181 minutes'
+         FROM checkpoints ORDER BY place, starts",
     )
     .fetch_all(&state.db)
     .await
     .unwrap();
-    assert_eq!(ordered.len(), PLACES.len());
-    for (place, simulation, needs, how, soon) in ordered {
+    assert_eq!(ordered.len(), 2 * PLACES.len());
+    for (i, (place, simulation, needs, how, soon)) in ordered.into_iter().enumerate() {
+        assert_eq!(simulation, 2 + (i as i32) % 2, "{place}");
         let logic = Simulation::numbered(simulation as u32).unwrap().logic();
         assert_eq!(needs, logic.needs as i32, "{place}");
         assert!(how == "carried" && soon, "{place}: {how}");
     }
+    // The rules that the third one needs are there by then.
+    let in_time: bool = sqlx::query_scalar(
+        "SELECT max(starts) <= date_trunc('minute', now()) + interval '181 minutes'
+         FROM rules WHERE place = 'quonnie' AND needs = 6",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert!(in_time);
 }
 
 /// A page from before there were checkpoints asks for `api/inputs`, and does not know the second
@@ -874,7 +904,7 @@ async fn older_pages_stop_at_a_checkpoint() {
             let needs = if row["from"].as_i64().unwrap() < hour {
                 4
             } else {
-                5
+                6
             };
             assert_eq!(row["needs"], needs, "{row}");
         }

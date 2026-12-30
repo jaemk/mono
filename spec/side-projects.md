@@ -57,8 +57,8 @@ SELECT place, date_trunc('hour', now(), 'UTC') + interval '2 hours', needs, 'roo
 FROM rules WHERE place = 'quonnie' ORDER BY starts DESC LIMIT 1;
 ```
 
-A place without a set, as all but Quonnie are, goes by the numbers that are built into the page, which
-`cargo run -p tidepool-sim -- rules --place monterey` prints.
+A place without a set, as all but Quonnie are, goes by the numbers that are built into the page (CHK-8).
+`cargo run -p tidepool-sim -- rules --place monterey` prints those of the latest simulation.
 
 When the rules need a newer page, deploy that one first.
 

@@ -18,7 +18,7 @@ use tidepool_sim::world::state::Broken;
 const CHRISTMAS: i64 = 1_798_218_000;
 const DAY: i64 = 1_440;
 const V1: Simulation = Simulation::FIRST;
-const V2: Simulation = Simulation::LATEST;
+const NOW: Simulation = Simulation::LATEST;
 
 /// The hours from a unix minute to another, with a hole of 5 days in each chapter, and one of a few
 /// hours in each week.
@@ -85,7 +85,12 @@ fn saved(pool: &Pool) -> World {
 fn it_does_not_matter_which_checkpoint_a_page_starts_at() {
     for place in PLACES {
         let first = Chapter::at(place, CHRISTMAS);
-        let switch = Checkpoint::carried(first.start + 21 * DAY + 77, V2, None);
+        // As it was: from one simulation to the next, and to the one after it.
+        let second_one = Simulation::numbered(2).unwrap();
+        let switches = [
+            Checkpoint::carried(first.start + 20 * DAY + 13, second_one, None),
+            Checkpoint::carried(first.start + 21 * DAY + 77, NOW, None),
+        ];
         let second = first.next(place);
         let third = second.next(place);
 
@@ -97,14 +102,18 @@ fn it_does_not_matter_which_checkpoint_a_page_starts_at() {
             (second, second.end),
         ] {
             let mut pool = from_the_start(place, chapter);
-            pool.plan(switch.clone());
+            for switch in &switches {
+                pool.plan(switch.clone());
+            }
             pool.go((at - chapter.start) as u32, u32::MAX);
             assert_eq!(pool.minute(), at);
-            states.push(Checkpoint::carried(at, V2, Some(saved(&pool))));
+            states.push(Checkpoint::carried(at, NOW, Some(saved(&pool))));
         }
 
         let mut whole = from_the_start(place, third);
-        whole.plan(switch.clone());
+        for switch in switches {
+            whole.plan(switch);
+        }
         assert!(whole.go(5_000, 10) < 0, "it is still on its way");
         whole.go(5_000, u32::MAX);
         for checkpoint in states {
@@ -135,15 +144,15 @@ fn a_late_checkpoint_comes_to_the_same() {
     };
     for at in [14_400, 15_000, 14_401, 14_399].map(|minute| chapter.start + minute) {
         for checkpoint in [
-            Checkpoint::carried(at, V2, None),
-            Checkpoint::given(at, V2, state.clone()),
-            Checkpoint::fresh(&QUONNIE, at, V2),
+            Checkpoint::carried(at, NOW, None),
+            Checkpoint::given(at, NOW, state.clone()),
+            Checkpoint::fresh(&QUONNIE, at, NOW),
         ] {
             let mut told = from_the_start(&QUONNIE, chapter);
             assert!(!told.plan(checkpoint.clone()));
             // Known, and one that is not after where the pool was worked out from.
             assert!(!told.plan(checkpoint.clone()));
-            assert!(!told.plan(Checkpoint::fresh(&QUONNIE, chapter.start, V2)));
+            assert!(!told.plan(Checkpoint::fresh(&QUONNIE, chapter.start, NOW)));
             told.go(16_000, u32::MAX);
             for heard in [0, 1, 599, 600, 601, 1_600] {
                 let mut late = from_the_start(&QUONNIE, chapter);
@@ -163,7 +172,7 @@ fn what_came_before_a_checkpoint_stays() {
     let at = chapter.start + 20_000;
     let mut plain = from_the_start(&QUONNIE, chapter);
     let mut changed = from_the_start(&QUONNIE, chapter);
-    changed.plan(Checkpoint::carried(at, V2, None));
+    changed.plan(Checkpoint::carried(at, NOW, None));
     let mut rules = Rules::first(&QUONNIE);
     rules.kinds[Kind::Barnacle as usize][Trait::Room as usize] = 5.0;
     changed.rule(at * 60, rules);
@@ -195,7 +204,7 @@ fn a_state_can_be_given() {
     assert_eq!(fewer.count(Kind::Nerite), 3);
     assert!(earlier.count(Kind::Nerite) > 10);
 
-    pool.plan(Checkpoint::given(at, V2, fewer.clone()));
+    pool.plan(Checkpoint::given(at, NOW, fewer.clone()));
     pool.go(24_999, u32::MAX);
     let last_id = pool.log.iter().filter_map(|e| e.who).map(|w| w.id).max();
     pool.go(25_000, u32::MAX);
@@ -225,7 +234,7 @@ fn a_pool_can_be_made_afresh() {
     let at = chapter.start + 25_000;
     let mut pool = from_the_start(&QUONNIE, chapter);
     let rocks = pool.rock().heights.clone();
-    pool.plan(Checkpoint::fresh(&QUONNIE, at, V2));
+    pool.plan(Checkpoint::fresh(&QUONNIE, at, NOW));
     pool.go(25_000, u32::MAX);
     assert_eq!(pool.world.minute, 0);
     assert_eq!(pool.rock().heights, rocks);
@@ -267,9 +276,9 @@ fn the_first_chapter_is_that_of_the_new_moon() {
 #[test]
 fn a_pool_needs_a_state_to_start_from() {
     let first = Chapter::at(&QUONNIE, CHRISTMAS);
-    let without = Checkpoint::carried(first.start, V2, None);
+    let without = Checkpoint::carried(first.start, NOW, None);
     assert!(Pool::from(&QUONNIE, first, without).is_none());
-    let after = Checkpoint::fresh(&QUONNIE, first.start + 1, V2);
+    let after = Checkpoint::fresh(&QUONNIE, first.start + 1, NOW);
     assert!(Pool::from(&QUONNIE, first, after).is_none());
 }
 
@@ -388,7 +397,7 @@ fn life_goes_on(place: &'static Place) {
                 seen[who.kind as usize] += 1;
             }
         }
-        first = Checkpoint::carried(chapter.end, V2, Some(saved(&pool)));
+        first = Checkpoint::carried(chapter.end, NOW, Some(saved(&pool)));
         chapter = chapter.next(place);
     }
     for &kind in place.kinds {

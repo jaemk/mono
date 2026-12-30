@@ -80,7 +80,7 @@ impl Surroundings {
     /// How rough the water is, from 0 to 1. A barrier beach keeps the swell of the sea out
     /// of the pond, so there it is the wind that makes the waves.
     pub fn swell(&self, logic: &Logic, seed: u64, unix: f64) -> f32 {
-        let storm = self.rules.at(unix).all(General::Storm);
+        let storm = self.rules.at(logic, unix).all(General::Storm);
         let made_up = made_up_swell(seed, unix);
         let before = f64::from(made_up) * storm;
         let readings = self.readings.within(logic.readings_last);
@@ -101,7 +101,7 @@ impl Surroundings {
     pub(crate) fn weather(&self, logic: &'static Logic, seed: u64, minute: i64) -> Weather<'_> {
         let unix = (minute * 60) as f64;
         let (place, tide) = (self.place, self.tide(unix));
-        let rules: &Rules = self.rules.at(unix);
+        let rules: &Rules = self.rules.at(logic, unix);
         let readings = self.readings.within(logic.readings_last);
         // The tide can be told a minute ahead, but not what will be measured then.
         let surge = readings.surge(unix);

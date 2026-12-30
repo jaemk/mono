@@ -35,11 +35,14 @@ const THERE = {
   oahu: { needs: 3, air: 242, water: 239, waves: 210, wavesFrom: 68 },
   "bar-harbor": { needs: 4, air: -62, water: 51, sky: "Snow", cloud: 100, waves: 210, wavesFrom: 117 },
 };
-const checkpoint = (from, how = "carried") => ({ from, simulation: 2, needs: 5, how });
-/** An answer of api/pool from before any state was saved, with the second simulation from a minute on. */
+const checkpoint = (from, how = "carried") => ({ from, simulation: 3, needs: 6, how });
+/** An answer of api/pool from before any state was saved, with two changes of the simulation. */
 const first = (place) => ({
   base: null,
-  checkpoints: [checkpoint(Date.parse("2026-12-20T10:17Z") / 1000)],
+  checkpoints: [
+    { ...checkpoint(Date.parse("2026-12-18T10:17Z") / 1000), simulation: 2, needs: 5 },
+    checkpoint(Date.parse("2026-12-20T10:17Z") / 1000),
+  ],
   rules: [],
   readings: readings(NOW).map((row) => ({ ...row, wavesAt: row.from - 1500, ...THERE[place] })),
 });
@@ -368,8 +371,8 @@ const saying = (what, use) => async () => {
   }
 };
 
-/** What the log of the pond has to say, the oldest first, by the simulation alone. */
-async function logOf({ base, checkpoints, readings }, at) {
+/** What the log of the pond has to say and on which day, the oldest first, by the simulation alone. */
+async function eventsOf({ base, checkpoints, readings }, at) {
   const { load } = await import(join(WEB, "sim.js"));
   const sim = await load(await readFile(join(WEB, "tidepool.wasm")));
   const state = new Uint8Array(await readFile(STATE));
@@ -380,8 +383,10 @@ async function logOf({ base, checkpoints, readings }, at) {
   const minute = Math.floor((at / 1000 - start) / 60);
   sim.go(minute);
   const log = sim.log().filter((event) => event.weight > 0 && event.minute < minute);
-  return log.map((event) => event.text);
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "long", day: "numeric" });
+  return log.map((event) => ({ text: event.text, day: day.format((start + event.minute * 60) * 1000) }));
 }
+const logOf = async (...pool) => (await eventsOf(...pool)).map((event) => event.text);
 
 /** Checks the page's log against that. Some time has passed since, and what repeats is left out. */
 async function hasLog(page, wanted) {
@@ -424,7 +429,8 @@ test(
           // The chapter began in the evening of the 7th.
           await page.locator("#open-log").click();
           const days = await page.locator("#log h3").allTextContents();
-          assert.deepEqual([days[0], days.at(-1)], ["January 12", "January 7"]);
+          const latest = (await eventsOf(second, LATER)).at(-1).day;
+          assert.deepEqual([days[0], days.at(-1)], [latest, "January 7"]);
           await page.locator("#log .close").click();
           await page.locator("#time").focus();
           await page.keyboard.press("Home");
@@ -498,7 +504,7 @@ test(
   ),
 );
 
-/** A page from before the third simulation. */
+/** A page from before some later simulation. */
 const newer = (from) => ({ ...second, checkpoints: [{ from, simulation: 99, needs: 99, how: "carried" }] });
 const loads = () => asked.filter((url) => url === "/").length;
 

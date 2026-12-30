@@ -26,6 +26,12 @@ const PINS: &[[(&Place, [u64; 3]); 4]] = &[
         (&OAHU, [0x60fb_d138_2058_15d8, 0xe966_c859_68b0_1fa7, 0x4dab_5d15_8191_0b10]),
         (&BAR_HARBOR, [0x17b8_231a_1dbd_5778, 0xed82_219e_8975_b7cf, 0xaa18_89c3_81b0_ea50]),
     ],
+    [
+        (&QUONNIE, [0x5e9b_7907_ad2c_6341, 0x35d6_d479_0dc8_301e, 0xc941_3e1b_1a16_76ce]),
+        (&MONTEREY, [0x18d8_df68_1ea6_f592, 0xb75f_76bd_f2af_7741, 0xd93c_b989_2213_365a]),
+        (&OAHU, [0xaa16_b9ea_4b8b_5d27, 0x652a_9220_a55e_18c3, 0x6e7b_1b8f_82cd_b6f8]),
+        (&BAR_HARBOR, [0xc303_30e1_ff9c_adac, 0x5343_672a_8c60_1a5b, 0xbd74_71bf_2a79_de65]),
+    ],
 ];
 
 /// The animals, the algae, and the log in one number. Not how they are written down.

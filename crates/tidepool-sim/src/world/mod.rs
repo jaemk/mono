@@ -207,6 +207,10 @@ impl World {
             self.animals[i] = a;
             return;
         }
+        if weather.logic.stays_in_days && self.moves_on(&a, weather) {
+            a.doing = Leave;
+            a.target = 0;
+        }
         match a.kind() {
             Weed | Barnacle | Mussel | Grass | Limu | Moss | Kelp | Crumb => {
                 if weather.grows(&a) {

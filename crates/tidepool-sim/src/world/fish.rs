@@ -80,11 +80,16 @@ impl World {
             a.doing = Leave;
             return;
         }
-        if let Some(from) = self.threat(a, 60.0, &[Crab, ShoreCrab, Fish, Lobster]) {
+        if let Some(from) = self.threat(a, weather, 60.0, &[Crab, ShoreCrab, Fish, Lobster]) {
             a.doing = Wander;
             a.target = 0;
             a.until = self.minute + 3;
-            self.steer(a, weather, (a.at - from).angle(), 110.0);
+            let speed = if weather.logic.slow_flight {
+                weather.speed(Lumpfish, 110.0)
+            } else {
+                110.0
+            };
+            self.steer(a, weather, (a.at - from).angle(), speed);
             return;
         }
         if a.doing == Seek {
@@ -167,6 +172,9 @@ impl World {
             }
             return;
         }
+        if weather.logic.rests && a.doing == Rest && self.minute < a.until {
+            return;
+        }
         if self.tires_of_it(a, weather) {
             a.doing = Leave;
             return;
@@ -211,7 +219,7 @@ impl World {
         if a.doing == Leave {
             return self.leave(a, weather, 200.0, log);
         }
-        let chased = self.threat(a, 90.0, &[Aama, Moray]).is_some();
+        let chased = self.threat(a, weather, 90.0, &[Aama, Moray]).is_some();
         let leaps = if chased { 0.05 } else { 1.0 / 14_000.0 };
         if weather.cut_off() && self.minute >= a.shy && !weather.dark() && self.rng.chance(leaps) {
             let others = weather.rock.nooks.iter().copied();

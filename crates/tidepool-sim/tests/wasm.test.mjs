@@ -169,17 +169,21 @@ test(`they agree on a pool in ${place} that goes on from checkpoints`, async (t)
   const sim = await load(bytes, place);
   const here = ["--place", place];
   const local = (time) => unix(`${time}${zone}`);
-  // The second simulation from a minute in the first chapter on, and the state at the end of it.
+  // The second and the third simulation from a minute in the first chapter on, and the state at the end
+  // of it.
   const first = sim.open(local("2026-12-25T12:00"));
-  const change = { from: local("2026-12-28T10:17"), simulation: 2, how: "carried" };
-  const early = write("early", [[change.from, 2, "carried", "-"]]);
+  const changes = [
+    { from: local("2026-12-28T10:17"), simulation: 2, how: "carried" },
+    { from: local("2026-12-29T23:02"), simulation: 3, how: "carried" },
+  ];
+  const early = write("early", changes.map(({ from, simulation, how }) => [from, simulation, how, "-"]));
   const end = new Date((first.end + Number.parseInt(zone) * 3600) * 1000).toISOString().slice(0, 16);
-  sim.plan(change);
+  for (const change of changes) sim.plan(change);
   sim.go((first.end - first.start) / 60);
   assert.equal(sim.fingerprint(), native(end, ...here, "--checkpoints", early));
   run("state", ...here, "--at", end, "--checkpoints", early, "--out", file("end"));
-  const base = { from: first.end, simulation: 2, how: "carried", state: readFileSync(file("end")) };
-  const rows = [[base.from, 2, "carried", file("end")]];
+  const base = { from: first.end, simulation: 3, how: "carried", state: readFileSync(file("end")) };
+  const rows = [[base.from, 3, "carried", file("end")]];
 
   const time = local("2027-01-29T06:44");
   const ends = () => {
@@ -193,13 +197,13 @@ test(`they agree on a pool in ${place} that goes on from checkpoints`, async (t)
   assert.equal(sim.fingerprint(), carried);
   // The same without that state, all the way from the first chapter.
   sim.open(time, "first");
-  sim.plan(change);
+  for (const change of changes) sim.plan(change);
   assert.equal(sim.go(goal), goal);
   assert.equal(sim.fingerprint(), carried);
 
   // Back to that state in the middle of the chapter, and another pool later on.
   const given = { ...base, from: local("2027-01-20T03:03"), how: "given" };
-  rows.push([given.from, 2, "given", file("end")]);
+  rows.push([given.from, 3, "given", file("end")]);
   assert.equal(sim.plan(given), true);
   assert.equal(sim.plan(given), false);
   sim.go(goal);
@@ -207,8 +211,8 @@ test(`they agree on a pool in ${place} that goes on from checkpoints`, async (t)
   assert.equal(sim.fingerprint(), restored);
   assert.notEqual(restored, carried);
 
-  const fresh = { from: local("2027-01-25T23:59"), simulation: 2, how: "fresh" };
-  rows.push([fresh.from, 2, "fresh", "-"]);
+  const fresh = { from: local("2027-01-25T23:59"), simulation: 3, how: "fresh" };
+  rows.push([fresh.from, 3, "fresh", "-"]);
   ends();
   for (const checkpoint of [given, fresh]) assert.equal(sim.plan(checkpoint), false);
   sim.go(goal);
@@ -250,8 +254,8 @@ test("a page can start before its chapter", async (t) => {
   ])
     assert.throws(() => sim.plan({ ...base, ...other }), /can't be read/, JSON.stringify(Object.keys(other)));
   assert.equal(sim.fingerprint(), before);
-  assert.equal(sim.follows({ needs: VERSION, simulation: 2 }), true);
-  for (const row of [{ needs: VERSION + 1 }, { needs: VERSION, simulation: 3 }]) assert.equal(sim.follows(row), false);
+  assert.equal(sim.follows({ needs: VERSION, simulation: 3 }), true);
+  for (const row of [{ needs: VERSION + 1 }, { needs: VERSION, simulation: 4 }]) assert.equal(sim.follows(row), false);
 });
 
 test("the wasm does not say where it was built", () => {

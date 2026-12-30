@@ -316,6 +316,15 @@ impl Kind {
         matches!(self, Crab | ShoreCrab | Striped | Aama | Lobster)
     }
 
+    /// Those that leave after some days, see `Trait::Stays`.
+    pub fn comes_and_goes(self) -> bool {
+        matches!(
+            self,
+            Star | Ochre | BloodStar | Whelk | Drupe | Dogwhelk | Hermit | Rose
+        ) || matches!(self, Fish | Lumpfish | Sculpin | Gunnel | Blenny | Tang)
+            || self.is_crab()
+    }
+
     /// Rare enough to be news.
     pub fn is_visitor(self) -> bool {
         self.is_bird()
