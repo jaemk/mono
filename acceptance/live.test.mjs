@@ -147,6 +147,7 @@ const SITES = [
   "https://kominick.com/threeway/",
   "https://kominick.com/tidepool/",
   "https://kominick.com/bells/",
+  "https://kominick.com/unplugged/",
   "https://ip.kominick.com",
 ];
 
@@ -461,12 +462,13 @@ test("santa-run serves the 2026 page", async () => {
 // threeway, tidepool, strata (its sign in only when STRATA_ENABLED=true)
 // ---------------------------------------------------------------------------
 
-test("threeway, bells, and tidepool serve their pages and files", async () => {
+test("threeway, bells, tidepool, and unplugged serve their pages and files", async () => {
   const c = new Client();
   for (const [name, title, file, kind] of [
     ["threeway", "Threeway", "app.js", "text/javascript"],
     ["bells", "Bells", "app.js", "text/javascript"],
     ["tidepool", "Quonnie tide pool", "tidepool.wasm", "application/wasm"],
+    ["unplugged", "Unplugged", "unplugged.wasm", "application/wasm"],
   ]) {
     expectRedirect(await c.get(`/${name}`), `/${name}/`, `/${name}`);
     const page = await expectStatus(await c.get(`/${name}/`), 200, name);

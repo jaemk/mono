@@ -1,0 +1,10 @@
+[package]
+name = "unplugged"
+description = "A small database on a simulated disk whose power can be cut at any moment"
+license = "MIT"
+publish = false
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]

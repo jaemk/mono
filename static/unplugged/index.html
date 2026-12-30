@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Unplugged</title>
+    <meta property="og:title" content="Unplugged" />
+    <meta
+      property="og:description"
+      content="A small database that you can cut off from power at any moment, with seven puzzles."
+    />
+    <meta
+      name="description"
+      content="A small database that you can cut off from power at any moment, with seven puzzles."
+    />
+    <meta name="theme-color" content="#e3e0f3" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%23ff5f1f' d='M6 1h2v5h4V1h2v5h1v4a5 5 0 0 1-4 4.9V19H9v-4.1A5 5 0 0 1 5 10V6h1z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <svg id="cord" aria-hidden="true" focusable="false">
+      <path id="cord-line" />
+    </svg>
+
+    <header class="top">
+      <div class="title">
+        <h1>Unplugged</h1>
+        <p class="intro">
+          Once a database has confirmed a payment, it has to keep it, even if the power fails a
+          moment later. When it writes something, the operating system may wait before putting it on
+          the disk, and may do it in any order. Only a sync makes sure that everything written so far
+          is there.
+        </p>
+      </div>
+      <div id="outlet">
+        <div id="socket" aria-hidden="true"><i></i><i></i></div>
+        <button id="plug" type="button" aria-label="Pull the cord out of the socket">
+          <span class="prongs" aria-hidden="true"><i></i><i></i></span>
+          <span class="body" aria-hidden="true"></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="app" id="app">
+      <nav class="picker" aria-label="Puzzles">
+        <label class="phone-only" for="pick">Puzzle</label>
+        <select id="pick" class="phone-only"></select>
+        <button id="workbench-link" type="button" class="pick">Workbench</button>
+        <ol id="puzzles"></ol>
+      </nav>
+
+      <main class="machine">
+        <section class="task" aria-labelledby="task-title">
+          <h2 id="task-title"></h2>
+          <p id="task-text"></p>
+          <div class="actions">
+            <div class="parts" id="parts" role="group" aria-label="Part of the puzzle">
+              <button type="button" id="part-break" aria-pressed="true">Break it</button>
+              <button type="button" id="part-fix" aria-pressed="false">Fix it</button>
+            </div>
+            <button type="button" id="again" class="quiet">Start again</button>
+            <button type="button" id="how">Show me how</button>
+            <button type="button" id="go-fix" class="primary" hidden>Fix it</button>
+          </div>
+          <p id="how-text" role="status" aria-live="polite"></p>
+          <div id="why" hidden></div>
+        </section>
+
+        <section class="bar" id="bar" aria-label="Controls and what is happening">
+          <div class="controls" id="controls">
+            <button type="button" id="step">Step</button>
+            <button type="button" id="run" aria-pressed="false">Run</button>
+            <button type="button" id="pull" class="danger">Pull the plug</button>
+            <button type="button" id="plug-in" class="primary" hidden>Plug it back in</button>
+            <button type="button" id="shuffle" hidden>Shuffle</button>
+            <button type="button" id="all" hidden>All</button>
+            <button type="button" id="none" hidden>None</button>
+          </div>
+          <p id="say" role="status" aria-live="polite"></p>
+          <div id="result" class="result" hidden>
+            <span id="result-text"></span>
+            <button type="button" id="result-fix" class="primary" hidden>Fix it</button>
+          </div>
+        </section>
+
+        <section class="memory" aria-labelledby="memory-title">
+          <h2 id="memory-title">Memory</h2>
+          <div id="memory" class="pages"></div>
+        </section>
+
+        <section aria-labelledby="log-title">
+          <h2 id="log-title">Log <span id="log-used" class="used"></span></h2>
+          <div id="log" class="blocks" role="group" aria-label="The sectors of the log"></div>
+        </section>
+
+        <section aria-labelledby="data-title">
+          <h2 id="data-title">Data file</h2>
+          <div id="data" class="blocks data" role="group" aria-label="The pages of the data file"></div>
+        </section>
+
+        <p class="key" id="key">
+          <span class="k"><i class="swatch disk"></i> on the disk</span>
+          <span class="k"><i class="swatch hat"></i> written, not synced</span>
+          <span class="k"><i class="swatch old"></i> record of an earlier round</span>
+        </p>
+      </main>
+
+      <aside class="side">
+        <section aria-labelledby="steps-title" id="steps">
+          <h2 id="steps-title">Steps</h2>
+          <div class="row" id="check-row" hidden>
+            <button type="button" id="check" class="primary">Check it</button>
+            <button type="button" id="reset-design" class="quiet">Undo my changes</button>
+          </div>
+          <div id="check-out" role="status" aria-live="polite" hidden>
+            <progress id="progress" max="1" value="0"></progress>
+            <p id="check-text"></p>
+            <div class="row">
+              <button type="button" id="show" hidden>Show me</button>
+              <button type="button" id="next" class="primary" hidden>Next puzzle</button>
+            </div>
+          </div>
+          <div id="design"></div>
+          <div id="switches" class="switches" hidden>
+            <label><input type="checkbox" id="checksums" /> Checksums on the log records</label>
+            <label><input type="checkbox" id="new-round" /> A new number for each round of the log</label>
+          </div>
+        </section>
+
+        <section id="bench" aria-labelledby="bench-title" hidden>
+          <h2 id="bench-title">Add payments</h2>
+          <form id="pay-form" autocomplete="off" novalidate>
+            <h3>Pay</h3>
+            <div class="fields">
+              <label>From <input id="pay-from" list="names" maxlength="12" value="Ana" /></label>
+              <label>To <input id="pay-to" list="names" maxlength="12" value="Ben" /></label>
+              <label>Coins <input id="pay-coins" type="number" min="1" max="999" value="5" /></label>
+            </div>
+            <div class="row">
+              <button type="submit" id="add-payment">Add the payment</button>
+              <button type="button" id="add-empty">Empty the log</button>
+            </div>
+            <p id="form-error" role="alert"></p>
+          </form>
+          <form id="open-form" autocomplete="off" novalidate>
+            <h3>Open an account</h3>
+            <div class="fields">
+              <label>Name <input id="open-name" maxlength="12" value="Zed" /></label>
+              <label>Coins <input id="open-coins" type="number" min="1" max="999" value="5" /></label>
+              <label>From <input id="open-from" list="names" maxlength="12" value="Ana" /></label>
+            </div>
+            <div class="row">
+              <button type="submit" id="add-open">Add the account</button>
+            </div>
+            <p id="open-error" role="alert"></p>
+          </form>
+          <datalist id="names"></datalist>
+        </section>
+
+        <section aria-labelledby="payments-title">
+          <h2 id="payments-title">Payments</h2>
+          <ol id="payments" class="payments"></ol>
+          <h2 id="accounts-title">Accounts</h2>
+          <table id="accounts">
+            <caption class="visually-hidden">The accounts in memory</caption>
+            <tbody></tbody>
+            <tfoot>
+              <tr><th scope="row">Total</th><td id="total"></td></tr>
+            </tfoot>
+          </table>
+        </section>
+      </aside>
+    </div>
+
+    <footer>
+      <h2>Further reading</h2>
+      <ul>
+        <li><a href="https://sqlite.org/wal.html">SQLite's description of its log</a></li>
+        <li><a href="https://sqlite.org/walformat.html">The file format of SQLite's log</a></li>
+        <li>
+          <a href="https://www.postgresql.org/docs/current/runtime-config-wal.html"
+            >The settings of PostgreSQL's log</a
+          >
+        </li>
+      </ul>
+    </footer>
+
+    <div id="tip" role="tooltip" hidden></div>
+  </body>
+</html>

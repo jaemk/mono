@@ -227,7 +227,15 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     startup::run(sites, waiting.clone(), Some("migrations".into()), QUICK)
         .await
         .unwrap();
-    for path in ["/", "/status", "/tick", "/flip", "/threeway/", "/tidepool/"] {
+    for path in [
+        "/",
+        "/status",
+        "/tick",
+        "/flip",
+        "/threeway/",
+        "/tidepool/",
+        "/unplugged/",
+    ] {
         server.get(path).await.assert_status_ok();
     }
     let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/nod"];
@@ -1005,6 +1013,7 @@ async fn test_homepage_host() {
         "https://kominick.com/threeway/",
         "https://kominick.com/tidepool/",
         "https://kominick.com/bells/",
+        "https://kominick.com/unplugged/",
         "https://ip.kominick.com",
     ] {
         assert!(
@@ -1248,6 +1257,14 @@ async fn test_sites_of_files_serve() {
         ("bells", "Bells", "cabin.woff2", "font/woff2"),
         ("strata", "strata", "strata.wasm", "application/wasm"),
         ("strata", "strata", "data/cached.json", "application/json"),
+        (
+            "unplugged",
+            "Unplugged",
+            "unplugged.wasm",
+            "application/wasm",
+        ),
+        ("unplugged", "Unplugged", "worker.js", "text/javascript"),
+        ("unplugged", "Unplugged", "spline-sans.woff2", "font/woff2"),
     ] {
         let page = server.get(&format!("/{name}/")).await;
         page.assert_status_ok();

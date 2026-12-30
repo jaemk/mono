@@ -208,7 +208,8 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
             "/tidepool/bar-harbor",
             get(|| async { Redirect::permanent("/tidepool/bar-harbor/") }),
         )
-        .merge(pages("strata", strata::service::without_sign_in()));
+        .merge(pages("strata", strata::service::without_sign_in()))
+        .merge(pages("unplugged", unplugged_files()));
     if state.mapour_state.is_some() {
         let mapour = mapour::service::router(state.clone());
         router = router.nest("/mapour", waiting.gate("mapour", mapour, soon()));
@@ -271,6 +272,11 @@ fn pages(name: &str, files: Router) -> Router<AppState> {
     Router::new()
         .route(&format!("/{name}"), get(|| async { there }))
         .nest_service(&at, CompressionLayer::new().layer(files))
+}
+
+/// The page of /unplugged/, which needs nothing of the server but its files (UNPLUGGED-1).
+fn unplugged_files() -> Router {
+    Router::new().fallback_service(ServeDir::new("static/unplugged"))
 }
 
 /// What a site of files answers while it waits for its database: its page, which takes a 503 for

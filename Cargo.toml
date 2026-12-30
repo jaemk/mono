@@ -14,6 +14,7 @@ members = [
     "crates/threeway",
     "crates/tidepool",
     "crates/tidepool-sim",
+    "crates/unplugged",
 ]
 resolver = "2"
 
@@ -84,6 +85,10 @@ tidepool-sim = { path = "crates/tidepool-sim" }
 [profile.dev.package.tidepool-sim]
 opt-level = 3
 
+# The checker tries every way to lose power.
+[profile.dev.package.unplugged]
+opt-level = 3
+
 # static/tidepool/tidepool.wasm (make tidepool-wasm)
 [profile.wasm]
 inherits = "release"
@@ -91,3 +96,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# static/unplugged/unplugged.wasm (make unplugged-wasm), made small: the checker is fast enough
+[profile.wasm.package.unplugged]
+opt-level = "s"

@@ -35,7 +35,7 @@ jobs:
       - run: cargo audit --deny warnings
 
   # The tests of a crate share a database, so they run one at a time. nod's take as long as all the
-  # others. tidepool-sim has none, and is in the tidepool job.
+  # others. tidepool-sim and unplugged have none, and are in jobs of their own.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -46,7 +46,7 @@ jobs:
           - part: nod
             tests: cargo test -p nod
           - part: others
-            tests: cargo test --workspace --exclude nod --exclude tidepool-sim
+            tests: cargo test --workspace --exclude nod --exclude tidepool-sim --exclude unplugged
     name: test (${{ matrix.part }})
     services:
       postgres:
@@ -229,6 +229,38 @@ jobs:
       - run: make test-bells
       # the runner's preinstalled chrome is the browser
       - run: ./bin/bells-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
+
+  unplugged:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # TIDEPOOL_RUST in the Makefile, which the wasm of unplugged is built with too
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-unplugged
+      - run: cargo clippy -p unplugged --lib --target wasm32-unknown-unknown -- -D warnings
+      - name: the page has the wasm of this source
+        run: make unplugged-wasm && git diff --exit-code --stat -- static/unplugged
+
+  unplugged-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/unplugged-e2e.sh
         env:
           CHROME: /usr/bin/google-chrome
 
