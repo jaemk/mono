@@ -852,8 +852,8 @@ pub async fn leave(
     .await?;
     // the partner's spending stays what it was
     sqlx::query(
-        "INSERT INTO small_buys (member_id, title, price_cents, category, at)
-         SELECT buyer_id, title, actual_cents, category, bought_at FROM requests
+        "INSERT INTO small_buys (member_id, title, price_cents, category, at, logged)
+         SELECT buyer_id, title, actual_cents, category, bought_at, bought_at FROM requests
          WHERE requester_id = $1 AND buyer_id = $2 AND state = 'bought'",
     )
     .bind(me.id())

@@ -372,6 +372,11 @@ approved amount. A price over the approved amount by more than the price slack c
 bought; instead the requester sends it back with the new price, which moves it to waiting with no
 new wait, and the approver decides again.
 
+It can be marked bought on an earlier day, back to the one it was asked for on, by the household's
+time zone. That day is the one it counts on everywhere: in the month, the purchase limit's period, a
+no-buy, the stats, the history, and "worth it?" (NOD-24). A subscription (NOD-55) starts on the day
+it is marked.
+
 ### NOD-19
 An approval lasts for the requester's `approval lasts` rule as it was when approved. Two days
 before it ends the requester is notified, unless the approval was given for 2 days or less; once
@@ -388,11 +393,19 @@ button; each acts without opening nod, and what was done replaces the notificati
 are in the history and on the request's page.
 
 ### NOD-46
-A purchase marked bought by mistake can be unmarked by the requester for 24 hours, from the `undo` on
-the message shown after marking it or from its page. It is approved again, for at least a day more.
-At any time after buying, the requester can mark it returned, which asks first and can't be undone.
-Returned, it no longer counts toward the allowance or the purchase limit of the period it was bought
-in. The approver is notified of either, and both are in the history.
+A purchase marked bought by mistake can be unmarked by the requester for 24 hours after it was
+marked, whatever day it was bought, from the `undo` on the message shown after marking it or from
+its page. It is approved again, for at least a day more. At any time after buying, the requester can
+mark it returned, which asks first and can't be undone. Returned, it no longer counts toward the
+allowance or the purchase limit of the period it was bought in. The approver is notified of either,
+and both are in the history.
+
+### NOD-89
+Whoever paid for a purchase (NOD-59) can correct what it cost and the day it was bought (NOD-18), on
+its page for as long as it is bought. Any price will do, as it says what was paid. Their partner is
+notified of what it was and what it is, and of what they approved when it is over that by more than
+the price slack. Both are in the history, and what was counted before is counted as corrected. A
+subscription's price and next payment are changed instead (NOD-55).
 
 ### NOD-61
 Marking a purchase bought can say the last day to return it, from tomorrow to a year out. Whoever paid
@@ -404,16 +417,17 @@ with `yes, keep it` and `I returned it` (NOD-46), until it is answered or the da
 day asks again. The day set and keeping it are in the history. A subscription has no such day.
 
 ### NOD-59
-The approver can buy a partner's request for them, while it is cooling, waiting, todo, parked, or approved,
-by saying what it cost; the price asked for is filled in, and the price slack doesn't apply. The
-request is bought, and the purchase is the approver's: it counts toward their allowance and purchase
-limit and is their spending in the stats and the recap, and none of it is the requester's. The form
-for it says what it would make of the approver's own allowance and limit; going over is allowed. The
-requester is notified, and still asked "worth it?" (NOD-24). For it, unmarking and returning (NOD-46)
-are the approver's to do and not the requester's; unmarked, the request goes back to the state it was
-in. It is in the history as bought by the approver for the requester; the requester's home page lists
-it for 7 days, and the approver's history page lists it apart from what they asked for. A
-subscription can't be bought for the partner.
+The approver can buy a partner's request for them, while it is cooling, waiting, todo, parked, or
+approved, by saying what it cost, and the day if it was an earlier one (NOD-18); the price asked for
+is filled in, and the price slack doesn't apply. The request is bought, and the purchase is the
+approver's: it counts toward their allowance and purchase limit and is their spending in the stats
+and the recap, and none of it is the requester's. The form for it says what it would make of the
+approver's own allowance and limit; going over is allowed. The requester is notified, and still
+asked "worth it?" (NOD-24). For it, unmarking and returning (NOD-46) and correcting (NOD-89) are the
+approver's to do and not the requester's; unmarked, the request goes back to the state it was in. It
+is in the history as bought by the approver for the requester; the requester's home page lists it
+for 7 days, and the approver's history page lists it apart from what they asked for. A subscription
+can't be bought for the partner.
 
 ### NOD-47
 When a request's cooling off ends, or it comes back from later, the requester is asked whether they
@@ -481,10 +495,12 @@ what they cost a year together. `decide` lists the partner's the same way, last.
 
 ### NOD-20
 A purchase at or under the `ask over` rule needs no request. The requester can log one (title,
-price, category) so it counts toward the allowance; logging is optional, and the partner sees
-logged small buys in the history. The message shown after logging one has an `undo`; removing one
-from the history asks first. A small buy over `ask over` is refused with "over <amount>, ask
-for it".
+price, category, and the day, up to 31 days ago) so it counts toward the allowance; logging is
+optional, and the partner sees logged small buys in the history. The message shown after logging one
+has an `undo`. One can be changed or removed where it is listed, in the history and in the stats
+(NOD-90), and removing it asks first. A small buy over `ask over` is refused with "over <amount>,
+ask for it", but one can be changed and keep a price, day, or category that it couldn't be logged
+with anymore.
 
 ### NOD-53
 The form for a new ask offers the small buys the member logged more than once in the last 90 days,
@@ -600,7 +616,8 @@ A member is notified, unless they turned that off (NOD-88), when:
 - their request's cooling off ended, or it came back from later, asking whether they still want it
   (NOD-47)
 - their partner bought something for them (NOD-59)
-- a partner's purchase was returned, or wasn't bought after all (NOD-46)
+- a partner's purchase was returned, or wasn't bought after all (NOD-46), or what it cost or its day was
+  corrected (NOD-89)
 - a month ended that they did something in (NOD-50)
 - their partner asked for more time to buy something, or gave them more (NOD-52)
 - a subscription of theirs is due for "still using it?" (NOD-57)
@@ -626,13 +643,14 @@ a day rather than a time goes out at 8:00 that day, by the household's time zone
 request back from later, a no-buy that begins or is over, "still using it?", and "keeping it?".
 
 ### NOD-88
-A member can turn off notifications by topic in settings, for all their devices and households: requests
-(asked, edited, nudged, or done with their to-dos, and more time asked for), answers (decisions on their own
-requests, and what the partner bought for them), comments, purchases (the partner's, their returns, and
-changes to their subscriptions), reminders (a wait that ended, an approval about to end, "worth it?", "still
-using it?", and "keeping it?"), the monthly recap, and rules (with categories and no-buys). All are on until
-turned off. What is turned off is not kept for later. What the pages show is the same. Notifications about
-the account, someone joining or leaving, and what an agent did for the member can't be turned off.
+A member can turn off notifications by topic in settings, for all their devices and households:
+requests (asked, edited, nudged, or done with their to-dos, and more time asked for), answers
+(decisions on their own requests, and what the partner bought for them), comments, purchases (the
+partner's, their returns and corrections, and changes to their subscriptions), reminders (a wait
+that ended, an approval about to end, "worth it?", "still using it?", and "keeping it?"), the
+monthly recap, and rules (with categories and no-buys). All are on until turned off. What is turned
+off is not kept for later. What the pages show is the same. Notifications about the account, someone
+joining or leaving, and what an agent did for the member can't be turned off.
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -739,16 +757,16 @@ notifications on or off for a device:
 
 | Tools | What for |
 |-------|----------|
-| `overview`, `get_request`, `history`, `list_wants`, `stats` | reading both members' requests, purchases, wants, and stats, with the member's rules and spending, what they are saving for, and what the home page asks them |
+| `overview`, `get_request`, `history`, `list_wants`, `stats`, `list_payments` | reading both members' requests, purchases, wants, stats, and the payments behind them (NOD-90), with the member's rules and spending, what they are saving for, and what the home page asks them |
 | `get_rules`, `set_partner_rules`, `set_time_zone` | both members' rules, and changing the partner's |
 | `change_categories` | either member's categories (NOD-85), which `get_rules` has |
 | `no_buys`, `set_no_buy`, `end_no_buy` | no-buys (NOD-74) |
 | `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo` | the member's own requests |
 | `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
-| `mark_bought`, `mark_not_bought`, `mark_returned`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, or didn't after all |
+| `mark_bought`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, or didn't after all |
 | `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
-| `log_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
+| `log_small_buy`, `edit_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
 | `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
 | `notification_settings`, `set_quiet_hours`, `set_notification_topic` | the member's quiet hours (NOD-51) and what they are notified of (NOD-88) |
 
@@ -835,9 +853,10 @@ again, with a way to start over. Sending, logging, or cancelling it forgets it. 
 the app starts a new one. Edits and asking again are not kept (NOD-60).
 
 ### NOD-60
-Leaving an edit, asking again, the rules form, or the form for what they are saving for or want (NOD-65) with changes not saved asks first, whether by a link,
-the browser's back, or a tap on a notification; staying keeps what was typed. `cancel` doesn't ask. A background refresh never
-redraws the page while an action is being sent.
+Leaving an edit, asking again, the rules form, or the form for what they are saving for, want
+(NOD-65), or logged (NOD-20) with changes not saved asks first, whether by a link, the browser's
+back, or a tap on a notification; staying keeps what was typed. `cancel` doesn't ask. A background
+refresh never redraws the page while an action is being sent.
 
 ### NOD-66
 Signing in, starting a household (NOD-6), joining (NOD-7), setting a new password (NOD-38, NOD-75), and
@@ -855,11 +874,20 @@ NOD-12), both members' categories (NOD-85), what the member is notified of (NOD-
 notifications for this device, the household time zone, and the account (NOD-9).
 
 ### NOD-36
-Stats show, per month for the last 12 months: bought (subscription payments included), not spent (NOD-23), and small buys for each member; how
-many requests were approved, refused, and withdrawn; spend by category; and the average "worth it?"
-rating by category. Once two months have spending, a column chart shows each month's, bought and
-small buys together, from the first with any (at least the last 6 months). Tapping a column says its
-amount.
+Stats show, per month for the last 12 months: bought (subscription payments included), not spent
+(NOD-23), and small buys for each member; how many requests were approved, refused, and withdrawn;
+spend by category; and the average "worth it?" rating by category. Once two months have spending, a
+column chart shows each month's, bought and small buys together, from the first with any (at least
+the last 6 months). Tapping a column says its amount, and the table of months is folded away under
+the chart. Each month and category leads to what it is made of (NOD-90).
+
+### NOD-90
+`/nod/spent` lists the payments that a number in the stats (NOD-36) is made of, for either member:
+those of a month (`month=2027-01`), of a category over the last 12 months (`category=tech`), or of
+both. It has each purchase, subscription payment, and small buy, newest first, with its category,
+day, and price, and what they come to. A request leads to its page. A month lists what was asked for
+in it but not spent (NOD-23) too. They are 100 at a time, with `show older` up to 2,000, while the
+total is always of all of them.
 
 ## Background work
 

@@ -51,7 +51,7 @@ test("a request to decide on can be bought for the partner, and that undone", as
   const text = () => page.text('[data-drawer="buy_for"]');
   assert.match(text(), /It counts as yours, not Alex's\./);
   // where I stand, not where they do
-  assert.match(text(), /December: \$100 of \$500\. With this: \$530 This month: 1 of 3 purchases\. With this: 2$/);
+  assert.match(text(), /December: \$100 of \$500\. With this: \$530 This month: 1 of 3 purchases\. With this: 2 save$/);
   const amount = drawer.querySelector("input");
   assert.equal(amount.value, "430");
   await page.type(amount, "399.99");
@@ -104,7 +104,7 @@ test("one still cooling, approved, or parked can be bought for them, and no subs
     assert.equal(offered(), want, JSON.stringify(extra));
     if (extra.my_allowance) {
       await page.click("buy it for Alex");
-      assert.match(page.text('[data-drawer="buy_for"]'), /December: \$0 of \$500\. With this: \$430$/);
+      assert.match(page.text('[data-drawer="buy_for"]'), /December: \$0 of \$500\. With this: \$430 save$/);
     }
   }
 });

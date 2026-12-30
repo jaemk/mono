@@ -113,7 +113,7 @@ test("quiet hours set elsewhere say which time zone they're in", async (t) => {
   const p = await settings({ quiet: { from: "00:00", to: "06:05", tz: "Pacific/Chatham" }, muted: [] });
   t.after(p.stop);
   assert.equal(about(p, "quiet"), "12 am to 6:05 am");
-  assert.match(p.text("#quiet-tz"), /^These are times in Pacific\/Chatham\. Save to have them in /);
+  assert.match(p.text("#quiet-tz"), /^These are times in Chatham\. Save to have them in /);
   await p.submit("#quiet form");
   assert.equal(p.last(QUIET).body.tz, HERE);
   assert.equal(p.$("quiet-tz"), null);

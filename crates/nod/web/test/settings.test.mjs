@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakePush, rules, req, theirs, JAMES, RULES, at, D } from "../helpers.mjs";
+import { boot, fakePush, nod, rules, req, theirs, JAMES, RULES, at, D } from "../helpers.mjs";
+
+const { zoneName } = nod;
 
 test("settings edit the partner's rules and show mine read only", async (t) => {
   const page = await boot({ path: "/nod/settings", routes: {
@@ -17,7 +19,7 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
   const f = page.$("rules-form");
   assert.equal(f.elements.ask_over.value, "10");
   assert.equal(f.elements.allowance.value, "");
-  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1000"]);
+  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1,000"]);
   f.elements.ask_over.value = "20";
   f.elements.allowance.value = "150";
   f.elements.slack.value = "15";
@@ -33,6 +35,32 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
     approval_days: 30,
   });
   assert.equal(page.toast(), "Saved. Alex will be told.");
+});
+
+test("amounts in the rules have commas until they're changed", async (t) => {
+  const page = await boot({ path: "/nod/settings", routes: {
+    "GET /nod/api/rules": [200, rules({ partner: { ...RULES, ask_over_cents: 123450, allowance_cents: 1000000 } })],
+    "POST /nod/api/rules": [200, { changes: [] }],
+  } });
+  t.after(page.stop);
+  const { ask_over: ask, allowance, slack } = page.$("rules-form").elements;
+  assert.deepEqual([ask.value, allowance.value], ["1,234.50", "10,000"]);
+  allowance.focus();
+  assert.equal(allowance.value, "10000");
+  // what isn't an amount is left for them to put right
+  await page.type(allowance, "1200");
+  ask.focus();
+  assert.deepEqual([ask.value, allowance.value], ["1234.50", "1,200"]);
+  await page.type(ask, "12,50");
+  slack.focus();
+  assert.equal(ask.value, "12,50");
+  ask.focus();
+  assert.equal(ask.value, "12,50");
+  await page.type(ask, "2000");
+  slack.focus();
+  await page.submit("#rules-form");
+  const sent = page.last("POST /nod/api/rules").body;
+  assert.deepEqual([sent.ask_over_cents, sent.allowance_cents], [200000, 120000]);
 });
 
 test("rules aren't left unsaved without asking", async (t) => {
@@ -102,7 +130,7 @@ test("tiers are added and removed", async (t) => {
   const page = await boot({ path: "/nod/settings", routes: { "POST /nod/api/rules": [200, { changes: [] }] } });
   t.after(page.stop);
   await page.click("add a wait");
-  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1000", "2000"]);
+  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1,000", "2,000"]);
   for (const b of page.qa("#rules-form [aria-label='Remove this wait']")) b.click();
   await page.click("add a wait");
   assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50"]);
@@ -161,12 +189,14 @@ test("the household time zone can follow this device", async (t) => {
     },
   } });
   t.after(page.stop);
-  assert.equal(page.text("#tz"), "Pacific/Chatham");
+  assert.equal(page.text("#tz"), "Chatham");
+  const here = zoneName(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.equal(page.text("#tz-btn"), `use ${here}`);
   await page.click(page.$("tz-btn"));
   const tz = page.last("POST /nod/api/household/tz").body.tz;
   assert.notEqual(tz, "Pacific/Chatham");
-  assert.equal(page.toast(), `Time zone set to ${tz}.`);
-  assert.equal(page.text("#tz"), tz);
+  assert.equal(page.toast(), `Time zone set to ${here}.`);
+  assert.equal(page.text("#tz"), here);
   assert.equal(page.$("tz-btn"), null);
 });
 
@@ -182,7 +212,7 @@ test("settings work before the partner joins, without the rules", async (t) => {
   assert.match(page.text(), /Once your partner joins, you set each other's rules here/);
   assert.equal(page.$("rules-form"), null);
   assert.equal(page.callsTo("GET /nod/api/rules").length, 0);
-  assert.equal(page.text("#tz"), "America/New_York");
+  assert.equal(page.text("#tz"), "New York");
   await page.click(page.$("push-btn"));
   assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 1);
   assert.equal(page.$("push-btn").textContent, "turn off");
@@ -201,7 +231,8 @@ test("history lists my ended requests and small buys", async (t) => {
   const page = await boot({ path: "/nod/history", routes: {
     "GET /nod/api/history?who=me": [200, {
       requests: [
-        req({ id: 1, state: "bought", actual_cents: 17500, ended_at: "2026-12-10T17:00:00Z" }),
+        // marked a day after it was bought
+        req({ id: 1, state: "bought", actual_cents: 17500, bought_at: "2026-12-10T17:00:00Z", ended_at: "2026-12-11T17:00:00Z" }),
         req({ id: 2, title: "Lens", state: "refused", ended_at: "2026-12-09T17:00:00Z" }),
         req({ id: 3, title: "Hat", state: "withdrawn", ended_at: "2026-12-08T17:00:00Z" }),
         req({ id: 4, title: "Boots", state: "expired", ended_at: "2026-12-07T17:00:00Z", approved_cents: 9000 }),
@@ -221,7 +252,8 @@ test("history lists my ended requests and small buys", async (t) => {
     "Boots approval ended Dec 7 $180",
     "Lamp returned Dec 6 $40",
   ]);
-  assert.equal(page.text(".smalls"), "Coffee beans food and drink, Dec 11 $8.50 remove");
+  assert.equal(page.text(".smalls"), "Coffee beans food and drink, Dec 11 $8.50 edit");
+  await page.click("edit", ".smalls");
   await page.click("remove", ".smalls");
   assert.equal(page.callsTo("POST /nod/api/small-buys/5/remove").length, 1);
   assert.equal(page.toast(), "Removed Coffee beans.");
@@ -233,6 +265,7 @@ test("a small buy stays unless its removal is confirmed", async (t) => {
     "GET /nod/api/history?who=me": [200, { requests: [], small_buys: [{ id: 5, title: "Gum", price_cents: 300, category: "other", at: at(-D) }] }],
   } });
   t.after(page.stop);
+  await page.click("edit", ".smalls");
   await page.click("remove", ".smalls");
   assert.equal(page.confirms.length, 1);
   assert.equal(page.callsTo("POST /nod/api/small-buys/5/remove").length, 0);
@@ -280,6 +313,12 @@ test("stats show each month and category for both of us", async (t) => {
   const first = mine.querySelector("tbody tr");
   assert.deepEqual([...first.children].map((c) => c.textContent), ["Dec", "$175", "$9", "$400"]);
   assert.equal(mine.querySelectorAll("table")[0].querySelectorAll("tbody tr").length, 12);
+  // where there is something, it leads to what it's made of
+  const links = (n) => [...mine.querySelectorAll("table")[n].querySelectorAll("a")].map((a) => a.getAttribute("href"));
+  assert.deepEqual(links(0), ["/nod/spent?month=2026-12"]);
+  assert.deepEqual(links(1), ["/nod/spent?category=tech", "/nod/spent?category=food+and+drink"]);
+  // no chart says it for one month, so it isn't folded away
+  assert.equal(mine.querySelector("details"), null);
   assert.deepEqual([...mine.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map((r) => r.textContent),
     ["tech$1754.5 of 5", "food and drink$9-"]);
   assert.equal(partner.querySelector("h2").textContent, "Alex");
@@ -294,7 +333,8 @@ test("stats chart what was spent each month", async (t) => {
     mine: spent({ 3: { bought_cents: 5000 }, 11: { small_cents: 1000 }, 12: { bought_cents: 17500, small_cents: 2500 } }),
     // one month is nothing to compare
     partner: spent({ 12: { bought_cents: 5000 } }),
-  }] } });
+  }], "GET /nod/api/spent?who=me&month=2026-11": [200, { cents: 1000, count: 1, more: false, month: "2026-11", category: null,
+    payments: [{ kind: "small", id: 4, title: "Gum", category: "other", cents: 1000, at: "2026-11-11T17:00:00Z", sub: false, for: null }], kept: [], kept_cents: 0 }] } });
   t.after(page.stop);
   const [mine, partner] = page.qa(".group");
   assert.equal(partner.querySelector(".chart"), null);
@@ -308,11 +348,22 @@ test("stats chart what was spent each month", async (t) => {
   const picked = () => columns.filter((c) => c.getAttribute("aria-pressed") === "true").map((c) => c.getAttribute("aria-label"));
   assert.equal(figure(), "$200 spent in Dec $25 in small buys");
   assert.deepEqual(picked(), ["Dec: $200"]);
+  const open = page.q(".chart-open");
+  assert.equal(open.textContent, "see what was bought in Dec");
   await page.click(columns[1]);
   assert.equal(figure(), "$0 spent in Apr");
+  assert.equal(open.hidden, true);
   await page.click(columns[8]);
   assert.equal(figure(), "$10 spent in Nov");
   assert.deepEqual(picked(), ["Nov: $10"]);
+  // the chart says most of what the table does
+  assert.equal(mine.querySelector("details summary").textContent, "month by month");
+  assert.equal(mine.querySelector("details").open, false);
+  assert.equal(partner.querySelector("details"), null);
+  assert.equal(partner.querySelector("tbody a").getAttribute("href"), "/nod/spent?who=partner&month=2026-12");
+  await page.click("see what was bought in Nov");
+  assert.equal(page.path(), "/nod/spent?month=2026-11");
+  assert.match(page.text(), /Spent in November \$10 in 1 payment\. Gum/);
 });
 
 test("a new household's chart covers half a year", async (t) => {

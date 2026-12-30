@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod money;
 pub mod no_buy;
 pub mod notify;
+pub mod purchases;
 pub mod push;
 pub mod requests;
 pub mod returns;

@@ -12,7 +12,8 @@ use crate::goals::{self, Goal};
 use crate::handlers::QuietRequest;
 use crate::hearing::{self, Hearing};
 use crate::items::{Item, MAX_ITEMS};
-use crate::requests::{self, Decision, Draft, SmallBuy, Worth, CHECKED, PARK_DAYS, USES};
+use crate::purchases::{self, Correction, SmallBuy, SmallEdit, SMALL_DAYS};
+use crate::requests::{self, Bought, Decision, Draft, Worth, CHECKED, PARK_DAYS, USES};
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
 use crate::wants::{self, Want};
@@ -395,7 +396,7 @@ fn want_id_only() -> (Value, &'static [&'static str]) {
     )
 }
 
-const TOOLS: [Tool; 47] = [
+const TOOLS: [Tool; 50] = [
     Tool {
         name: "overview",
         title: "See what's open",
@@ -430,6 +431,23 @@ const TOOLS: [Tool; 47] = [
         about: "The last 12 months of the member or their partner: for each, what was bought, small buys, what was asked for but not spent, and how many requests were approved, refused, withdrawn, or expired; and for each category what was spent and the average \"worth it?\" rating.",
         does: Does::Reads,
         takes: || (json!({ "who": who_arg() }), &[]),
+    },
+    Tool {
+        name: "list_payments",
+        title: "See what was paid",
+        about: "The payments behind the stats of the member or their partner, newest first, with their total: purchases, subscription payments, and small buys. Those of a month, of a category over the last 12 months, or of a category in a month; of this month without either. A month in every category also has what was asked for and not spent.",
+        does: Does::Reads,
+        takes: || {
+            (
+                json!({
+                    "who": who_arg(),
+                    "month": text_arg("The month, as YYYY-MM"),
+                    "category": text_arg("Only this category, as stats names it"),
+                    "rows": { "type": "integer", "description": "The most to list, 100 without it" },
+                }),
+                &[],
+            )
+        },
     },
     Tool {
         name: "get_rules",
@@ -573,6 +591,7 @@ const TOOLS: [Tool; 47] = [
                 json!({
                     "id": id_arg(),
                     "price": dollars_arg("What it cost; the approved amount without it"),
+                    "bought_on": day_arg("The day it was bought, if not today: from the day it was asked for on. Not for a subscription"),
                     "return_by": day_arg("The last day it can be returned, to be reminded before it"),
                     "first_on": day_arg("For a subscription that starts with a free trial: its first payment"),
                 }),
@@ -586,6 +605,22 @@ const TOOLS: [Tool; 47] = [
         about: "Take back marking something bought within the last 24 hours, by mark_bought or buy_for_partner. To give up an approved request that wasn't bought, use withdraw_request.",
         does: Does::Changes,
         takes: id_only,
+    },
+    Tool {
+        name: "correct_purchase",
+        title: "Correct a purchase",
+        about: "Put right what something the member paid for cost, or the day it was bought, whenever it was marked bought. Give one or both. The partner is told. Not for subscriptions: change_subscription changes their next payment.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "id": id_arg(),
+                    "price": dollars_arg("What it cost"),
+                    "bought_on": day_arg("The day it was bought, from the day it was asked for until today"),
+                }),
+                &["id"],
+            )
+        },
     },
     Tool {
         name: "mark_returned",
@@ -676,7 +711,8 @@ const TOOLS: [Tool; 47] = [
         does: Does::Settles,
         takes: || {
             (
-                json!({ "id": id_arg(), "price": dollars_arg("What it cost; the price asked for without it") }),
+                json!({ "id": id_arg(), "price": dollars_arg("What it cost; the price asked for without it"),
+                        "bought_on": day_arg("The day it was bought, if not today: from the day it was asked for on") }),
                 &["id"],
             )
         },
@@ -730,9 +766,28 @@ const TOOLS: [Tool; 47] = [
                     "title": text_arg("What it is"),
                     "price": dollars_arg("What it cost"),
                     "category": category_arg(),
+                    "bought_on": day_arg(&format!("The day it was bought, if not today, at most {SMALL_DAYS} days ago")),
                     "want_id": { "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" },
                 }),
                 &["title", "price", "category"],
+            )
+        },
+    },
+    Tool {
+        name: "edit_small_buy",
+        title: "Change a small buy",
+        about: "Change a small buy that the member logged. Only what is given changes.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "id": { "type": "integer", "description": "The small buy's id, from history or log_small_buy" },
+                    "title": text_arg("What it is"),
+                    "price": dollars_arg("What it cost"),
+                    "category": category_arg(),
+                    "bought_on": day_arg(&format!("The day it was bought, at most {SMALL_DAYS} days ago")),
+                }),
+                &["id"],
             )
         },
     },
@@ -1115,8 +1170,27 @@ struct NotDoneArgs {
 struct BoughtArgs {
     id: i64,
     price: Option<f64>,
+    bought_on: Option<String>,
     return_by: Option<String>,
     first_on: Option<String>,
+}
+
+/// Of `correct_purchase` and `buy_for_partner`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaidArgs {
+    id: i64,
+    price: Option<f64>,
+    bought_on: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaymentsArgs {
+    who: Option<String>,
+    month: Option<String>,
+    category: Option<String>,
+    rows: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -1146,7 +1220,18 @@ struct SmallArgs {
     title: String,
     price: f64,
     category: String,
+    bought_on: Option<String>,
     want_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditSmallArgs {
+    id: i64,
+    title: Option<String>,
+    price: Option<f64>,
+    category: Option<String>,
+    bought_on: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1308,6 +1393,12 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             let mut stats = summary::stats(db, me).await?;
             return Ok(plain(stats[if theirs { "partner" } else { "mine" }].take()));
         }
+        "list_payments" => {
+            let a: PaymentsArgs = args(a)?;
+            let member = me.whose(a.who.as_deref())?;
+            let of = summary::Payments::new(me, a.month.as_deref(), a.category.as_deref(), a.rows)?;
+            return Ok(payments_out(&summary::payments(db, member, &of).await?));
+        }
         "get_rules" => {
             args::<NoArgs>(a)?;
             return get_rules(state, me).await;
@@ -1431,13 +1522,25 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
                 title: a.title,
                 price_cents: cents(a.price)?,
                 category: a.category,
+                on: a.bought_on,
             };
-            let id = requests::log_small(db, me, &small, a.want_id).await?;
+            let id = purchases::log_small(db, me, &small, a.want_id).await?;
             return Ok(json!({ "logged": small.title, "id": id }));
+        }
+        "edit_small_buy" => {
+            let a: EditSmallArgs = args(a)?;
+            let change = SmallEdit {
+                title: a.title,
+                price_cents: some_cents(a.price)?,
+                category: a.category,
+                on: a.bought_on,
+            };
+            purchases::edit_small(db, me, a.id, &change).await?;
+            return Ok(json!({ "changed": a.id }));
         }
         "remove_small_buy" => {
             let a: IdArgs = args(a)?;
-            requests::remove_small(db, me, a.id).await?;
+            purchases::remove_small(db, me, a.id).await?;
             return Ok(json!({ "removed": a.id }));
         }
         "add_want" => {
@@ -1530,13 +1633,31 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
         }
         "mark_bought" => {
             let a: BoughtArgs = args(a)?;
-            let (first, back) = (a.first_on.as_deref(), a.return_by.as_deref());
-            requests::bought(db, me, a.id, some_cents(a.price)?, first, back).await?;
+            let bought = Bought {
+                actual_cents: some_cents(a.price)?,
+                bought_on: a.bought_on,
+                first_on: a.first_on,
+                return_by: a.return_by,
+            };
+            requests::bought(db, me, a.id, &bought).await?;
+            a.id
+        }
+        "correct_purchase" => {
+            let a: PaidArgs = args(a)?;
+            if a.price.is_none() && a.bought_on.is_none() {
+                return Err(ApiError::invalid("give the price, bought_on, or both"));
+            }
+            let c = Correction {
+                actual_cents: some_cents(a.price)?,
+                bought_on: a.bought_on,
+            };
+            purchases::correct(db, me, a.id, &c).await?;
             a.id
         }
         "buy_for_partner" => {
-            let a: PriceArgs = args(a)?;
-            requests::buy_for(db, me, a.id, some_cents(a.price)?).await?;
+            let a: PaidArgs = args(a)?;
+            let day = a.bought_on.as_deref();
+            requests::buy_for(db, me, a.id, some_cents(a.price)?, day).await?;
             a.id
         }
         "send_back" => {
@@ -2008,6 +2129,34 @@ async fn overview(state: &State, me: &Me) -> Result<Value> {
     Ok(out)
 }
 
+/// Payments, each with the id of its request, or of its small buy.
+fn payments_out(p: &Value) -> Value {
+    let payments: Vec<Value> = p["payments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| {
+            let kind = match x["kind"].as_str() {
+                Some("small") => "small buy",
+                Some("renewal") => "subscription payment",
+                _ => "purchase",
+            };
+            json!({ "what": kind, "id": x["id"], "title": x["title"], "category": x["category"],
+                    "amount_cents": x["cents"], "at": x["at"], "for": x["for"] })
+        })
+        .collect();
+    plain(json!({
+        "month": p["month"],
+        "category": p["category"],
+        "total_cents": p["cents"],
+        "count": p["count"],
+        "payments": payments,
+        "kept_cents": p["kept_cents"],
+        "asked_for_but_not_spent": p["kept"],
+        "older_not_shown": p["more"],
+    }))
+}
+
 /// The next [`HISTORY_SHOWN`] of each kind after `skip` of them.
 fn history_out(state: &State, h: &Value, skip: usize) -> Value {
     let some = |key: &str| -> Value {
@@ -2108,7 +2257,7 @@ mod tests {
 
     /// What the pages can do through the api, and the tools that do the same
     /// (NOD-69).
-    const SAME: [(&str, &[&str]); 47] = [
+    const SAME: [(&str, &[&str]); 50] = [
         ("household/tz", &["set_time_zone"]),
         ("hearing", &["notification_settings"]),
         ("hearing/quiet", &["set_quiet_hours"]),
@@ -2131,6 +2280,7 @@ mod tests {
         ("requests/{id}/bought", &["mark_bought"]),
         ("requests/{id}/buy-for", &["buy_for_partner"]),
         ("requests/{id}/not-bought", &["mark_not_bought"]),
+        ("requests/{id}/correct", &["correct_purchase"]),
         ("requests/{id}/returned", &["mark_returned"]),
         ("requests/{id}/return-by", &["set_return_day", "keep_it"]),
         ("requests/{id}/change", &["change_subscription"]),
@@ -2143,9 +2293,11 @@ mod tests {
         ("requests/{id}/worth", &["rate_purchase"]),
         ("requests/{id}/gift", &["mark_gift"]),
         ("small-buys", &["log_small_buy"]),
+        ("small-buys/{id}/edit", &["edit_small_buy"]),
         ("small-buys/{id}/remove", &["remove_small_buy"]),
         ("history", &["history"]),
         ("stats", &["stats"]),
+        ("spent", &["list_payments"]),
         ("gifts", &["gift_ideas"]),
         ("goal", &["overview", "set_goal"]),
         ("goal/remove", &["remove_goal"]),
@@ -2251,6 +2403,7 @@ mod tests {
                 "get_request",
                 "history",
                 "stats",
+                "list_payments",
                 "get_rules",
                 "no_buys",
                 "gift_ideas",

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { nod, H, D, MIN, RULES } from "../helpers.mjs";
 
-const { dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute } = nod;
+const { dollars, parseDollars, priceInput, zoneName, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute } = nod;
 
 test("dollars group thousands and drop zero cents, as money.rs", () => {
   assert.equal(dollars(0), "$0");
@@ -29,6 +29,12 @@ test("typed prices become cents within range", () => {
 test("price fields show whole dollars bare and cents to two places", () => {
   assert.equal(priceInput(3200), "32");
   assert.equal(priceInput(3250), "32.50");
+});
+
+test("a time zone goes by its city", () => {
+  assert.equal(zoneName("America/New_York"), "New York");
+  assert.equal(zoneName("America/Argentina/Buenos_Aires"), "Buenos Aires");
+  assert.equal(zoneName("UTC"), "UTC");
 });
 
 test("waits read in days when whole, as money.rs", () => {

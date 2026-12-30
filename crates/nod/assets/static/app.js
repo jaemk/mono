@@ -43,8 +43,10 @@
   const UNDO_MS = 7000;
   // days after buying that "worth it?" is asked (NOD-24)
   const WORTH_DAYS = 30;
-  // how long "bought" can be taken back (NOD-46)
+  // how long after it's marked "bought" can be taken back (NOD-46)
   const UNBUY_MS = 24 * 3600000;
+  // how many days back a small buy can be of (NOD-20)
+  const SMALL_DAYS = 31;
   // how much can be asked for before a yes counts (NOD-79)
   const MAX_TODOS = 10;
   // how long typing in the history's search pauses before it's looked for,
@@ -66,7 +68,7 @@
     ["requests", "Requests", "asked for, changed, or still waiting for you", "requests"],
     ["answers", "Answers", "what's decided on what you ask for", "answers"],
     ["comments", "Comments", "on requests of either of you", "comments"],
-    ["purchases", "Purchases", "bought or not, returns, and subscriptions", "purchases"],
+    ["purchases", "Purchases", "bought or not, corrections, returns, and subscriptions", "purchases"],
     ["reminders", "Reminders", "about what you asked for, bought, or subscribed to", "reminders"],
     ["recap", "Monthly recap", "how last month went", "the monthly recap"],
     ["rules", "Rules", "changes to your rules and categories, and no-buys", "rules"],
@@ -100,16 +102,16 @@
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
   // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
-    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
+    history: "history", stats: "stats", spent: "spent", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
     connect: "connect an app", agents: "connect an agent", signin: "sign in", start: "start a household", recover: "set a new password" };
   // the ways in, for someone who isn't in yet
   const WAYS_IN = ["signin", "start", "recover"];
   // the pages `more` leads to (NOD-64)
-  const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "no_buy", "settings", "account", "agents"];
+  const UNDER_MORE = ["wants", "history", "stats", "spent", "gifts", "goal", "no_buy", "settings", "account", "agents"];
   // the pages for someone without a partner, and those with what is theirs once
   // one left (NOD-76); the rest are between two people
   const ALONE = ["account", "settings", "connect", "agents"];
-  const LEFT = ["request", "history", "stats", "wants", "goal"];
+  const LEFT = ["request", "history", "stats", "spent", "wants", "goal"];
   // how far out a no-buy may begin, in days (NOD-74)
   const NO_BUY_AHEAD = 90;
 
@@ -163,6 +165,11 @@
   /** Cents as a price field's text: "32", "1234.50". */
   function priceInput(cents) {
     return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
+  }
+
+  /** A time zone as its city: "New York" for "America/New_York". */
+  function zoneName(tz) {
+    return tz.slice(tz.lastIndexOf("/") + 1).replace(/_/g, " ");
   }
 
   /** Words as a list: "a", "a and b", "a, b, and c". */
@@ -344,7 +351,7 @@
     const rest = pathname.slice(base.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/more": "more",
+      "/history": "history", "/stats": "stats", "/spent": "spent", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/more": "more",
       "/connect": "connect", "/agents": "agents", "/sign-in": "signin", "/start": "start", "/recover": "recover" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
@@ -507,6 +514,21 @@
       return el("input", { autocomplete: "off", ...attrs });
     }
 
+    /** A field for an amount in the rules: with commas to read it by, and
+     *  without them while it's changed, where one left in the wrong place
+     *  would make it no amount. `cents` may be null. */
+    function amountInput(attrs, cents) {
+      const commas = (c) => dollars(c).slice(1);
+      const box = input({ inputmode: "decimal", ...attrs, value: cents === null ? "" : commas(cents) });
+      const write = (as) => () => {
+        const typed = parseDollars(box.value, 0);
+        if (typed !== null) box.value = as(typed);
+      };
+      box.addEventListener("focus", write(priceInput));
+      box.addEventListener("blur", write(commas));
+      return box;
+    }
+
     /** A box for a note or a comment: one line that grows as it's typed in
      *  (app.css), so all of it can be read before it's sent. */
     function lines(attrs) {
@@ -548,11 +570,16 @@
       return year(d) !== year(new Date(now()));
     }
 
-    /** Today plus `days` where the household is, as a date field's value. */
-    function dayValue(days) {
-      const d = new Date(now() + days * DAY);
-      const part = (opts) => fmt(d, { ...opts, timeZone: me && me.tz });
+    /** The day of a moment where the household is, as a date field's
+     *  value. */
+    function dayAt(ms) {
+      const part = (opts) => fmt(new Date(ms), { ...opts, timeZone: me && me.tz });
       return `${part({ year: "numeric" })}-${part({ month: "2-digit" })}-${part({ day: "2-digit" })}`;
+    }
+
+    /** Today plus `days`, the same way. */
+    function dayValue(days) {
+      return dayAt(now() + days * DAY);
     }
 
     /** How long ago something was, or its day once that says more: "2 hours
@@ -2118,6 +2145,28 @@
       return r.buyer_id ? r.buyer_id === me.member.id : r.mine;
     }
 
+    /** A field for the day `r` was bought: one from when it was asked for
+     *  until today, which it starts at unless it has one. Null when that
+     *  leaves nothing to pick (NOD-18). */
+    function boughtDay(r) {
+      const first = dayAt(Date.parse(r.asked_at));
+      const today = dayValue(0);
+      return first === today ? null : input({ type: "date", name: "bought_on", min: first, max: today, value: r.bought_at ? dayAt(Date.parse(r.bought_at)) : today });
+    }
+
+    /** The day picked in `box`, to send when it isn't today. */
+    function earlier(box) {
+      return box && box.value && box.value !== dayValue(0) ? box.value : undefined;
+    }
+
+    /** What of an allowance `a` and a purchase limit `b` something bought on
+     *  `day` counts toward: not one of days that are over. */
+    function countsOn(day, a, b) {
+      const today = dayValue(0);
+      const same = (n) => !day || day.slice(0, n) === today.slice(0, n);
+      return [same(7) ? a : null, b && same({ month: 7, year: 4 }[b.period] || 10) ? b : null];
+    }
+
     /** Wait for a card's animation, or not at all when motion is reduced. */
     function animate(node, cls) {
       const reduced = !win.matchMedia || win.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -2265,21 +2314,23 @@
     function buyForControls(r, wrap, after, mine, small) {
       if (r.every) return null;
       const p = r.requester;
-      const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents), "aria-label": "What it cost" });
+      const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents) });
+      const day = boughtDay(r);
       const standing = el("div", { class: "standing" });
       const count = () => {
         const cents = parseDollars(amount.value);
-        const line = cents === null ? null : withThis("", mine.allowance, mine.buys, cents);
+        const line = cents === null ? null : withThis("", ...countsOn(day && day.value, mine.allowance, mine.buys), cents);
         standing.replaceChildren(...(line ? [line] : []));
       };
       amount.addEventListener("input", count);
+      if (day) day.addEventListener("input", count);
       count();
       const save = el("button", { class: "btn yes", type: "button", "data-act": "buy_for-send" }, "save");
       save.addEventListener("click", () => {
         const cents = parseDollars(amount.value);
         if (cents === null) return wrong("Type what it cost, like 32 or 31.99.", amount);
         return act(async () => {
-          await api("POST", `/requests/${r.id}/buy-for`, { actual_cents: cents });
+          await api("POST", `/requests/${r.id}/buy-for`, { actual_cents: cents, bought_on: earlier(day) });
           wrap.setAttribute("inert", "");
           clearNotes(`${BASE}/r/${r.id}`);
           await animate(wrap, "nodding");
@@ -2294,7 +2345,7 @@
       onEnter(amount, save);
       const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "buy_for" },
         el("p", { class: "tell" }, `Once you've bought it, say what it cost. It counts as yours, not ${p}'s.`),
-        el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), standing);
+        field("What it cost", el("span", { class: "price-in" }, amount)), day ? field("Bought on", day) : null, standing, save);
       // on a card it's the least of the choices, so it's a link under them
       const open = el("button", { class: small ? "btn small" : "link-btn wide", type: "button", "data-act": "buy_for" }, `buy it for ${p}`);
       return { open, drawer };
@@ -2696,7 +2747,9 @@
           el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : again ? "ask again" : `ask ${p}`)));
       full.querySelector("textarea").value = from.why || "";
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
-      const small = el("div", { class: "form-actions", id: "small-actions", hidden: true }, cancel(), logSmall);
+      const smallDay = input({ type: "date", name: "on", value: dayValue(0), min: dayValue(-SMALL_DAYS), max: dayValue(0) });
+      const small = el("div", { class: "form", id: "small-actions", hidden: true }, field("Bought on", smallDay),
+        el("div", { class: "form-actions" }, cancel(), logSmall));
       const month = el("div", { id: "ask-month" });
       const pays = seg("How often is it paid?", "pays", Object.keys(PAYS), from.pays || "once");
       const every = () => PAYS[picked(f, "pays")] || null;
@@ -2712,7 +2765,7 @@
         small.hidden = !isSmall;
         const category = picked(f, "category");
         // `rated` is absent from a server a deploy hasn't reached yet
-        month.replaceChildren(...[cents === null ? null : withThis("", rr.allowance, rr.buys, cents,
+        month.replaceChildren(...[cents === null ? null : withThis("", ...countsOn(isSmall && smallDay.value, rr.allowance, rr.buys), cents,
           { category, rated: isSmall ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
@@ -2797,6 +2850,7 @@
         often, items.box, titleField, before, priceField, pays, wait, month,
         list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "", categories, full, small);
       priceBox.addEventListener("input", update);
+      smallDay.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
       arrange();
@@ -2849,7 +2903,8 @@
         const problem = missing(d);
         if (problem) return wrong(...problem);
         return act(async () => {
-          const { id } = await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category, want: d.want });
+          const { id } = await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category,
+            on: earlier(smallDay), want: d.want });
           if (!r) keepDraft(null);
           say(`Logged ${d.title.trim()}.`, () => act(async () => {
             await api("POST", `/small-buys/${id}/remove`);
@@ -3014,13 +3069,16 @@
           return ["Ended, as the new one started"];
         case "bought":
           if (d.every) return [`${who} started it at ${perText(d.actual_cents, d.every)}${d.first_on ? `, first paid ${dayText(d.first_on)}` : ""}`];
-          return [`${who} bought it for ${dollars(d.actual_cents)}${d.return_by ? `, to return by ${dayText(d.return_by)}` : ""}`];
+          return [`${who} bought it for ${dollars(d.actual_cents)}${d.on ? ` on ${dayText(d.on)}` : ""}${d.return_by ? `, to return by ${dayText(d.return_by)}` : ""}`];
+        case "corrected":
+          return [`${who} corrected ${[d.actual_cents ? `what it cost, from ${dollars(d.from_cents)} to ${dollars(d.actual_cents)}` : null,
+            d.day ? `the day it was bought, from ${dayText(d.from_day)} to ${dayText(d.day)}` : null].filter(Boolean).join(", and ")}`];
         case "return_by":
           return [`${who} can return it until ${dayText(d.day)}`];
         case "keeping":
           return [who === "You" ? "You're keeping it" : `${who} is keeping it`];
         case "bought_for":
-          return [`${who} bought it for ${r.mine ? "you" : r.requester}, ${dollars(d.actual_cents)}`];
+          return [`${who} bought it for ${r.mine ? "you" : r.requester}${d.on ? ` on ${dayText(d.on)}` : ""}, ${dollars(d.actual_cents)}`];
         case "not_bought":
           return [`${who} hadn't bought it after all`];
         case "returned":
@@ -3084,6 +3142,7 @@
       let buy = null;
       // whoever paid for it can take it back (NOD-46, NOD-59)
       let returning = null;
+      let fixing = null;
       const boughtActions = () => {
         const by = returnDay(r);
         if (r.return_due && by) {
@@ -3102,9 +3161,27 @@
             el("div", { class: "row" }, day, save), by && !r.return_due ? button("I'm keeping it", "quiet", (b) => keepIt(r, b)) : null);
           extras.append(button(by ? "change the return day" : "set a return day", "small", () => {
             returning.hidden = !returning.hidden;
+            fixing.hidden = true;
           }));
         }
-        if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
+        // what it cost and when, put right by the one who paid (NOD-89)
+        const cost = input({ inputmode: "decimal", value: priceInput(r.actual_cents) });
+        const on = boughtDay(r);
+        const fix = button("save", "yes", (b) => {
+          const cents = parseDollars(cost.value);
+          if (cents === null) return wrong("Type what it cost, like 32 or 31.99.", cost);
+          const same = cents === r.actual_cents && (!on || !on.value || on.value === dayAt(Date.parse(r.bought_at)));
+          return post("correct", { actual_cents: cents, bought_on: (on && on.value) || undefined }, b,
+            same ? "Nothing changed." : me.partner ? `Saved. ${partnerName()} will be told.` : "Saved.");
+        });
+        onEnter(cost, fix);
+        fixing = el("div", { class: "drawer", hidden: true, "data-drawer": "correct" },
+          field("What it cost", el("span", { class: "price-in" }, cost)), on ? field("Bought on", on) : null, fix);
+        extras.append(button(on ? "correct cost or day" : "correct the cost", "small", () => {
+          fixing.hidden = !fixing.hidden;
+          if (returning) returning.hidden = true;
+        }));
+        if (now() - Date.parse(r.ended_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
       };
       if (r.mine) {
         if (EDITABLE.includes(r.state)) {
@@ -3113,8 +3190,7 @@
           // it comes back by itself, so this is for asking sooner
           if (r.state === "parked") extras.append(nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn small" }));
         } else if (r.state === "approved") {
-          const costs = r.every ? `What it costs a ${r.every}` : "What it cost";
-          const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents), "aria-label": costs });
+          const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents) });
           const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
           const costHint = "Type what it cost, like 32 or 31.99.";
           const sendBack = button("send it back", "dusk", (b) => {
@@ -3134,7 +3210,7 @@
             return act(async () => {
               try {
                 await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents, ...(first && first.value ? { first_on: first.value } : {}),
-                  ...(back && back.value ? { return_by: back.value } : {}) });
+                  bought_on: earlier(on), ...(back && back.value ? { return_by: back.value } : {}) });
               } catch (e) {
                 if (e.code !== "over_slack") throw e;
                 problem.textContent = e.message;
@@ -3148,13 +3224,16 @@
           });
           onEnter(amount, save);
           // a free trial is paid for later (NOD-55)
-          const first = r.every ? input({ type: "date", min: dayValue(1), max: dayValue(365) }) : null;
-          // and a purchase may be returnable for a while (NOD-61)
-          const back = r.every ? null : input({ type: "date", min: dayValue(1), max: dayValue(365) });
+          const first = r.every ? input({ type: "date", name: "first_on", min: dayValue(1), max: dayValue(365) }) : null;
+          // a purchase may be of days ago, and returnable for a while (NOD-61)
+          const on = r.every ? null : boughtDay(r);
+          const back = r.every ? null : input({ type: "date", name: "return_by", min: dayValue(1), max: dayValue(365) });
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
-            el("p", { class: "tell", "aria-hidden": "true" }, costs), el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
+            field(r.every ? `What it costs a ${r.every}` : "What it cost", el("span", { class: "price-in" }, amount)),
             first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null,
-            back ? field("Last day to return it", back, "optional; nod asks 3 days before whether you're keeping it") : null);
+            on ? field("Bought on", on) : null,
+            back ? field("Last day to return it", back, "optional; nod asks 3 days before whether you're keeping it") : null,
+            problem, sendBack, save);
           // the way to the shop comes first, and is the green one
           const bought = button(boughtLabel(r), hasShop(r) ? "" : "yes", () => {
             drawer.hidden = !drawer.hidden;
@@ -3163,7 +3242,7 @@
           out.append(bought, withdraw, drawer);
         } else if (r.state === "bought" && r.every) {
           subActions(r, out, extras, button, post);
-          if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not started after all", "small quiet", notBought));
+          if (now() - Date.parse(r.ended_at) < UNBUY_MS) extras.append(button("not started after all", "small quiet", notBought));
         } else if (r.state === "bought") {
           if (boughtByMe(r)) boughtActions();
         } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
@@ -3210,6 +3289,7 @@
       if (extras.childNodes.length) out.append(extras);
       if (buy) out.append(buy.drawer);
       if (returning) out.append(returning);
+      if (fixing) out.append(fixing);
       return out.childNodes.length ? out : null;
     }
 
@@ -3225,7 +3305,7 @@
       };
       if (r.check_due) out.append(el("p", { class: "ask-still" }, "Still using it?"), button("yes, keep it", "yes wide", (b) => post("keep", {}, b, `Keeping ${r.title}.`)));
 
-      const amount = input({ inputmode: "decimal", value: priceInput(r.renew_cents), "aria-label": "New price" });
+      const amount = input({ inputmode: "decimal", value: priceInput(r.renew_cents) });
       const day = input({ type: "date", min: dayValue(1), max: dayValue(365), value: r.renews_on });
       const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
       const askNew = nav("", "ask at the new price", { class: "btn dusk", hidden: true });
@@ -3253,8 +3333,7 @@
       });
       onEnter(amount, save);
       const change = el("div", { class: "drawer", hidden: true, "data-drawer": "change" },
-        el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, askNew,
-        field("Next payment", day));
+        field(`What it costs a ${r.every}`, el("span", { class: "price-in" }, amount)), field("Next payment", day), problem, askNew, save);
 
       // nod counts a renewal when it's due, charged or not
       const last = r.renewed && now() - Date.parse(r.renewed.at) < UNCHARGED_MS ? r.renewed : null;
@@ -3384,10 +3463,10 @@
 
     function rulesForm(rules) {
       const p = partnerName();
-      const askOver = input({ name: "ask_over", inputmode: "decimal", value: priceInput(rules.ask_over_cents), "aria-label": "Ask over" });
+      const askOver = amountInput({ name: "ask_over", "aria-label": "Ask over" }, rules.ask_over_cents);
       const body = el("tbody", {});
       const addTier = (t) => {
-        const floor = input({ class: "floor", inputmode: "decimal", value: priceInput(t.floor_cents), "aria-label": "From" });
+        const floor = amountInput({ class: "floor", "aria-label": "From" }, t.floor_cents);
         const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove this wait" }, "remove");
         const row = el("tr", {}, el("td", {}, "$ ", floor), el("td", {}, waitSelect(t.wait_hours)), el("td", {}, rm));
         rm.addEventListener("click", () => {
@@ -3403,8 +3482,7 @@
         addTier({ floor_cents: floors.length ? Math.max(...floors) * 2 : 5000, wait_hours: 24 });
         unsaved(f);
       });
-      const allowance = input({ name: "allowance", inputmode: "decimal", placeholder: "off", "aria-label": "Monthly allowance",
-        value: rules.allowance_cents === null ? "" : priceInput(rules.allowance_cents) });
+      const allowance = amountInput({ name: "allowance", placeholder: "off", "aria-label": "Monthly allowance" }, rules.allowance_cents);
       const limit = rules.buy_limit;
       const buys = input({ name: "buys", inputmode: "numeric", placeholder: "off", "aria-label": "Purchase limit", value: limit ? String(limit.count) : "" });
       const period = el("select", { name: "period", "aria-label": "Purchase limit period" },
@@ -3676,7 +3754,7 @@
         const f = el("form", { novalidate: true }, el("div", { class: "pair" }, field("From", from), field("Until", to)),
           el("p", { class: "hint" }, "What comes up in these hours is sent when they end, what your partner does included."),
           quiet && quiet.tz !== here
-            ? el("p", { class: "hint", id: "quiet-tz" }, `These are times in ${quiet.tz}. Save to have them in ${here}, where this device is.`) : null,
+            ? el("p", { class: "hint", id: "quiet-tz" }, `These are times in ${zoneName(quiet.tz)}. Save to have them in ${zoneName(here)}, where this device is.`) : null,
           el("div", { class: "form-actions" }, off, save));
         const box = fold("quiet", "Quiet hours", quiet ? `${clockText(quiet.from)} to ${clockText(quiet.to)}` : "off", f);
         const set = (times, button) => act(async () => {
@@ -3719,13 +3797,13 @@
       if (rr) keep(RULES_KEY);
       const p = me.partner ? partnerName() : null;
       const here = deviceTz();
-      const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${here}`);
+      const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${zoneName(here)}`);
       useHere.addEventListener("click", () => act(async () => {
         // drawing the page again would lose rules being edited
         if (!leaving()) return;
         await api("POST", "/household/tz", { tz: here });
         me = null;
-        say(`Time zone set to ${here}.`);
+        say(`Time zone set to ${zoneName(here)}.`);
         await render();
       }, useHere));
       return show(pageTop("Settings"),
@@ -3742,8 +3820,8 @@
         el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, installRow(), pushRow(push))),
         el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
           el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
-            el("span", { id: "tz" }, me.tz)),
-          here !== me.tz ? el("div", { class: "setting" }, el("span", { class: "k" }, "This device is in", el("small", {}, here)), useHere) : null)),
+            el("span", { id: "tz" }, zoneName(me.tz))),
+          here !== me.tz ? el("div", { class: "setting" }, el("span", { class: "k" }, "This device is in", el("small", {}, zoneName(here))), useHere) : null)),
         el("nav", { class: "links" }, nav(BASE + "/account", "account and devices")));
     }
 
@@ -3822,10 +3900,10 @@
           "Ask for things, change or withdraw what you asked for, and comment.",
           "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
           "Mark what you had to do first as done.",
-          "Mark things bought, not bought, or returned, say whether they were worth it, and look after your subscriptions.",
-          "Log small buys, and keep your list of things you want and what you're saving for.",
+          "Mark things bought, not bought, or returned, correct what they cost or when you bought them, say whether they were worth it, and look after your subscriptions.",
+          "Log and change small buys, and keep your list of things you want and what you're saving for.",
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
-          "Look through your history and stats, and find and mark gift ideas.",
+          "Look through your history, your stats, and each payment behind them, and find and mark gift ideas.",
           "Set your quiet hours, and what you're notified of.",
         ]), el("p", {}, "It can't approve what you ask for, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
         el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you."),
@@ -4129,7 +4207,7 @@
     // -----------------------------------------------------------------------
 
     function endedMeta(r) {
-      const day = dateText(r.ended_at);
+      const day = dateText(r.state === "bought" ? r.bought_at : r.ended_at);
       switch (r.state) {
         case "bought":
           if (r.every) return r.cancelled_at ? `cancelled ${dateText(r.cancelled_at)}` : `started ${day}`;
@@ -4232,19 +4310,7 @@
       // absent from a server a deploy hasn't reached yet
       const more = d.more || {};
       const boughtFor = (d.bought_for || []).map((r) => tag(r, endedMeta(r)));
-      const small = d.small_buys.map((s) => {
-        const rm = who === "me" ? el("button", { class: "link-btn", type: "button" }, "remove") : null;
-        if (rm) rm.addEventListener("click", () => {
-          if (win.confirm && !win.confirm(`Remove ${s.title}, ${dollars(s.price_cents)}? It stops counting as spent.`)) return undefined;
-          return act(async () => {
-            await api("POST", `/small-buys/${s.id}/remove`);
-            say(`Removed ${s.title}.`);
-            await render();
-          }, rm);
-        });
-        return el("li", {}, el("span", { class: "title" }, s.title), el("span", { class: "meta" }, `${s.category}, ${dateText(s.at)}`),
-          el("span", { class: "amt" }, dollars(s.price_cents)), rm);
-      });
+      const small = d.small_buys.map((s) => smallRow(s, who === "me"));
       return [
         group("Asked", null, d.requests.map((r) => tag(r, endedMeta(r)))),
         more.requests ? older() : null,
@@ -4256,6 +4322,67 @@
         d.requests.length || boughtFor.length || small.length ? null
           : el("p", { class: "empty", role: "status" }, q ? `Nothing${only ? ` under "${only}" is` : ""} called "${q}".` : none || "Nothing here yet."),
       ].filter(Boolean);
+    }
+
+    /** A small buy in a list, which one of mine is changed in (NOD-20). */
+    function smallRow(s, mine, about) {
+      const edit = mine ? el("button", { class: "link-btn", type: "button", "aria-label": `edit ${s.title}` }, "edit") : null;
+      const row = el("li", {}, el("span", { class: "title" }, s.title), el("span", { class: "meta" }, about || `${s.category}, ${dateText(s.at)}`),
+        el("span", { class: "amt" }, dollars(s.price_cents)), edit);
+      if (edit) edit.addEventListener("click", () => act(async () => {
+        const rr = await load("/rules");
+        if (!rr) return;
+        const form = el("li", { class: "open" }, smallForm(s, rr, () => {
+          form.replaceWith(row);
+          edit.focus();
+        }));
+        row.replaceWith(form);
+        form.querySelector("input").focus();
+      }, edit));
+      return row;
+    }
+
+    /** The form to change small buy `s` or remove it; `close` puts its row
+     *  back. */
+    function smallForm(s, rr, close) {
+      const title = input({ name: "title", maxlength: "120", value: s.title });
+      const priceBox = input({ name: "price", inputmode: "decimal", value: priceInput(s.price_cents) });
+      // it may be of longer ago than one can be logged for
+      const [was, first] = [dayAt(Date.parse(s.at)), dayValue(-SMALL_DAYS)];
+      const day = input({ type: "date", name: "on", value: was, min: was < first ? was : first, max: dayValue(0) });
+      // absent from a server a deploy hasn't reached yet
+      const names = rr.categories ? rr.categories.mine : CATEGORIES;
+      // the one it's in may be off the list by now (NOD-85)
+      const category = el("select", { name: "category" }, (names.includes(s.category) ? names : [...names, s.category])
+        .map((c) => el("option", { value: c, selected: c === s.category }, c)));
+      const remove = el("button", { class: "btn no", type: "button" }, "remove");
+      remove.addEventListener("click", () => {
+        if (win.confirm && !win.confirm(`Remove ${s.title}, ${dollars(s.price_cents)}? It stops counting as spent.`)) return undefined;
+        return act(async () => {
+          await api("POST", `/small-buys/${s.id}/remove`);
+          say(`Removed ${s.title}.`);
+          await render();
+        }, remove);
+      });
+      const cancel = el("button", { class: "btn quiet", type: "button" }, "cancel");
+      cancel.addEventListener("click", close);
+      const save = el("button", { class: "btn yes", type: "submit" }, "save");
+      const f = el("form", { class: "form", novalidate: true }, field("What was it?", title),
+        el("div", { class: "pair" }, field("Price", el("span", { class: "price-in" }, priceBox)), field("Bought on", day)),
+        field("Category", category), el("div", { class: "form-actions" }, remove, cancel, save));
+      f.addEventListener("input", () => unsaved(f));
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!title.value.trim()) return wrong("Say what it was.", title);
+        const cents = parseDollars(priceBox.value);
+        if (cents === null) return wrong("Type what it cost, like 8 or 7.99.", priceBox);
+        return act(async () => {
+          await api("POST", `/small-buys/${s.id}/edit`, { title: title.value, price_cents: cents, category: category.value, on: day.value || undefined });
+          say("Saved.");
+          await render();
+        }, save);
+      });
+      return f;
     }
 
     /** What I'm saving for: what I ask for and don't buy counts toward it
@@ -4391,16 +4518,23 @@
         past.length ? el("section", { class: "group" }, el("h2", {}, "Past"), el("ul", { class: "smalls" }, past)) : null);
     }
 
+    /** Where the payments of a `month` or a `category` are listed. */
+    function spentPath(who, of) {
+      return `${BASE}/spent?${new URLSearchParams({ ...(who === "partner" ? { who } : {}), ...of })}`;
+    }
+
     /** What was spent each month as columns, oldest first, with the picked
-     *  month's figure above them; the newest to start with (NOD-36). Null
-     *  until there are two months to compare. */
-    function spentChart(name, all, label) {
+     *  month's figure above them and the way to what it's made of under them;
+     *  the newest to start with (NOD-36). Null until there are two months to
+     *  compare. */
+    function spentChart(name, all, label, who) {
       const total = (m) => m.bought_cents + m.small_cents;
       if (all.filter((m) => total(m) > 0).length < 2) return null;
       // from the first month with anything in it, and half a year at least
       const months = all.slice(Math.max(0, Math.min(all.findIndex((m) => total(m) > 0), all.length - 6)));
       const most = Math.max(...months.map(total));
       const figure = el("p", { class: "chart-figure", "aria-live": "polite" });
+      const open = nav("", "", { class: "chart-open" });
       const columns = months.map((m) => {
         const cents = total(m);
         const b = el("button", { type: "button", "aria-pressed": "false", "aria-label": `${label(m.month)}: ${dollars(cents)}` },
@@ -4415,13 +4549,16 @@
         const whole = (cents) => dollars(Math.round(cents / 100) * 100);
         figure.replaceChildren(el("span", {}, el("b", {}, whole(total(m))), ` spent in ${label(m.month)}`),
           ...(m.bought_cents && m.small_cents ? [" ", el("span", { class: "part" }, `${whole(m.small_cents)} in small buys`)] : []));
+        open.setAttribute("href", spentPath(who, { month: m.month }));
+        open.textContent = `see what was bought in ${label(m.month)}`;
+        open.hidden = !total(m);
       };
       pick(months[months.length - 1], columns[columns.length - 1]);
       return el("div", { class: "chart" }, figure,
-        el("div", { class: "columns", role: "group", "aria-label": `${name === "You" ? "Your" : name + "'s"} spending by month` }, columns));
+        el("div", { class: "columns", role: "group", "aria-label": `${name === "You" ? "Your" : name + "'s"} spending by month` }, columns), open);
     }
 
-    function statsFor(name, s) {
+    function statsFor(name, s, who) {
       const months = s.months.slice().reverse();
       // the newest month is this one, so only last year's need a year
       const thisYear = months[0].month.slice(0, 4);
@@ -4441,25 +4578,76 @@
         return t;
       }, { approved: 0, refused: 0, withdrawn: 0 });
       const total = decided.approved + decided.refused + decided.withdrawn;
+      const chart = spentChart(name, s.months, label, who);
+      const table = quiet ? null : el("table", { class: "stats" },
+        el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
+          el("th", { scope: "col" }, "small buys"), el("th", { scope: "col" }, "not spent"))),
+        el("tbody", {}, months.map((m) => el("tr", {},
+          el("th", { scope: "row" }, m.bought_cents || m.small_cents || m.kept_cents ? nav(spentPath(who, { month: m.month }), label(m.month)) : label(m.month)),
+          el("td", {}, whole(m.bought_cents)), el("td", {}, whole(m.small_cents)), el("td", {}, whole(m.kept_cents))))));
       return el("section", { class: "group" }, el("h2", {}, name),
         el("p", { class: "sub" }, total ? `In the last year: ${decided.approved} approved, ${decided.refused} turned down, ${decided.withdrawn} withdrawn.`
           : "Nothing decided in the last year."),
-        spentChart(name, s.months, label),
-        quiet ? null : el("table", { class: "stats" },
-          el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
-            el("th", { scope: "col" }, "small buys"), el("th", { scope: "col" }, "not spent"))),
-          el("tbody", {}, months.map((m) => el("tr", {}, el("th", { scope: "row" }, label(m.month)),
-            el("td", {}, whole(m.bought_cents)), el("td", {}, whole(m.small_cents)), el("td", {}, whole(m.kept_cents)))))),
+        // the chart says most of what the table does
+        chart, chart && table ? el("details", { class: "by-month" }, el("summary", {}, "month by month"), table) : table,
         s.categories.length ? el("table", { class: "stats" },
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "category"), el("th", { scope: "col" }, "spent"), el("th", { scope: "col" }, "worth it"))),
-          el("tbody", {}, s.categories.map((c) => el("tr", {}, el("th", { scope: "row" }, c.category), el("td", {}, whole(c.spent_cents)),
+          el("tbody", {}, s.categories.map((c) => el("tr", {}, el("th", { scope: "row" }, c.spent_cents ? nav(spentPath(who, { category: c.category }), c.category) : c.category),
+            el("td", {}, whole(c.spent_cents)),
             el("td", {}, c.worth_n ? `${c.worth_avg} of 5` : "-"))))) : null);
     }
 
     async function statsPage() {
       const s = await load("/stats");
       if (!s) return undefined;
-      return show(pageTop("Stats"), statsFor("You", s.mine), s.partner ? statsFor(partnerName(), s.partner) : null);
+      return show(pageTop("Stats"), statsFor("You", s.mine, "me"), s.partner ? statsFor(partnerName(), s.partner, "partner") : null);
+    }
+
+    /** What a month or a category in the stats is made of (NOD-90): each
+     *  payment, and for a month what was asked for in it but not spent. */
+    async function spentPage(route) {
+      const who = route.params.get("who") === "partner" ? "partner" : "me";
+      const rows = parseInt(route.params.get("rows"), 10) || HISTORY_ROWS;
+      const of = Object.fromEntries(["month", "category"].map((k) => [k, route.params.get(k)]).filter(([, v]) => v));
+      const d = await load(`/spent?${new URLSearchParams({ who, ...of, ...(rows > HISTORY_ROWS ? { rows } : {}) })}`);
+      if (!d) return undefined;
+      const mine = who === "me";
+      const what = [d.category ? `on ${d.category}` : "", d.month ? `in ${monthText(d.month)}` : ""].filter(Boolean).join(" ");
+      const title = mine ? `Spent ${what}` : `What ${partnerName()} spent ${what}`;
+      const payment = (p) => {
+        const about = [d.category ? null : p.category, dateText(p.at), p.kind === "small" ? "small buy" : p.kind === "renewal" ? "renewed" : p.sub ? "started" : null,
+          p.for ? `for ${mine ? p.for : "you"}` : null].filter(Boolean).join(", ");
+        return p.kind === "small" ? smallRow({ ...p, price_cents: p.cents }, mine, about) : requestRow(p, about);
+      };
+      const older = el("button", { class: "btn small quiet", type: "button" }, "show older");
+      older.addEventListener("click", () => act(async () => {
+        win.history.replaceState(entry(), "", spentPath(who, { ...of, rows: rows + HISTORY_ROWS }));
+        // the same page, so it stays where it is
+        shownAt = win.location.pathname + win.location.search;
+        await render();
+      }, older));
+      const kept = d.kept || [];
+      return show(nav(BASE + "/stats", "back", { class: "back" }), el("h1", { class: "lede" }, title),
+        d.count ? [el("p", { class: "unspent" }, el("b", {}, dollars(d.cents)), ` in ${d.count === 1 ? "1 payment" : d.count + " payments"}${d.month ? "" : ", in the last year"}.`),
+          el("ul", { class: "smalls" }, d.payments.map(payment))] : el("p", { class: "empty" }, "Nothing spent."),
+        kept.length ? el("section", { class: "group" }, el("h2", {}, "Asked for but not spent", el("small", {}, dollars(d.kept_cents))),
+          el("ul", { class: "smalls" }, kept.map((k) => requestRow(k, endedMeta({ state: k.state, ended_at: k.at }) + (k.every === "month" ? ", counted for a year" : ""))))) : null,
+        d.more ? el("p", { class: "center older" }, older) : null);
+    }
+
+    /** A payment for a request, or one that never came, which leads to it. */
+    function requestRow(p, about) {
+      return el("li", {}, el("span", { class: "title" }, nav(`${BASE}/r/${p.id}`, p.title, { class: "cover" })), el("span", { class: "meta" }, about),
+        el("span", { class: "amt" }, dollars(p.cents)));
+    }
+
+    /** A month like "2027-01" in words, with its year when it isn't this
+     *  one's. */
+    function monthText(month) {
+      const [y, m] = month.split("-").map(Number);
+      const opts = { month: "long", timeZone: "UTC" };
+      if (month.slice(0, 4) !== dayValue(0).slice(0, 4)) opts.year = "numeric";
+      return fmt(new Date(Date.UTC(y, m - 1, 15)), opts);
     }
 
     async function giftsPage() {
@@ -4614,6 +4802,7 @@
       account: accountPage,
       history: historyPage,
       stats: statsPage,
+      spent: spentPage,
       gifts: giftsPage,
       goal: goalPage,
       no_buy: noBuyPage,
@@ -4707,7 +4896,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, itemsTitle, noBuySpans, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, zoneName, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, itemsTitle, noBuySpans, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

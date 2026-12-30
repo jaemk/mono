@@ -409,6 +409,7 @@ test("decisions and endings read in the history", async (t) => {
     state: "bought",
     actual_cents: 17500,
     bought_at: at(-D),
+    ended_at: at(-D),
     worth_rating: 4,
     worth_note: "dry",
     events: [
@@ -424,6 +425,10 @@ test("decisions and endings read in the history", async (t) => {
       event("sent_back", { from_cents: 18000, approved_cents: 18000, price_cents: 19900 }),
       event("approved", { amount_cents: 20000, up_to: true, days: 14, note: "fine" }, "Alex", 2),
       event("bought", { actual_cents: 17500 }),
+      event("bought", { actual_cents: 17500, on: "2026-12-11", return_by: "2027-01-01" }),
+      event("corrected", { from_cents: 17500, actual_cents: 17650 }),
+      event("corrected", { from_day: "2026-12-11", day: "2026-12-12" }, "Alex", 2),
+      event("corrected", { from_cents: 17650, actual_cents: 17500, from_day: "2026-12-12", day: "2026-12-15" }),
       event("worth", { rating: 4, note: "dry" }),
     ],
   });
@@ -443,11 +448,15 @@ test("decisions and endings read in the history", async (t) => {
     "You sent it back at $199 |",
     "Alex said yes, up to $200 fine |",
     "You bought it for $175 |",
+    "You bought it for $175 on Dec 11, to return by Jan 1 |",
+    "You corrected what it cost, from $175 to $176.50 |",
+    "Alex corrected the day it was bought, from Dec 11 to Dec 12 |",
+    "You corrected what it cost, from $176.50 to $175, and the day it was bought, from Dec 12 to Dec 15 |",
     "You rated it 4 of 5 dry |",
   ].join(" "));
   assert.equal(page.text(".state"), "bought for $175, Dec 15");
   assert.match(page.text(".card"), /Worth it: 4 of 5. dry/);
-  assert.equal(page.text(".card .choices"), "I returned it");
+  assert.equal(page.text(".card .choices"), "I returned it correct the cost");
 });
 
 test("refusals, withdrawals, and expiries read in the history", async (t) => {
@@ -562,8 +571,8 @@ test("an approved request is marked bought at what it cost", async (t) => {
   await page.click("I bought it");
   const drawer = page.q('[data-drawer="bought"]');
   assert.equal(drawer.hidden, false);
-  assert.match(page.text('[data-drawer="bought"]'), /^What it cost save/);
-  assert.equal(drawer.querySelector("input").getAttribute("aria-label"), "What it cost");
+  assert.equal(drawer.querySelector("input").closest("label").textContent, "What it cost");
+  assert.equal(drawer.lastElementChild.textContent, "save", "under all there is to fill in");
   assert.equal(drawer.querySelector("input").value, "180");
   drawer.querySelector("input").value = "nope";
   await page.click("save", drawer);
@@ -593,8 +602,11 @@ test("bought by mistake can be undone, from its message or its page for a day", 
     assert.ok(page.button("I bought it"));
   }
   assert.equal(page.callsTo("POST /nod/api/requests/10/not-bought").length, 2);
-  // a day later it can only be returned
-  r = { ...bought, bought_at: at(-25 * H) };
+  // for a day after it was marked, whenever it was bought
+  r = { ...bought, bought_at: at(-9 * D) };
+  await page.app.refresh();
+  assert.ok(page.button("not bought after all"));
+  r = { ...bought, ended_at: at(-25 * H) };
   await page.app.refresh();
   assert.ok(page.button("I returned it"));
   assert.doesNotMatch(page.text(), /not bought after all/);

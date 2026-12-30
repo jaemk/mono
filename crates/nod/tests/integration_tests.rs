@@ -3423,7 +3423,7 @@ async fn test_bought_by_mistake_can_be_taken_back_for_a_day() {
         .assert_status_ok();
     exec(
         &state,
-        "UPDATE requests SET bought_at = now() - interval '25 hours' WHERE id = $1",
+        "UPDATE requests SET ended_at = now() - interval '25 hours' WHERE id = $1",
         hat,
     )
     .await;
@@ -3431,7 +3431,7 @@ async fn test_bought_by_mistake_can_be_taken_back_for_a_day() {
     late.assert_status(StatusCode::CONFLICT);
     assert_eq!(
         late.json::<Value>()["message"],
-        "that was bought over a day ago; mark it returned instead"
+        "that was marked bought over a day ago; mark it returned instead"
     );
 }
 
@@ -3497,6 +3497,480 @@ async fn test_a_returned_purchase_no_longer_counts_as_spent() {
     )
     .await;
     assert_eq!(sweep(&state).await.worth, 0);
+}
+
+/// The day in New York that a time in an answer is on.
+fn day_of(at: &Value) -> String {
+    let at: jiff::Timestamp = at.as_str().unwrap().parse().unwrap();
+    let tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+    at.to_zoned_datetime(tz).date().to_string()
+}
+
+/// Today plus `days` as notifications say it: `Jan 16`.
+fn day_words(days: i64) -> String {
+    let day: jiff::civil::Date = day(days).parse().unwrap();
+    day.strftime("%b %-d").to_string()
+}
+
+const ASKED_LONG_AGO: &str =
+    "UPDATE requests SET asked_at = now() - interval '40 days' WHERE id = $1";
+
+#[tokio::test]
+async fn test_a_purchase_can_be_marked_days_after_it() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let cap = id(&ask(&james, "cap", 2_000).await);
+    exec(&state, ASKED_LONG_AGO, hat).await;
+    for (r, decision) in [(hat, "yes"), (cap, "no")] {
+        decide(&alex, r, json!({ "decision": decision }))
+            .await
+            .assert_status_ok();
+    }
+    for (bad, why) in [
+        (day(1), "the day it was bought can't be after today"),
+        (
+            day(-41),
+            &*format!("the day it was bought can be from {} on", day_words(-40)),
+        ),
+        (
+            "last week".to_string(),
+            "the day it was bought must be a date like 2027-01-31",
+        ),
+    ] {
+        let resp = act(&james, hat, "bought", json!({ "bought_on": bad })).await;
+        resp.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(resp.json::<Value>()["message"], *why);
+    }
+    let long_ago = json!({ "actual_cents": 1_900, "bought_on": day(-35) });
+    let v: Value = act(&james, hat, "bought", long_ago.clone()).await.json();
+    assert_eq!(v["state"], "bought");
+    assert_eq!(day_of(&v["bought_at"]), day(-35));
+    assert_eq!(day_of(&v["ended_at"]), day(0));
+    let last = |v: &Value| v["events"].as_array().unwrap().last().unwrap()["data"].clone();
+    assert_eq!(last(&v)["on"], day(-35));
+
+    // it's spent in the month it was bought in, and that's where the history
+    // has it
+    assert_eq!(home(&james).await["allowance"]["spent_cents"], 0);
+    let stats: Value = james.get("/api/stats").await.json();
+    let months = stats["mine"]["months"].as_array().unwrap();
+    let then = months.iter().find(|m| m["month"] == day(-35)[..7]).unwrap();
+    assert_eq!(
+        (&then["bought_cents"], &then["approved"]),
+        (&json!(1_900), &json!(1))
+    );
+    let hist: Value = james.get("/api/history").await.json();
+    assert_eq!(titles(&hist["requests"]), ["cap", "hat"]);
+
+    // for a day after it was marked, it can be unmarked
+    let v: Value = act(&james, hat, "not-bought", json!({})).await.json();
+    assert_eq!(v["state"], "approved");
+
+    // the same for what is bought for someone
+    let v: Value = act(&alex, hat, "buy-for", long_ago).await.json();
+    assert_eq!(day_of(&v["bought_at"]), day(-35));
+    assert_eq!(last(&v)["on"], day(-35));
+    assert_eq!(titles(&home(&james).await["bought_for"]), ["hat"]);
+    // among what was decided lately, as it was marked just now
+    assert_eq!(titles(&home(&alex).await["decided"]), ["hat", "cap"]);
+    act(&alex, hat, "not-bought", json!({}))
+        .await
+        .assert_status_ok();
+
+    // a day it was asked on, before the hour it was
+    let mug = id(&ask(&james, "mug", 2_000).await);
+    let evening = "UPDATE requests SET asked_at = ((now() AT TIME ZONE 'America/New_York')::date
+             - 1 + time '20:00') AT TIME ZONE 'America/New_York' WHERE id = $1";
+    exec(&state, evening, mug).await;
+    let v: Value = act(&alex, mug, "buy-for", json!({ "bought_on": day(-1) }))
+        .await
+        .json();
+    assert_eq!(v["bought_at"], v["asked_at"]);
+}
+
+#[tokio::test]
+async fn test_a_subscription_replaced_by_an_earlier_purchase_can_go_on_again() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    let card = json!({ "draft": draft("a year of Netflix", 4_000) });
+    let card = id(&act(&james, sub, "again", card).await.json());
+    exec(&state, ASKED_LONG_AGO, card).await;
+    decide(&alex, card, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, card, "bought", json!({ "bought_on": day(-2) }))
+        .await
+        .assert_status_ok();
+    let old = view(&james, sub).await;
+    assert!(old["cancelled_at"].is_string());
+    assert_eq!(old["can_resume"], false, "another took its place");
+    act(&james, card, "not-bought", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(view(&james, sub).await["cancelled_at"], Value::Null);
+
+    // when a subscription starts is said by its first payment
+    let gym = ask_every(&james, "gym", 1_500, "month").await;
+    exec(
+        &state,
+        "UPDATE requests SET state = 'waiting' WHERE id = $1",
+        gym,
+    )
+    .await;
+    decide(&alex, gym, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, gym, "bought", json!({ "bought_on": day(0) }))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_what_a_purchase_cost_and_when_can_be_put_right() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    exec(&state, ASKED_LONG_AGO, hat).await;
+    let price = |cents: i64| json!({ "actual_cents": cents });
+    act(&james, hat, "correct", price(1_900))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    notes(&james).await;
+    notes(&alex).await;
+    act(&alex, hat, "correct", price(1_900))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    for bad in [price(0), json!({ "bought_on": day(1) })] {
+        act(&james, hat, "correct", bad)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+
+    // what it is already is no correction
+    let before = view(&james, hat).await;
+    for same in [
+        json!({}),
+        json!({ "actual_cents": 2_000, "bought_on": day(0) }),
+        json!({ "bought_on": " " }),
+    ] {
+        let v: Value = act(&james, hat, "correct", same).await.json();
+        assert_eq!(v, before);
+    }
+    assert!(notes(&alex).await.is_empty());
+
+    // however long ago it was marked
+    exec(
+        &state,
+        "UPDATE requests SET ended_at = now() - interval '3 days' WHERE id = $1",
+        hat,
+    )
+    .await;
+    let v: Value = act(&james, hat, "correct", price(2_150)).await.json();
+    assert_eq!(v["actual_cents"], 2_150);
+    assert_eq!(v["bought_at"], before["bought_at"]);
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["kind"], "corrected");
+    assert_eq!(last["by"], "James");
+    assert_eq!(
+        last["data"],
+        json!({ "from_cents": 2_000, "actual_cents": 2_150 })
+    );
+    let said = |n: Vec<Value>| -> Vec<(String, String)> {
+        let text = |n: &Value, k: &str| n[k].as_str().unwrap().to_string();
+        n.iter()
+            .map(|n| (text(n, "title"), text(n, "body")))
+            .collect()
+    };
+    let one = |title: &str, body: &str| vec![(title.to_string(), body.to_string())];
+    assert_eq!(
+        said(notes(&alex).await),
+        one("James corrected what hat cost", "$21.50, not $20.")
+    );
+    assert_eq!(home(&james).await["allowance"]["spent_cents"], 2_150);
+
+    // it's what was paid, so it can be over what was approved, and says so
+    let both = json!({ "actual_cents": 3_000, "bought_on": day(-35) });
+    let v: Value = act(&james, hat, "correct", both).await.json();
+    assert_eq!(day_of(&v["bought_at"]), day(-35));
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        last["data"],
+        json!({ "from_cents": 2_150, "actual_cents": 3_000, "from_day": day(0), "day": day(-35) })
+    );
+    assert_eq!(
+        said(notes(&alex).await),
+        one(
+            "James corrected what hat cost",
+            &format!(
+                "$30, not $21.50. Bought {}, not {}. You approved $20.",
+                day_words(-35),
+                day_words(0)
+            )
+        )
+    );
+    assert_eq!(home(&james).await["allowance"]["spent_cents"], 0);
+    act(&james, hat, "correct", json!({ "bought_on": day(-34) }))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        said(notes(&alex).await),
+        one(
+            "James corrected when hat was bought",
+            &format!("Bought {}, not {}.", day_words(-34), day_words(-35))
+        )
+    );
+    act(&james, hat, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "correct", price(1_900))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // of what was bought for someone, by whoever bought it
+    let mug = id(&ask(&james, "mug", 2_000).await);
+    act(&alex, mug, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    notes(&james).await;
+    act(&james, mug, "correct", price(1_900))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&alex, mug, "correct", price(9_900))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        said(notes(&james).await),
+        one("Alex corrected what mug cost", "$99, not $20.")
+    );
+    assert_eq!(home(&alex).await["allowance"]["spent_cents"], 9_900);
+
+    // a subscription has its own way
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    act(&james, sub, "correct", price(1_400))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_a_small_buy_can_be_changed_and_of_another_day() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let small = |more: Value| {
+        with(
+            json!({ "title": "coffee", "price_cents": 650, "category": "food and drink" }),
+            more,
+        )
+    };
+    for bad in [day(1), day(-32)] {
+        post(&james, "/api/small-buys", small(json!({ "on": bad })))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    post(&james, "/api/small-buys", small(json!({ "on": day(0) })))
+        .await
+        .assert_status_ok();
+    let old = small(json!({ "title": "tea", "on": day(-31) }));
+    let tea = id(&post(&james, "/api/small-buys", old).await.json());
+    let list = async || james.get("/api/history").await.json::<Value>()["small_buys"].clone();
+    let shown = list().await;
+    assert_eq!(titles(&shown), ["coffee", "tea"]);
+    assert_eq!(day_of(&shown[0]["at"]), day(0));
+    assert_eq!(day_of(&shown[1]["at"]), day(-31));
+
+    let path = format!("/api/small-buys/{tea}/edit");
+    let edit = async |body: Value| post(&james, &path, body).await;
+    post(&alex, &path, json!({ "title": "mine" }))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    for bad in [
+        json!({ "title": " " }),
+        json!({ "price_cents": 0 }),
+        json!({ "category": "boats" }),
+        json!({ "on": day(-40) }),
+    ] {
+        edit(bad).await.assert_status(StatusCode::BAD_REQUEST);
+    }
+    let over = edit(json!({ "price_cents": 1_001 })).await;
+    over.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(code(&over), "over");
+    assert_eq!(list().await, shown, "nothing changed");
+
+    edit(json!({ "price_cents": 700 })).await.assert_status_ok();
+    let tea_now = list().await[1].clone();
+    assert_eq!(
+        tea_now,
+        with(shown[1].clone(), json!({ "price_cents": 700 }))
+    );
+    edit(json!({ "title": "green tea", "category": "Health", "on": day(-2) }))
+        .await
+        .assert_status_ok();
+    let tea_now = list().await[1].clone();
+    assert_eq!(tea_now["title"], "green tea");
+    assert_eq!(tea_now["category"], "health");
+    assert_eq!(day_of(&tea_now["at"]), day(-2));
+
+    // what it has stays, whatever became of the rules, the list, and the date
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["ask_over_cents"] = json!(500);
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    post(&james, "/api/categories", json!({ "remove": ["health"] }))
+        .await
+        .assert_status_ok();
+    exec(
+        &state,
+        "UPDATE small_buys SET at = at - interval '60 days' WHERE id = $1",
+        tea,
+    )
+    .await;
+    let was = list().await[1].clone();
+    let same = json!({ "title": "matcha", "price_cents": 700, "category": "health",
+                       "on": day_of(&was["at"]) });
+    edit(same).await.assert_status_ok();
+    assert_eq!(
+        list().await[1],
+        with(was, json!({ "title": "matcha" })),
+        "to the minute"
+    );
+    // less than it was is fine too, and more isn't
+    edit(json!({ "price_cents": 600 })).await.assert_status_ok();
+    let more = edit(json!({ "price_cents": 601 })).await;
+    assert_eq!(code(&more), "over");
+}
+
+#[tokio::test]
+async fn test_the_payments_behind_the_stats_add_up_to_them() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let buy = async |title: &str, cents: i64, on: String| {
+        let r = id(&ask(&james, title, cents).await);
+        exec(&state, ASKED_LONG_AGO, r).await;
+        decide(&alex, r, json!({ "decision": "yes" }))
+            .await
+            .assert_status_ok();
+        act(&james, r, "bought", json!({ "bought_on": on }))
+            .await
+            .assert_status_ok();
+        r
+    };
+    let hat = buy("hat", 2_000, day(-35)).await;
+    buy("socks", 3_200, day(0)).await;
+    let mug = id(&ask(&james, "mug", 2_500).await);
+    act(&alex, mug, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    // rated, which costs nobody anything
+    act(&james, mug, "worth", json!({ "rating": 5 }))
+        .await
+        .assert_status_ok();
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    exec(&state, DUE, sub).await;
+    assert_eq!(sweep(&state).await.renewed, 1);
+    // a trial starts for nothing
+    let trial = ask_every(&james, "gym", 1_100, "year").await;
+    decide(&alex, trial, json!({ "decision": "yes", "every": "year" }))
+        .await
+        .assert_status_ok();
+    act(&james, trial, "bought", json!({ "first_on": day(9) }))
+        .await
+        .assert_status_ok();
+    for (who, title) in [(&james, "coffee"), (&alex, "gum")] {
+        let small = json!({ "title": title, "price_cents": 650, "category": "food and drink" });
+        post(who, "/api/small-buys", small).await.assert_status_ok();
+    }
+    let drone = id(&ask(&james, "drone", 4_000).await);
+    decide(&alex, drone, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let cloud = ask_every(&james, "cloud", 1_000, "month").await;
+    act(&james, cloud, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+
+    let spent = async |query: &str| {
+        let resp = james.get(&format!("/api/spent?{query}")).await;
+        resp.assert_status_ok();
+        resp.json::<Value>()
+    };
+    let sum = |list: &Value| -> i64 {
+        let list = list.as_array().unwrap();
+        list.iter().map(|p| p["cents"].as_i64().unwrap()).sum()
+    };
+    let stats: Value = james.get("/api/stats").await.json();
+    for (who, side) in [("me", "mine"), ("partner", "partner")] {
+        for m in stats[side]["months"].as_array().unwrap() {
+            let month = m["month"].as_str().unwrap();
+            let p = spent(&format!("who={who}&month={month}")).await;
+            let cents = m["bought_cents"].as_i64().unwrap() + m["small_cents"].as_i64().unwrap();
+            assert_eq!(p["cents"], cents, "{who} {month}");
+            assert_eq!(sum(&p["payments"]), cents, "{who} {month}");
+            assert_eq!(p["kept_cents"], m["kept_cents"], "{who} {month}");
+            assert_eq!(p["kept_cents"], sum(&p["kept"]), "{who} {month}");
+            assert_eq!(p["month"], month);
+        }
+        for c in stats[side]["categories"].as_array().unwrap() {
+            let name = c["category"].as_str().unwrap().replace(' ', "%20");
+            let p = spent(&format!("who={who}&category={name}")).await;
+            assert_eq!(p["cents"], c["spent_cents"], "{who} {name}");
+            assert_eq!(sum(&p["payments"]), c["spent_cents"], "{who} {name}");
+            assert_eq!((&p["month"], &p["kept"]), (&Value::Null, &Value::Null));
+        }
+    }
+
+    // this month without saying which, the latest first
+    let p = spent("").await;
+    assert_eq!(p["month"], day(0)[..7]);
+    let is = |p: &Value| {
+        let text = |k: &str| p[k].as_str().unwrap().to_string();
+        (text("title"), text("kind"))
+    };
+    let mut all: Vec<_> = p["payments"].as_array().unwrap().iter().map(is).collect();
+    all.sort();
+    let expect = [
+        ("Netflix", "bought"),
+        ("Netflix", "renewal"),
+        ("coffee", "small"),
+        ("socks", "bought"),
+    ];
+    assert_eq!(all, expect.map(|(t, k)| (t.to_string(), k.to_string())));
+    assert_eq!(p["payments"][0]["title"], "coffee");
+    assert_eq!((&p["count"], &p["more"]), (&json!(4), &json!(false)));
+    assert_eq!(titles(&p["kept"]), ["cloud", "drone"]);
+    let theirs = spent("who=partner").await["payments"].clone();
+    assert_eq!(theirs[1]["title"], "mug");
+    assert_eq!(theirs[1]["for"], "James");
+    assert_eq!(theirs[1]["id"], mug);
+    let then = spent(&format!("month={}&category=tech", &day(-35)[..7])).await;
+    assert_eq!(then["payments"][0]["id"], hat);
+    assert_eq!(then["payments"][0]["for"], Value::Null);
+    assert_eq!(then["kept"], Value::Null);
+
+    // a few of many still say how many and how much there are
+    let few = spent("rows=1").await;
+    assert_eq!(few["payments"].as_array().unwrap().len(), 1);
+    assert_eq!(few["kept"].as_array().unwrap().len(), 1);
+    assert_eq!((&few["cents"], &few["count"]), (&p["cents"], &json!(4)));
+    assert_eq!(few["kept_cents"], p["kept_cents"]);
+    assert_eq!(few["more"], true);
+    for bad in ["month=december", "month=2026-13", "who=sam"] {
+        james
+            .get(&format!("/api/spent?{bad}"))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    client(&state)
+        .get("/api/spent")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
 }
 
 /// Both members with a $200 allowance and 2 purchases a year.
@@ -9172,6 +9646,87 @@ async fn test_an_agent_keeps_and_rates_what_was_bought() {
 }
 
 #[tokio::test]
+async fn test_an_agent_corrects_purchases_and_sees_what_was_paid() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let hat = id(&ask(&james, "hat", 4_000).await);
+    let mug = id(&ask(&james, "mug", 2_000).await);
+    for r in [hat, mug] {
+        exec(&state, ASKED_LONG_AGO, r).await;
+    }
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let r = gemini
+        .does("mark_bought", json!({ "id": hat, "bought_on": day(-35) }))
+        .await;
+    assert_eq!(day_of(&r["bought_at"]), day(-35));
+    let bought = json!({ "id": mug, "price": 25, "bought_on": day(-35) });
+    let r = claude.does("buy_for_partner", bought).await;
+    assert_eq!(
+        (&r["cost"], day_of(&r["bought_at"])),
+        (&json!(25.0), day(-35))
+    );
+
+    notes(&alex).await;
+    let r = gemini
+        .does(
+            "correct_purchase",
+            json!({ "id": hat, "price": 41.5, "bought_on": day(0) }),
+        )
+        .await;
+    assert_eq!(
+        (&r["cost"], day_of(&r["bought_at"])),
+        (&json!(41.5), day(0))
+    );
+    assert_eq!(
+        notes(&alex).await[0]["title"],
+        "James corrected what hat cost"
+    );
+    let r = claude.does("get_request", json!({ "id": hat })).await;
+    let last = r["history"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["agent"], "Gemini");
+    assert_eq!(
+        last["details"],
+        json!({ "from": 40.0, "cost": 41.5, "from_day": day(-35), "day": day(0) })
+    );
+    assert_eq!(
+        gemini.cant("correct_purchase", json!({ "id": hat })).await,
+        "give the price, bought_on, or both"
+    );
+    assert_eq!(
+        gemini
+            .cant("correct_purchase", json!({ "id": mug, "price": 1 }))
+            .await,
+        "only the person who bought it can do that"
+    );
+
+    let gum = json!({ "title": "gum", "price": 3, "category": "other", "bought_on": day(-1) });
+    let gum = gemini.does("log_small_buy", gum).await["id"].clone();
+    gemini
+        .does("edit_small_buy", json!({ "id": gum, "price": 3.5 }))
+        .await;
+    let h = gemini.does("history", json!({})).await["small_buys"][0].clone();
+    assert_eq!((&h["title"], &h["price"]), (&json!("gum"), &json!(3.5)));
+    assert_eq!(day_of(&h["at"]), day(-1));
+
+    let paid = gemini
+        .does("list_payments", json!({ "category": "tech" }))
+        .await;
+    assert_eq!(paid["total"], 41.5);
+    assert_eq!(paid["older_not_shown"], false);
+    assert_eq!(paid["payments"][0]["what"], "purchase");
+    assert_eq!(paid["payments"][0]["amount"], 41.5);
+    let month = json!({ "who": "partner", "month": day(-35)[..7] });
+    let paid = gemini.does("list_payments", month).await;
+    assert_eq!(titles(&paid["payments"]), ["mug"]);
+    assert_eq!(paid["payments"][0]["for"], "James");
+    assert_eq!(paid["not_spent"], 0.0);
+}
+
+#[tokio::test]
 async fn test_an_agent_asks_for_a_few_things_and_changes_them() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -9959,6 +10514,7 @@ async fn test_another_household_is_out_of_reach() {
             ("bought", json!({})),
             ("buy-for", json!({})),
             ("not-bought", json!({})),
+            ("correct", json!({ "actual_cents": 100 })),
             ("returned", json!({})),
             ("return-by", json!({ "return_by": null })),
             ("change", json!({ "price_cents": 1_400 })),
@@ -9975,6 +10531,8 @@ async fn test_another_household_is_out_of_reach() {
         }
     }
     tries.push((format!("/api/small-buys/{gum}/remove"), json!({})));
+    let edit = json!({ "title": "mine now" });
+    tries.push((format!("/api/small-buys/{gum}/edit"), edit));
     for (what, body) in [
         ("edit", json!({ "title": "mine now" })),
         ("remove", json!({})),
@@ -10010,8 +10568,10 @@ async fn test_another_household_is_out_of_reach() {
         ("comment", json!({ "id": waiting, "text": "hello" })),
         ("mark_bought", json!({ "id": approved })),
         ("mark_returned", json!({ "id": bought })),
+        ("correct_purchase", json!({ "id": bought, "price": 1 })),
         ("mark_cancelled", json!({ "id": sub })),
         ("remove_small_buy", json!({ "id": gum })),
+        ("edit_small_buy", json!({ "id": gum, "price": 1 })),
         ("remove_want", json!({ "id": tent })),
     ] {
         let why = agent.cant(tool, args).await;
@@ -10028,6 +10588,8 @@ async fn test_another_household_is_out_of_reach() {
         assert_eq!(home(other).await["decide"].as_array().unwrap().len(), 0);
         let v: Value = other.get("/api/history?who=partner").await.json();
         assert_eq!(v["requests"], json!([]));
+        let v: Value = other.get("/api/spent?who=partner").await.json();
+        assert_eq!(v["payments"], json!([]));
     }
 }
 
@@ -10100,11 +10662,11 @@ async fn test_there_is_a_most_of_everything() {
     // which is James's alone to wait out
     ask(&alex, "mug", 2_000).await;
 
-    // small buys logged in a day
+    // small buys logged in a day, whenever they were bought
     let gum = json!({ "title": "gum", "price_cents": 300, "category": "other" });
     let many = format!(
-        "INSERT INTO small_buys (member_id, title, price_cents, category)
-         SELECT $1, 'gum', 300, 'other' FROM generate_series(1, {})",
+        "INSERT INTO small_buys (member_id, title, price_cents, category, at)
+         SELECT $1, 'gum', 300, 'other', now() - interval '20 days' FROM generate_series(1, {})",
         nod::requests::MAX_SMALL_A_DAY - 1
     );
     exec(&state, &many, me).await;

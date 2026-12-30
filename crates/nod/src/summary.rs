@@ -103,21 +103,24 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
 /// The SQL for each payment made: a bought request at its actual price, a
 /// subscription's renewals (NOD-55), and small buys. It is by who paid: the
 /// rating of a request bought for its requester (NOD-59) is theirs, in a row
-/// that cost them nothing.
+/// that cost them nothing. `id` is of the request, or of the small buy, and
+/// `asker` whose request it is.
 const PAID_SQL: &str = "(
     SELECT coalesce(buyer_id, requester_id) AS member_id, 'bought' AS kind, actual_cents AS cents,
         bought_at AS at, category, every IS NOT NULL AS sub,
-        CASE WHEN buyer_id IS NULL THEN worth_rating END AS rating
+        CASE WHEN buyer_id IS NULL THEN worth_rating END AS rating,
+        id, title, requester_id AS asker
     FROM requests WHERE state = 'bought'
     UNION ALL
-    SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating
+    SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating, id, title, requester_id
     FROM requests WHERE state = 'bought' AND buyer_id IS NOT NULL AND worth_rating IS NOT NULL
     UNION ALL
-    SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL
+    SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL, r.id, r.title, r.requester_id
     FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
     WHERE NOT p.voided
     UNION ALL
-    SELECT member_id, 'small', price_cents, at, category, false, NULL FROM small_buys
+    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id
+    FROM small_buys
 )";
 
 /// What `member` paid from `start` to `end` (NOD-22), and how much of it was
@@ -166,14 +169,16 @@ pub async fn bought(
 /// approved amount, and returned ones at what they cost. A subscription
 /// counts as a year of it (NOD-54). `$1` is the member, `$2` and `$3` the span
 /// of ending.
-const KEPT_SQL: &str = "SELECT coalesce(sum(CASE r.state
-         WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
-         WHEN 'returned' THEN coalesce(r.actual_cents, r.price_cents)
-         ELSE r.price_cents END * CASE r.every WHEN 'month' THEN 12 ELSE 1 END), 0)::bigint
-     FROM requests r
-     WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired', 'returned')
-         AND r.ended_at >= $2 AND r.ended_at < $3
-         AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)";
+const KEPT_SQL: &str = "(
+    SELECT r.id, r.title, r.category, r.state, r.every, r.ended_at AS at, CASE r.state
+            WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
+            WHEN 'returned' THEN coalesce(r.actual_cents, r.price_cents)
+            ELSE r.price_cents END * CASE r.every WHEN 'month' THEN 12 ELSE 1 END AS cents
+    FROM requests r
+    WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired', 'returned')
+        AND r.ended_at >= $2 AND r.ended_at < $3
+        AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)
+)";
 
 pub async fn kept(
     conn: &mut PgConnection,
@@ -181,12 +186,14 @@ pub async fn kept(
     start: Timestamp,
     end: Timestamp,
 ) -> Result<i64> {
-    Ok(sqlx::query_scalar(KEPT_SQL)
-        .bind(member)
-        .bind(start.to_sqlx())
-        .bind(end.to_sqlx())
-        .fetch_one(&mut *conn)
-        .await?)
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(sum(x.cents), 0)::bigint FROM {KEPT_SQL} x"
+    )))
+    .bind(member)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// What a member did from `start` to `end`, for the monthly recap (NOD-50).
@@ -457,9 +464,9 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         me,
         &format!(
             "r.state = 'bought' AND r.buyer_id IS NOT NULL
-             AND r.bought_at > now() - make_interval(days => {DECIDED_DAYS})"
+             AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})"
         ),
-        "r.bought_at DESC",
+        "r.ended_at DESC",
         me.id(),
     )
     .await?;
@@ -541,7 +548,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
                 &format!(
                     "(r.state IN ('approved', 'todo', 'parked')
                      OR (r.state = 'bought' AND r.buyer_id IS NOT NULL
-                         AND r.bought_at > now() - make_interval(hours => {UNBUY_HOURS}))
+                         AND r.ended_at > now() - make_interval(hours => {UNBUY_HOURS}))
                      OR (r.state IN ('refused', 'expired')
                          AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})
                          AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)))"
@@ -628,6 +635,22 @@ fn has_words(title: &str, n: u8) -> String {
 const TITLES: &str = "concat_ws(' ', q.title,
     (SELECT string_agg(i->>'title', ' ') FROM jsonb_array_elements(q.items) i))";
 
+/// The SQL for when request `$r` ended, where that is shown and sorted by: a
+/// purchase on the day it was bought, whenever it was marked (NOD-18).
+macro_rules! ended_on {
+    ($r:literal) => {
+        concat!(
+            "CASE WHEN ",
+            $r,
+            ".state = 'bought' THEN ",
+            $r,
+            ".bought_at ELSE ",
+            $r,
+            ".ended_at END"
+        )
+    };
+}
+
 /// The ended requests whose `column` is `member`, newest first, one more
 /// than asked for if there are.
 async fn ended(
@@ -638,14 +661,16 @@ async fn ended(
     find: &Find,
 ) -> Result<Value> {
     let sql = format!(
-        "SELECT coalesce(jsonb_agg({REQUEST_JSON} ORDER BY r.ended_at DESC, r.id DESC), '[]')
+        "SELECT coalesce(jsonb_agg({REQUEST_JSON} ORDER BY {} DESC, r.id DESC), '[]')
          FROM requests r WHERE r.id IN (
              SELECT q.id FROM requests q
              WHERE q.household_id = $2 AND q.{column} = $3 AND q.ended_at IS NOT NULL
                  AND q.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired')
                  AND ($6::text IS NULL OR q.state = $6) AND {}
-             ORDER BY q.ended_at DESC, q.id DESC LIMIT $5)",
-        has_words(TITLES, 4)
+             ORDER BY {} DESC, q.id DESC LIMIT $5)",
+        ended_on!("r"),
+        has_words(TITLES, 4),
+        ended_on!("q")
     );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(me.id())
@@ -727,19 +752,19 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
             .to_zoned_datetime(tz.clone())?
             .timestamp();
         let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT
+            "WITH ended AS (SELECT q.state, {} AS at FROM requests q
+                 WHERE q.requester_id = $1 AND q.ended_at IS NOT NULL)
+             SELECT
                  (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
                   WHERE member_id = $1 AND kind <> 'small' AND at >= $2 AND at < $3)::bigint,
                  (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
                   WHERE member_id = $1 AND kind = 'small' AND at >= $2 AND at < $3)::bigint,
-                 (SELECT count(*) FROM requests WHERE requester_id = $1
-                      AND state IN ('bought', 'returned', 'expired') AND ended_at >= $2 AND ended_at < $3),
-                 (SELECT count(*) FROM requests WHERE requester_id = $1
-                      AND state = 'refused' AND ended_at >= $2 AND ended_at < $3),
-                 (SELECT count(*) FROM requests WHERE requester_id = $1
-                      AND state = 'withdrawn' AND ended_at >= $2 AND ended_at < $3),
-                 (SELECT count(*) FROM requests WHERE requester_id = $1
-                      AND state = 'expired' AND ended_at >= $2 AND ended_at < $3)"
+                 (SELECT count(*) FROM ended
+                      WHERE state IN ('bought', 'returned', 'expired') AND at >= $2 AND at < $3),
+                 (SELECT count(*) FROM ended WHERE state = 'refused' AND at >= $2 AND at < $3),
+                 (SELECT count(*) FROM ended WHERE state = 'withdrawn' AND at >= $2 AND at < $3),
+                 (SELECT count(*) FROM ended WHERE state = 'expired' AND at >= $2 AND at < $3)",
+            ended_on!("q")
         )))
         .bind(member)
         .bind(start.to_sqlx())
@@ -791,9 +816,168 @@ pub async fn stats(db: &DbPool, me: &Me) -> Result<Value> {
     Ok(json!({ "mine": mine, "partner": partner }))
 }
 
+/// Which payments to list (NOD-90): those of a month, or of the
+/// [`STATS_MONTHS`] of the stats, in all categories or one.
+#[derive(Debug)]
+pub struct Payments {
+    /// `YYYY-MM`, when it's one month.
+    month: Option<String>,
+    category: Option<String>,
+    start: Timestamp,
+    end: Timestamp,
+    rows: i64,
+}
+
+impl Payments {
+    /// Those of `month`, of `category` over all the months of the stats, or
+    /// with neither, of this month.
+    pub fn new(
+        me: &Me,
+        month: Option<&str>,
+        category: Option<&str>,
+        rows: Option<i64>,
+    ) -> Result<Payments> {
+        Payments::at(Timestamp::now(), &me.time_zone(), month, category, rows)
+    }
+
+    fn at(
+        now: Timestamp,
+        tz: &TimeZone,
+        month: Option<&str>,
+        category: Option<&str>,
+        rows: Option<i64>,
+    ) -> Result<Payments> {
+        let given = |s: Option<&str>| s.filter(|s| !s.trim().is_empty()).map(str::to_string);
+        let (month, category) = (given(month), given(category));
+        let this = now.to_zoned_datetime(tz.clone()).date().first_of_month();
+        let (first, months) = match &month {
+            Some(m) => (month_from(m)?, 1),
+            None if category.is_some() => {
+                (this.checked_sub((STATS_MONTHS - 1).months())?, STATS_MONTHS)
+            }
+            None => (this, 1),
+        };
+        let start = first.to_zoned_datetime(tz.clone())?.timestamp();
+        let end = first
+            .checked_add(months.months())?
+            .to_zoned_datetime(tz.clone())?
+            .timestamp();
+        Ok(Payments {
+            month: (months == 1).then(|| first.strftime("%Y-%m").to_string()),
+            category,
+            start,
+            end,
+            rows: rows.unwrap_or(HISTORY_ROWS).clamp(1, MAX_HISTORY_ROWS),
+        })
+    }
+}
+
+/// The first day of a month like `2027-01`.
+fn month_from(raw: &str) -> Result<Date> {
+    let raw = raw.trim();
+    let day: Option<Date> = format!("{raw}-01").parse().ok();
+    day.filter(|d| raw.len() == 7 && (2000..3000).contains(&d.year()))
+        .ok_or_else(|| ApiError::invalid("month must be like 2027-01"))
+}
+
+/// The payments that a number of `member`'s stats is made of, newest first,
+/// with their total and count, which are of all of them however many are
+/// listed. A month in all categories comes with what was asked for in it but
+/// not spent.
+pub async fn payments(db: &DbPool, member: i64, of: &Payments) -> Result<Value> {
+    let mut conn = db.acquire().await?;
+    // a free trial's start is a payment of nothing
+    let mut body: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH p AS (SELECT x.* FROM {PAID_SQL} x
+             WHERE x.member_id = $1 AND x.at >= $2 AND x.at < $3 AND x.cents > 0
+                 AND ($4::text IS NULL OR x.category = $4))
+         SELECT jsonb_build_object(
+             'cents', (SELECT coalesce(sum(cents), 0)::bigint FROM p),
+             'count', (SELECT count(*) FROM p),
+             'payments', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                 'kind', q.kind, 'id', q.id, 'title', q.title, 'category', q.category,
+                 'cents', q.cents, 'at', q.at, 'sub', q.sub,
+                 'for', (SELECT m.name FROM members m WHERE m.id = q.asker AND m.id <> $1))
+                 ORDER BY q.at DESC, q.kind, q.id DESC), '[]')
+                 FROM (SELECT * FROM p ORDER BY at DESC, kind, id DESC LIMIT $5) q))"
+    )))
+    .bind(member)
+    .bind(of.start.to_sqlx())
+    .bind(of.end.to_sqlx())
+    .bind(&of.category)
+    .bind(of.rows)
+    .fetch_one(&mut *conn)
+    .await?;
+    let mut more = body["count"].as_i64() > Some(of.rows);
+    if of.category.is_none() {
+        let mut list: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT coalesce(jsonb_agg(jsonb_build_object(
+                 'id', x.id, 'title', x.title, 'category', x.category, 'state', x.state,
+                 'every', x.every, 'cents', x.cents, 'at', x.at)
+                 ORDER BY x.at DESC, x.id DESC), '[]')
+             FROM (SELECT * FROM {KEPT_SQL} k ORDER BY k.at DESC, k.id DESC LIMIT $4) x"
+        )))
+        .bind(member)
+        .bind(of.start.to_sqlx())
+        .bind(of.end.to_sqlx())
+        .bind(of.rows + 1)
+        .fetch_one(&mut *conn)
+        .await?;
+        if let Some(list) = list.as_array_mut() {
+            more |= list.len() as i64 > of.rows;
+            list.truncate(of.rows as usize);
+        }
+        body["kept"] = list;
+        body["kept_cents"] = json!(kept(&mut conn, member, of.start, of.end).await?);
+    }
+    body["month"] = json!(of.month);
+    body["category"] = json!(of.category);
+    body["more"] = json!(more && of.rows < MAX_HISTORY_ROWS);
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payments_are_of_a_month_or_of_all_the_stats_cover() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        // still December in New York
+        let now: Timestamp = "2027-01-01T03:00:00Z".parse().unwrap();
+        let of = |month, category| Payments::at(now, &tz, month, category, None);
+        let span = |p: Payments| (p.month, p.start.to_string(), p.end.to_string());
+        let month = |m: &str, start: &str, end: &str| {
+            (Some(m.to_string()), start.to_string(), end.to_string())
+        };
+        assert_eq!(
+            span(of(None, None).unwrap()),
+            month("2026-12", "2026-12-01T05:00:00Z", "2027-01-01T05:00:00Z")
+        );
+        // with summer time in it
+        assert_eq!(
+            span(of(Some("2026-11"), Some("tech")).unwrap()),
+            month("2026-11", "2026-11-01T04:00:00Z", "2026-12-01T05:00:00Z")
+        );
+        assert_eq!(
+            span(of(Some(" "), Some("tech")).unwrap()),
+            (
+                None,
+                "2026-01-01T05:00:00Z".to_string(),
+                "2027-01-01T05:00:00Z".to_string()
+            )
+        );
+        for bad in [
+            "2026",
+            "2026-13",
+            "26-12",
+            "2026-12-01",
+            "9999-12",
+            "december",
+        ] {
+            assert_eq!(of(Some(bad), None).unwrap_err().code, "invalid", "{bad}");
+        }
+    }
 
     #[test]
     fn months_and_years_start_where_the_household_is() {
