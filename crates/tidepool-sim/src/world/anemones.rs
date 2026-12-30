@@ -32,9 +32,10 @@ impl World {
         }
         let reach = a.size * 0.6;
         let near = self
-            .animals
+            .shrimps
             .iter()
-            .find(|b| b.kind() == Shrimp && !b.gone && b.at.dist(a.at) < reach);
+            .map(|i| &self.animals[*i as usize])
+            .find(|b| !b.gone && b.at.dist(a.at) < reach);
         // The large ones reach far, and most of what brushes past them gets away.
         let luck = if kind == Green { 0.04 } else { 0.25 };
         if let Some(shrimp) = near.map(Animal::id)

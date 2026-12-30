@@ -183,7 +183,7 @@ pins for the new place.
 ## How it works
 
 - `src/world/` moves the world a minute at a time, with a file for each group of animals. A whole
-  chapter takes about a second.
+  chapter takes about half a second.
 - `src/world/state.rs` writes and reads a state, by the number of its format.
 - `src/simulation.rs` lists the simulations, and `src/checkpoint.rs` how a pool goes on.
 - `src/pose.rs` says where everything is between two minutes.

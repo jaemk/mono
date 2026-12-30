@@ -1,5 +1,8 @@
 //! What is around the animals: the rock, the sea, the sky, and the rules.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::animal::Kind;
 use crate::chapter::Chapter;
 use crate::math::noise;
@@ -10,7 +13,7 @@ use crate::rules::{General, Rulebook, Rules};
 use crate::simulation::Logic;
 use crate::sky;
 use crate::tide::Tide;
-use crate::world::Weather;
+use crate::world::{Weather, most_film};
 
 pub struct Surroundings {
     place: &'static Place,
@@ -19,6 +22,8 @@ pub struct Surroundings {
     tides: Vec<(i64, Tide)>,
     pub(crate) readings: Readings,
     pub(crate) rules: Rulebook,
+    /// The most algae that each cell can carry, by the seed of the world.
+    most_film: RefCell<Vec<(u64, Rc<[u8]>)>>,
 }
 
 impl Surroundings {
@@ -38,7 +43,22 @@ impl Surroundings {
             tides,
             readings: Readings::default(),
             rules: Rulebook::new(place),
+            most_film: RefCell::default(),
         }
+    }
+
+    /// Worked out once for each seed, as it takes longer than all else about the algae.
+    fn most_film(&self, seed: u64) -> Rc<[u8]> {
+        let mut known = self.most_film.borrow_mut();
+        if let Some((_, most)) = known.iter().find(|(of, _)| *of == seed) {
+            return most.clone();
+        }
+        let cells = 0..self.rock.heights.len();
+        let most: Rc<[u8]> = cells
+            .map(|cell| most_film(seed, &self.rock, cell))
+            .collect();
+        known.push((seed, most.clone()));
+        most
     }
 
     /// The tide of the chapter that a time in unix seconds is in.
@@ -84,13 +104,14 @@ impl Surroundings {
         let rules: &Rules = self.rules.at(unix);
         let readings = self.readings.within(logic.readings_last);
         // The tide can be told a minute ahead, but not what will be measured then.
-        let pushed = readings.surge(unix) - readings.surge(unix - 60.0);
+        let surge = readings.surge(unix);
+        let pushed = surge - readings.surge(unix - 60.0);
+        let now = tide.at(unix);
         let water = readings.water(unix).map(|degrees| degrees as f32);
         // The day of the year, near enough to tell summer from winter.
         let day = (unix / 86_400.0) % 365.2425;
         let winter = !(120.0..304.0).contains(&day);
         let cold = place.is_cold(day);
-        let lit = sky::moon_lit(unix);
         let sun = sky::sun_altitude(place, unix);
         // From April to June, soon after sunrise on the second and third day after a full moon.
         let spawning = place.has(Kind::Coral)
@@ -108,8 +129,10 @@ impl Surroundings {
             rules,
             logic,
             seed,
-            level: self.sea(logic, unix).max(0.0) as f32,
-            ebbing: tide.at(unix + 60.0) - tide.at(unix) + pushed < 0.0,
+            most_film: self.most_film(seed),
+            // As `sea` has it.
+            level: ((now - place.rim + surge) * 1000.0).max(0.0) as f32,
+            ebbing: tide.at(unix + 60.0) - now + pushed < 0.0,
             sun: sun as f32,
             swell: self.swell(logic, seed, unix),
             cloud: readings.cloud(unix) as f32,
@@ -120,7 +143,7 @@ impl Surroundings {
                 f64::from(degrees) < rules.all(General::Cold)
             }),
             courting: place.has(Kind::Horseshoe)
-                && !(0.08..0.92).contains(&lit)
+                && !(0.08..0.92).contains(&sky::moon_lit(unix))
                 && match water {
                     // The sea has to be warm enough, and by then the pond is warmer.
                     Some(degrees) => {

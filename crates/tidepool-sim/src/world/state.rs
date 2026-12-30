@@ -305,6 +305,8 @@ impl World {
             rng,
             next_id,
             next_name,
+            hunters: Vec::new(),
+            shrimps: Vec::new(),
         })
     }
 

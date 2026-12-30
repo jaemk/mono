@@ -94,7 +94,10 @@ fn a_moment_is_the_same_however_you_get_there() {
     let mut detour = pool_of(&QUONNIE, CHRISTMAS + 5 * DAY);
     detour.go(12_345, 7_000);
     assert_eq!(detour.world.minute, 7_000);
+    // Also when it stops on the way.
+    assert_eq!(detour.before.minute, 6_999);
     detour.go(12_345, u32::MAX);
+    assert_eq!(detour.before.minute, 12_344);
     detour.go(400, u32::MAX);
     detour.go(9_000, u32::MAX);
     assert_eq!(detour.world.fingerprint(), straight.world.fingerprint());
