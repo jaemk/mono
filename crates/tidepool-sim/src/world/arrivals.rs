@@ -188,8 +188,19 @@ impl World {
                 0.0
             };
             let room = weather.rules.count(kind, Trait::Room).max(1);
-            let free = room.saturating_sub(counts[kind as usize]) as f32 / room as f32;
-            if !self.rng.chance(chance * free * weather.about(kind)) {
+            let (count, about) = (counts[kind as usize], weather.about(kind));
+            let free = if weather.logic.winters && about < 1.0 && kind != Star {
+                // Not one that would have to go again.
+                let room = room as f32 * about;
+                if count as f32 + 1.0 > room {
+                    0.0
+                } else {
+                    1.0 - count as f32 / room
+                }
+            } else {
+                room.saturating_sub(count) as f32 / room as f32
+            };
+            if !self.rng.chance(chance * free * about) {
                 continue;
             }
             let settles = kind.settles();

@@ -1,5 +1,5 @@
 //! The readings and checkpoints against the test database (`bin/test-db.sh`), with a server that
-//! answers for the National Weather Service, NOAA, and the University of Maine.
+//! answers for the National Weather Service, NOAA, the University of Maine, and the Geological Survey.
 
 use axum::{
     extract::{Path, Query, State},
@@ -93,6 +93,23 @@ async fn gauge(
     Json(json!({ name: [{ "t": at, "v": value }] })).into_response()
 }
 
+/// The gauge in Wickford Harbor.
+async fn thermometer(
+    State(sources): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let asked = ["monitoring_location_id", "parameter_code"].map(|name| query[name].as_str());
+    assert_eq!(asked, ["USGS-413413071270400", "00010"]);
+    if is_down(&sources, "thermometer") {
+        return Json(json!({ "features": [] })).into_response();
+    }
+    let at = Timestamp::now() - SignedDuration::from_mins(70);
+    Json(json!({ "features": [{ "properties": {
+        "time": at.to_string(), "value": "8.8", "unit_of_measure": "degC",
+    }}]}))
+    .into_response()
+}
+
 /// The latest is without waves, as every other line of a buoy's table can be.
 async fn buoy(State(sources): State<Shared>) -> Response {
     if is_down(&sources, "waves") {
@@ -136,6 +153,10 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         .route("/stations/KMRY/observations", get(weather))
         .route("/stations/PHNG/observations", get(weather))
         .route("/gauge", get(gauge))
+        .route(
+            "/usgs/collections/latest-continuous/items",
+            get(thermometer),
+        )
         .route("/buoys/46236.txt", get(buoy))
         .route("/buoys/51202.txt", get(buoy))
         .route("/stations/KBHB/observations", get(weather))
@@ -149,6 +170,7 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         gauge_url: format!("{there}/gauge"),
         buoy_url: format!("{there}/buoys"),
         neracoos_url: format!("{there}/maine"),
+        usgs_url: format!("{there}/usgs"),
         ..Config::load()
     };
     let state = service::init(config).await.expect("the test database");
@@ -205,7 +227,8 @@ async fn what_is_measured_is_kept_and_shown() {
         ("wind", json!(112)),
         ("windFrom", json!(220)),
         ("cloud", json!(75)),
-        ("water", json!(96)),
+        ("water", json!(88)),
+        ("waterStation", json!("413413071270400")),
         ("surge", json!(-103)),
     ] {
         assert_eq!(row[name], value, "{name}");
@@ -245,6 +268,8 @@ async fn places_are_kept_apart() {
         for (name, value) in [("needs", needs), ("waves", 180), ("wavesFrom", 290)] {
             assert_eq!(rows[0][name], value, "{name} of {place}");
         }
+        let water = (&rows[0]["water"], rows[0].get("waterStation"));
+        assert_eq!(water, (&json!(96), None), "{place}");
         assert!(rows[0]["wavesAt"].as_i64().unwrap() < Timestamp::now().as_second());
     }
     let nowhere = server
@@ -283,6 +308,28 @@ async fn a_buoy_farther_away_stands_in() {
     }
 }
 
+/// It does so only until the other one answers again.
+#[tokio::test]
+async fn the_tide_gauge_stands_in_for_the_thermometer() {
+    let (server, state, sources) = site().await;
+    sources.lock().unwrap().down = vec!["thermometer"];
+    let mut reading = Reading::default();
+    let now = Timestamp::now();
+    state.measure(&QUONNIE, &mut reading, now).await;
+    assert!(state.keep(&QUONNIE, hour(2), &reading).await.unwrap());
+    let shown = readings(&server, hour(2), hour(3)).await;
+    let water = (&shown[0]["water"], shown[0].get("waterStation"));
+    assert_eq!(water, (&json!(96), None));
+
+    let degrees = |reading: &Reading| reading.water.as_ref().map(|w| w.degrees);
+    sources.lock().unwrap().down = vec!["thermometer", "water_temperature"];
+    state.measure(&QUONNIE, &mut reading, now).await;
+    assert_eq!(degrees(&reading), Some(96), "better than none");
+    sources.lock().unwrap().down = vec![];
+    state.measure(&QUONNIE, &mut reading, now).await;
+    assert_eq!(degrees(&reading), Some(88));
+}
+
 /// Everyone's pool is worked out from the rows, so the past has to stay as it is.
 #[tokio::test]
 async fn a_row_is_never_changed_or_late() {
@@ -310,7 +357,7 @@ async fn a_row_is_never_changed_or_late() {
     );
     let shown = readings(&server, hour(-1), hour(3)).await;
     assert_eq!(shown.as_array().unwrap().len(), 1);
-    assert_eq!(shown[0]["water"], 96);
+    assert_eq!(shown[0]["water"], 88);
 }
 
 #[tokio::test]
@@ -324,7 +371,7 @@ async fn one_source_that_is_down_does_not_stop_the_others() {
     assert!(reading.weather.is_none() && reading.sea.is_none());
     assert!(state.keep(&QUONNIE, hour(2), &reading).await.unwrap());
     let shown = readings(&server, hour(2), hour(3)).await;
-    assert_eq!(shown[0]["water"], 96);
+    assert_eq!(shown[0]["water"], 88);
     for missing in ["sky", "wind", "surge", "weatherAt"] {
         assert_eq!(shown[0].get(missing), None, "{missing}");
     }
@@ -403,9 +450,9 @@ async fn the_page_can_follow_all_there_is() {
             .await
             .unwrap();
     // What counts before there are any is built into the page, and is the same: at first, and since the
-    // third simulation.
+    // third and the fourth simulation.
     let quonnie = place("quonnie");
-    let simulations = [Simulation::FIRST, Simulation::numbered(3).unwrap()];
+    let simulations = [1, 3, 4].map(|number| Simulation::numbered(number).unwrap());
     assert_eq!(sets.len(), simulations.len());
     for (simulation, (needs, rules)) in simulations.into_iter().zip(sets) {
         let built = Rules::built_in(quonnie, simulation);
@@ -429,11 +476,11 @@ async fn rules_come_with_the_time_they_count_from() {
         let asked = server.get(&path);
         async { asked.await.json::<Value>()["rules"].take() }
     };
-    let first = rules(-24, 4).await;
-    assert_eq!(first.as_array().unwrap().len(), 2);
+    let first = rules(-24, 5).await;
+    assert_eq!(first.as_array().unwrap().len(), 3);
     assert_eq!(
-        (&first[0]["needs"], &first[1]["needs"]),
-        (&json!(1), &json!(6))
+        [&first[0]["needs"], &first[1]["needs"], &first[2]["needs"]],
+        [1, 6, 7]
     );
     assert_eq!(first[0]["kinds"].as_object().unwrap().len(), 20);
     assert!(first[0]["from"].as_i64().unwrap() > Timestamp::now().as_second());
@@ -453,12 +500,12 @@ async fn rules_come_with_the_time_they_count_from() {
     assert!(change(1).await.is_err() && change(-3).await.is_err());
     change(6).await.unwrap();
     let all = rules(-24, 7).await;
-    assert_eq!(all.as_array().unwrap().len(), 3);
+    assert_eq!(all.as_array().unwrap().len(), 4);
     assert_eq!(
-        (&all[2]["needs"], &all[2]["kinds"]["crab"]["room"]),
+        (&all[3]["needs"], &all[3]["kinds"]["crab"]["room"]),
         (&json!(2), &json!(5))
     );
-    assert_eq!(rules(8, 9).await, json!([all[2]]), "those still count");
+    assert_eq!(rules(8, 9).await, json!([all[3]]), "those still count");
     sqlx::query("DELETE FROM rules WHERE needs = 2")
         .execute(&state.db)
         .await
@@ -635,7 +682,8 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
     .fetch_all(&state.db)
     .await
     .unwrap();
-    assert_eq!(added, vec![(3, 6, "carried".to_string()); 2]);
+    let (simulation, needs) = (NOW.number() as i32, NOW.logic().needs as i32);
+    assert_eq!(added, vec![(simulation, needs, "carried".to_string()); 2]);
 
     // Nothing is left to do, and what is there stays.
     assert_eq!(
@@ -663,10 +711,11 @@ async fn a_page_can_start_at_the_latest_state() {
     let response = server.get(&path(from, now)).await;
     assert_eq!(response.header("cache-control"), "no-store");
     let none = response.json::<Value>();
-    let switch = json!({ "from": CHANGE, "simulation": 3, "needs": 6, "how": "carried" });
+    let (simulation, needs) = (NOW.number(), NOW.logic().needs);
+    let entry = |from: i64, how: &str| json!({ "from": from, "simulation": simulation, "needs": needs, "how": how });
     assert_eq!(
         (&none["base"], &none["checkpoints"]),
-        (&Value::Null, &json!([switch]))
+        (&Value::Null, &json!([entry(CHANGE, "carried")]))
     );
     let of_the_state = |from: i64| format!("/api/checkpoints/oahu/{from}");
     let missing = server.get(&of_the_state(CHANGE)).await;
@@ -685,8 +734,6 @@ async fn a_page_can_start_at_the_latest_state() {
     order(&state, oahu, fresh, "fresh", None).await.unwrap();
 
     let known = server.get(&path(from, now)).await.json::<Value>();
-    let entry =
-        |from: i64, how: &str| json!({ "from": from, "simulation": 3, "needs": 6, "how": how });
     assert_eq!(known["base"], entry(from, "carried"));
     let later = json!([entry(given, "given"), entry(fresh, "fresh")]);
     assert_eq!(known["checkpoints"], later);
@@ -840,14 +887,15 @@ async fn a_checkpoint_has_to_be_ordered_in_time() {
     assert!(odd.execute(&state.db).await.is_err(), "not a whole minute");
 }
 
-/// Migrations ordered the second simulation for each pool, and then the third, each for a time that
-/// the pages hear of before. Both can run right after each other, as they do here.
+/// Migrations ordered the second simulation for each pool, then the third, and then the fourth, each
+/// for a time that the pages hear of before. All can run right after each other, as they do here.
 #[tokio::test]
 async fn the_pools_go_on_by_later_simulations() {
     let (_, state, _) = site().await;
     for migration in [
         include_str!("../../../migrations/tidepool/migrations/20261229220000_checkpoints/up.sql"),
         include_str!("../../../migrations/tidepool/migrations/20261230040000_simulation_3/up.sql"),
+        include_str!("../../../migrations/tidepool/migrations/20261230200000_simulation_4/up.sql"),
     ] {
         let order = &migration[migration.find("INSERT INTO checkpoints").unwrap()..];
         let order = &order[..order.find(';').unwrap()];
@@ -855,23 +903,24 @@ async fn the_pools_go_on_by_later_simulations() {
     }
     let ordered: Vec<(String, i32, i32, String, bool)> = sqlx::query_as(
         "SELECT place, simulation, needs, how, starts BETWEEN now() + interval '175 minutes'
-             AND now() + interval '181 minutes'
+             AND now() + interval '182 minutes'
          FROM checkpoints ORDER BY place, starts",
     )
     .fetch_all(&state.db)
     .await
     .unwrap();
-    assert_eq!(ordered.len(), 2 * PLACES.len());
+    assert_eq!(ordered.len(), 3 * PLACES.len());
     for (i, (place, simulation, needs, how, soon)) in ordered.into_iter().enumerate() {
-        assert_eq!(simulation, 2 + (i as i32) % 2, "{place}");
+        assert_eq!(simulation, 2 + (i as i32) % 3, "{place}");
         let logic = Simulation::numbered(simulation as u32).unwrap().logic();
         assert_eq!(needs, logic.needs as i32, "{place}");
         assert!(how == "carried" && soon, "{place}: {how}");
     }
-    // The rules that the third one needs are there by then.
+    // The rules that the third one needs are there by then, and those of the fourth within the hour.
     let in_time: bool = sqlx::query_scalar(
-        "SELECT max(starts) <= date_trunc('minute', now()) + interval '181 minutes'
-         FROM rules WHERE place = 'quonnie' AND needs = 6",
+        "SELECT max(starts) FILTER (WHERE needs = 6) <= date_trunc('minute', now()) + interval '181 minutes'
+             AND max(starts) FILTER (WHERE needs = 7) <= date_trunc('minute', now()) + interval '242 minutes'
+         FROM rules WHERE place = 'quonnie'",
     )
     .fetch_one(&state.db)
     .await
@@ -902,9 +951,9 @@ async fn older_pages_stop_at_a_checkpoint() {
         for row in rows {
             // It counts in the hour of the reading that is there when it starts.
             let needs = if row["from"].as_i64().unwrap() < hour {
-                4
+                bar_harbor.needs
             } else {
-                6
+                NOW.logic().needs
             };
             assert_eq!(row["needs"], needs, "{row}");
         }

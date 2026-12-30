@@ -686,7 +686,7 @@ export const maine = {
   dogwhelk(c, a, scene) {
     c.rotate(a.heading);
     const s = a.size;
-    if (a.doing !== "shut" && a.doing !== "rest") {
+    if (!["shut", "rest", "winter"].includes(a.doing)) {
       snailHead(c, a, scene, ["#d8cfba", "#e6dfcd"]);
       c.strokeStyle = "#e8e0cd";
       c.lineWidth = s * 0.07;

@@ -24,6 +24,9 @@ pub struct Site {
     pub key: &'static str,
     airport: &'static str,
     gauge: &'static str,
+    /// A station of the Geological Survey for the temperature of the water, where that at the gauge
+    /// is another one than in the pool. The gauge stands in when it is silent.
+    pub(crate) thermometer: Option<&'static str>,
     /// None where the sea does not get in. After the first are those that stand in when it is silent.
     pub(crate) buoys: &'static [Buoy],
     /// The version of the page's simulation that can follow the readings written now. Raise it when
@@ -33,11 +36,13 @@ pub struct Site {
 }
 
 /// Westerly airport is 6 miles west of the pond, and Montauk 24 miles southwest. No gauge in the
-/// pond has published data.
+/// pond has published data. The water in Wickford Harbor, 21 miles northeast, is as shallow and
+/// sheltered, so it warms up and cools down as the pond does.
 pub static QUONNIE: Site = Site {
     key: "quonnie",
     airport: "KWST",
     gauge: "8510560",
+    thermometer: Some("413413071270400"),
     buoys: &[],
     needs: 1,
 };
@@ -48,6 +53,7 @@ pub static MONTEREY: Site = Site {
     key: "monterey",
     airport: "KMRY",
     gauge: "9413450",
+    thermometer: None,
     buoys: &[Ndbc("46236")],
     needs: 2,
 };
@@ -58,6 +64,7 @@ pub static OAHU: Site = Site {
     key: "oahu",
     airport: "PHNG",
     gauge: "1612480",
+    thermometer: None,
     buoys: &[Ndbc("51202")],
     needs: 3,
 };
@@ -69,6 +76,7 @@ pub static BAR_HARBOR: Site = Site {
     key: "bar-harbor",
     airport: "KBHB",
     gauge: "8413320",
+    thermometer: None,
     buoys: &[Neracoos("I01"), Neracoos("E01")],
     needs: 4,
 };
@@ -104,6 +112,8 @@ pub struct Water {
     pub at: Timestamp,
     /// 0.1 C
     pub degrees: i32,
+    /// None for the gauge of the place.
+    pub station: Option<&'static str>,
 }
 
 /// In millimeters above mean lower low water.
@@ -312,6 +322,41 @@ fn sea_of(levels: &Series, predictions: &Series, now: Timestamp) -> Option<Sea> 
 }
 
 // ---------------------------------------------------------------------------
+// The Geological Survey
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct Latest {
+    features: Vec<Measured>,
+}
+
+#[derive(Deserialize)]
+struct Measured {
+    properties: Degrees,
+}
+
+#[derive(Deserialize)]
+struct Degrees {
+    time: Timestamp,
+    /// None while the instrument is out of order.
+    value: Option<String>,
+    unit_of_measure: Option<String>,
+}
+
+/// The latest temperature of the water at a station, in 0.1 C.
+fn degrees_of(all: Latest, now: Timestamp) -> Option<(Timestamp, i32)> {
+    let read = |Measured { properties }: Measured| {
+        let at = properties.time;
+        let degrees: f64 = properties.value?.parse().ok()?;
+        let fresh = at <= now && now.duration_since(at) < OLDEST;
+        let fits = (-5.0..=40.0).contains(&degrees)
+            && properties.unit_of_measure.as_deref() == Some("degC");
+        (fresh && fits).then(|| (at, (degrees * 10.0).round() as i32))
+    };
+    all.features.into_iter().filter_map(read).max()
+}
+
+// ---------------------------------------------------------------------------
 // The buoys
 // ---------------------------------------------------------------------------
 
@@ -414,10 +459,33 @@ impl Resources {
         weather_of(self.fetch(&url).await?, now)
     }
 
+    async fn thermometer(&self, station: &str, now: Timestamp) -> Option<(Timestamp, i32)> {
+        let url = format!(
+            "{}/collections/latest-continuous/items?f=json&skipGeometry=true\
+             &properties=time,value,unit_of_measure&parameter_code=00010\
+             &monitoring_location_id=USGS-{station}",
+            self.config.usgs_url
+        );
+        degrees_of(self.fetch(&url).await?, now)
+    }
+
     pub async fn water(&self, site: &Site, now: Timestamp) -> Option<Water> {
+        if let Some(station) = site.thermometer {
+            if let Some((at, degrees)) = self.thermometer(station, now).await {
+                return Some(Water {
+                    at,
+                    degrees,
+                    station: Some(station),
+                });
+            }
+        }
         let all = self.series(site, "water_temperature").await?;
         let (at, degrees) = *all.latest(10.0, (-50, 400), now).first()?;
-        Some(Water { at, degrees })
+        Some(Water {
+            at,
+            degrees,
+            station: None,
+        })
     }
 
     pub async fn sea(&self, site: &Site, now: Timestamp) -> Option<Sea> {
@@ -594,6 +662,40 @@ UTC,m,degree
         for odd in ["", "<html>", "2026 12 27", "#YY MM\n2026 12\n"] {
             assert_eq!(waves_of(odd, now()), None);
         }
+    }
+
+    #[test]
+    fn the_latest_temperature_is_taken() {
+        let station = |rows: &[(&str, Value, &str)]| {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(time, value, unit)| {
+                    json!({ "properties": {
+                        "time": format!("2026-12-{time}:00+00:00"),
+                        "value": value,
+                        "unit_of_measure": unit,
+                    }})
+                })
+                .collect();
+            degrees_of(from_value(json!({ "features": rows })).unwrap(), now())
+        };
+        let at = |time: &str| time.parse::<Timestamp>().unwrap();
+        let found = station(&[
+            ("27T00:18", json!("8.84"), "degC"),
+            ("27T00:48", json!("-0.3"), "degC"),
+            ("27T01:48", json!(null), "degC"),
+        ]);
+        assert_eq!(found, Some((at("2026-12-27T00:48:00Z"), -3)));
+        for wrong in [
+            ("26T22:40", json!("8.8"), "degC"),
+            ("27T01:55", json!("8.8"), "degC"),
+            ("27T01:30", json!("47.8"), "degF"),
+            ("27T01:30", json!("-999999"), "degC"),
+            ("27T01:30", json!("Ice"), "degC"),
+        ] {
+            assert_eq!(station(std::slice::from_ref(&wrong)), None, "{wrong:?}");
+        }
+        assert_eq!(station(&[]), None);
     }
 
     fn series(name: &str, points: &[(&str, &str)]) -> Series {

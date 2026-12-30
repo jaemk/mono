@@ -83,6 +83,7 @@ export const DOING = [
   "inspect",
   "leave",
   "spawn",
+  "winter",
 ];
 
 /** The numbers of an animal, in the order that src/pose.rs writes them. */
@@ -109,7 +110,7 @@ const FIELDS = [
 const HOW = ["carried", "given", "fresh"];
 
 /** `VERSION` in src/simulation.rs. */
-export const VERSION = 6;
+export const VERSION = 7;
 
 /** What a reading has none of. */
 const NONE = -(2 ** 31);

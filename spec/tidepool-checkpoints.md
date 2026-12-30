@@ -85,6 +85,13 @@ Simulation 3 differs from simulation 2 in these:
 - A sea cucumber looks at every centimeter of its way, so it doesn't end up on rock that the tide leaves
   bare.
 
+Simulation 4 differs from simulation 3 in what animals do in cold water (SIDE-11). Before, fewer came
+when it was cold, but those in the pool stayed, and oyster drills went on as in summer. Lumpfish also
+leave when the water is too warm for them. It has first numbers of its own for oyster drills, hermit
+crabs, shore crabs, shrimp, and mummichogs in the pond, for dogwhelks, lobsters, and rock gunnels near
+Bar Harbor, and for the water in which horseshoe crabs lay eggs. In a place where no kind minds the cold
+it comes to the same as simulation 3.
+
 ### CHK-10
 Each simulation says the lowest version of the page that has it, and a checkpoint `needs` at least that
 one. A page that is older than a checkpoint `needs`, or does not know its simulation, does what SIDE-5

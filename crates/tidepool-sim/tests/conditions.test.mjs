@@ -33,6 +33,11 @@ test("the conditions are said in words", () => {
     source: "Montauk",
   });
   assert.equal(all[2].words, "7 mph from the southwest");
+  // Each reading says which station the water was measured at, when it isn't the gauge.
+  const from = (row) => conditions([{ from: 0, water: 88, waterAt: 0, ...row }], 1, quonnie)[0].source;
+  assert.equal(from({}), "Montauk");
+  assert.equal(from({ waterStation: "413413071270400" }), "Wickford Harbor");
+  assert.equal(from({ waterStation: "1" }), "Montauk");
   const gusty = [{ from: 0, wind: 320, gust: 560, windFrom: 350, weatherAt: 0 }];
   assert.equal(conditions(gusty, 1, quonnie)[0].words, "20 mph from the north, gusts of 35");
   assert.equal(wind(100), "6 mph");

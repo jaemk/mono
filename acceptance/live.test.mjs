@@ -552,7 +552,11 @@ test("tidepool has a reading for this hour, and rules for its animals", async (t
   assert.ok(rules.length > 0, "no rules");
   for (const set of rules) assert.ok(set.needs >= 1 && set.kinds.crab.room > 0, JSON.stringify(set));
   if (rules[0].from <= hour) assert.ok(readings.length > 0, "nothing was measured for six hours");
-  for (const { from } of readings) assert.equal(from % 3600, 0);
+  for (const { from, waterStation } of readings) {
+    assert.equal(from % 3600, 0);
+    // Wickford Harbor, or none for the gauge at Montauk.
+    assert.ok([undefined, "413413071270400"].includes(waterStation), waterStation);
+  }
   await expectStatus(await inputs(0, hour), 400, "every reading at once");
 
   for (const [place, least] of [["monterey", 2], ["oahu", 3], ["bar-harbor", 4]]) {
@@ -570,7 +574,7 @@ test("each pool of tidepool goes on from the last new moon", async (t) => {
   for (const place of ["quonnie", "monterey", "oahu", "bar-harbor"]) {
     const sim = await load(wasm, place);
     const { number, start } = sim.open(now);
-    const answer = await c.get(`/tidepool/api/pool?place=${place}&from=${start}&to=${now + 7200}`);
+    const answer = await c.get(`/tidepool/api/pool?place=${place}&from=${start}&to=${now + 4 * 3600}`);
     if (answer.status === 404 && !HOSTS) {
       await answer.text();
       return t.skip("TIDEPOOL_ENABLED is not set");
@@ -578,6 +582,9 @@ test("each pool of tidepool goes on from the last new moon", async (t) => {
     const { base, checkpoints, rules, readings } = JSON.parse(await expectStatus(answer, 200, place));
     for (const row of [base, ...checkpoints, ...readings]) assert.ok(!row || sim.follows(row), JSON.stringify(row));
     for (const set of rules) assert.ok(sim.knows(set), `the rules of ${place} at ${set.from}`);
+    // Since the fourth, animals get ready for the winter. It is ordered three hours ahead.
+    const last = [base, ...checkpoints].filter(Boolean).at(-1);
+    assert.ok(last?.simulation >= 4, `${place}: ${JSON.stringify(last)}`);
     // The state is worked out within the hour.
     if (number > 1 && now - start > 7200) assert.ok(base?.from >= start, `${place} has no state at ${start}`);
     if (!base || base.how === "fresh") continue;

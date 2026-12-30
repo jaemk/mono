@@ -424,6 +424,14 @@ fn doing(
         (Kind::Gunnel, Doing::Rest) => "Lying still".into(),
         (Kind::Gunnel, Doing::Hide) => "Under a stone, waiting for the tide".into(),
         (Kind::Shrimp, _) => "Picking at crumbs".into(),
+        (Kind::Dogwhelk, Doing::Winter) => "Waiting in a crevice for warmer water".into(),
+        (_, Doing::Winter) => "Dug into the sand until the water gets warmer".into(),
+        (Kind::Dogwhelk, Doing::Seek) if a.target == 0 => {
+            "Looking for a crevice to spend the winter in".into()
+        }
+        (Kind::Whelk, Doing::Seek) if a.target == 0 => {
+            "Looking for sand to dig into for the winter".into()
+        }
         (Kind::Ochre, Doing::Shut) => "Holding on until the water comes back".into(),
         (Kind::Striped | Kind::Aama, Doing::Wander) => "Scraping algae off the rock".into(),
         (Kind::Sculpin, Doing::Rest) => "Sitting still, camouflaged against the rock".into(),

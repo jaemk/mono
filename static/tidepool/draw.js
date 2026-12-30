@@ -122,6 +122,55 @@ function snail(kind, variant) {
   });
 }
 
+/**
+ * An oyster drill in the sand for the winter: a small mound, the end of the siphon, and of some of
+ * them a part of the shell.
+ */
+function dugIn(c, a) {
+  const s = a.size;
+  // Light and shadow on the sand that is there, from the same side however the drill lies.
+  c.save();
+  c.rotate(-a.heading);
+  const cast = (x, y, r, color, stops) => {
+    const shade = c.createRadialGradient(s * x, s * y, 0, s * x, s * y, s * r);
+    for (const [at, alpha] of stops) shade.addColorStop(at, `rgba(${color},${alpha})`);
+    c.fillStyle = shade;
+    c.beginPath();
+    c.arc(s * x, s * y, s * r, 0, TAU);
+    c.fill();
+  };
+  cast(0.08, 0.1, 0.62, "48,38,24", [[0, 0], [0.5, 0.5], [0.78, 0.38], [1, 0]]);
+  cast(-0.06, -0.08, 0.48, "236,220,184", [[0, 0.62], [0.55, 0.42], [1, 0]]);
+  c.restore();
+  if (dice(a.id, 7) > 0.5) {
+    c.save();
+    // The sand lies around it unevenly.
+    c.beginPath();
+    for (let i = 0; i < 14; i++) {
+      const far = 0.82 + dice(a.id, 20 + i) * 0.36;
+      const turn = (i / 14) * TAU;
+      c.lineTo(s * (cos(turn) * 0.27 * far - 0.06), s * sin(turn) * 0.15 * far);
+    }
+    c.closePath();
+    c.lineJoin = "round";
+    c.strokeStyle = "rgba(92,76,52,0.35)";
+    c.lineWidth = s * 0.05;
+    c.stroke();
+    c.clip();
+    stamp(c, snail("whelk", variantOf("whelk", a.id)), s / 92);
+    c.restore();
+  }
+  speckle(c, a.id, 34, s * 0.46, "rgba(96,80,56,0.4)", s * 0.018);
+  speckle(c, a.id + 9, 26, s * 0.42, "rgba(246,236,210,0.5)", s * 0.016);
+  c.fillStyle = "#4f4433";
+  c.strokeStyle = "#cbbd9f";
+  c.lineWidth = s * 0.022;
+  c.beginPath();
+  c.ellipse(s * 0.4, 0, s * 0.024, s * 0.03, 0, 0, TAU);
+  c.fill();
+  c.stroke();
+}
+
 const variantOf = (kind, id) => Math.floor(dice(id, 1) * (SHELLS[kind] ?? WHELK).length);
 
 function mussel(state, variant) {
@@ -483,6 +532,7 @@ const draw = {
 
   whelk(c, a, scene) {
     c.rotate(a.heading);
+    if (a.doing === "winter") return dugIn(c, a);
     const s = a.size;
     if (a.doing !== "shut" && a.doing !== "rest") {
       c.fillStyle = "#d9d0bb";

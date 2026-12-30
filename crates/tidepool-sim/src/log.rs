@@ -28,6 +28,12 @@ pub enum What {
     Spawned,
     /// Rough water took this many mussels.
     Swept(u8),
+    /// Left because of the cold.
+    WentDeeper,
+    /// Into the sand, or a crevice, for the winter.
+    DugIn,
+    /// And out of it again.
+    WokeUp,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +77,7 @@ impl Event {
             What::Left if self.who.is_some_and(|w| w.kind.is_bird()) => 0,
             What::Came | What::Left | What::Ate | What::Chased => 1,
             What::GullLooked | What::Swept(_) | What::Starved | What::HeldOn => 1,
-            What::Leapt => 1,
+            What::Leapt | What::WentDeeper | What::DugIn | What::WokeUp => 1,
             What::Spawned => 2,
             What::Began | What::Moved | What::Molted | What::Clawed => 2,
             What::GullTook | What::Split | What::Nibbled | What::Laid => 2,
@@ -186,6 +192,19 @@ impl Event {
                 "All the cauliflower corals released their eggs at once, soon after sunrise.".into()
             }
             What::Starved => format!("{who} starved."),
+            What::WentDeeper => {
+                format!("{who} left for deeper water, because it's getting cold here.")
+            }
+            What::DugIn if kind == Some(Kind::Dogwhelk) => {
+                format!("{who} settled in a crevice for the winter.")
+            }
+            What::DugIn => format!("{who} dug into the sand for the winter."),
+            What::WokeUp if kind == Some(Kind::Dogwhelk) => {
+                format!("{who} left its crevice, now that the water is warmer.")
+            }
+            What::WokeUp => {
+                format!("{who} came out of the sand, now that the water is warmer.")
+            }
             What::Swept(1) => "Rough water tore a mussel off the rock.".into(),
             What::Swept(n) => format!("Rough water tore {n} mussels off the rock."),
         };

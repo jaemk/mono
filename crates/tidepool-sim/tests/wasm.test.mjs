@@ -254,8 +254,8 @@ test("a page can start before its chapter", async (t) => {
   ])
     assert.throws(() => sim.plan({ ...base, ...other }), /can't be read/, JSON.stringify(Object.keys(other)));
   assert.equal(sim.fingerprint(), before);
-  assert.equal(sim.follows({ needs: VERSION, simulation: 3 }), true);
-  for (const row of [{ needs: VERSION + 1 }, { needs: VERSION, simulation: 4 }]) assert.equal(sim.follows(row), false);
+  assert.equal(sim.follows({ needs: VERSION, simulation: 4 }), true);
+  for (const row of [{ needs: VERSION + 1 }, { needs: VERSION, simulation: 5 }]) assert.equal(sim.follows(row), false);
 });
 
 test("the wasm does not say where it was built", () => {

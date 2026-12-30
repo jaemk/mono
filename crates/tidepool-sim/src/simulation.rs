@@ -13,7 +13,7 @@
 
 /// What this build can do. It goes up with every simulation, kind, or number that an older one
 /// does not have. Checkpoints, rules, and readings that use one say so in `needs`.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 const DAY: f64 = 86_400.0;
 
@@ -48,9 +48,14 @@ pub struct Logic {
     /// Whether `Trait::Stays` is in days. It was how often an animal could leave while it did
     /// certain things, so most stayed for far longer. The first numbers differ too.
     pub(crate) stays_in_days: bool,
+    /// Whether those that mind the cold go out to deeper water in it, dig in, or gather in crevices,
+    /// see `world::winter`, and whether lumpfish leave water that is too warm. Before, only fewer came.
+    pub(crate) winters: bool,
+    /// Which set of `Rules::built_in` counts as long as there are no others.
+    pub(crate) first_numbers: usize,
 }
 
-static LOGIC: [Logic; 3] = [
+static LOGIC: [Logic; 4] = [
     // From 9 December 2026, when each new moon began another pool.
     Logic {
         needs: 1,
@@ -66,6 +71,8 @@ static LOGIC: [Logic; 3] = [
         slow_flight: false,
         looks_ahead: false,
         stays_in_days: false,
+        winters: false,
+        first_numbers: 0,
     },
     // Since pools go on. With an end to how long readings count, a page needs only those from
     // shortly before the checkpoint it starts at.
@@ -83,6 +90,8 @@ static LOGIC: [Logic; 3] = [
         slow_flight: false,
         looks_ahead: false,
         stays_in_days: false,
+        winters: false,
+        first_numbers: 0,
     },
     // Since animals leave after as long as the rules say, and with some faults less.
     Logic {
@@ -99,6 +108,26 @@ static LOGIC: [Logic; 3] = [
         slow_flight: true,
         looks_ahead: true,
         stays_in_days: true,
+        winters: false,
+        first_numbers: 1,
+    },
+    // Since animals get ready for the winter.
+    Logic {
+        needs: 7,
+        names_once: true,
+        readings_last: 3.0 * DAY,
+        full_size: Some((0.7, 1.1)),
+        husks_stay_in: true,
+        eaten_once: true,
+        looks_again: true,
+        lets_be: true,
+        rests: true,
+        flees_nearest: true,
+        slow_flight: true,
+        looks_ahead: true,
+        stays_in_days: true,
+        winters: true,
+        first_numbers: 2,
     },
 ];
 
