@@ -102,6 +102,17 @@ async fn main() {
         None
     };
 
+    let herring_config = herring::Config::load();
+    let herring_state = if herring_config.enabled {
+        herring::service::init(herring_config)
+            .await
+            .inspect_err(|e| tracing::error!("the stream has no measurements: {e}"))
+            .ok()
+    } else {
+        tracing::info!("herring disabled (HERRING_ENABLED != true), skipping initialization");
+        None
+    };
+
     let state = AppState {
         spot_state,
         paste_state,
@@ -110,6 +121,7 @@ async fn main() {
         nod_state: nod_state.clone(),
         threeway_state,
         tidepool_state,
+        herring_state,
     };
     let sites = state.sites();
     if migrate_only {

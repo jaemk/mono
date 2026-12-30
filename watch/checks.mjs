@@ -18,7 +18,7 @@ export const PAGES = [
   "https://strata.kominick.com/",
 ];
 /** The sites that keep something. */
-export const SITES = ["komino", "nod", "paste", "spot", "threeway", "tidepool"];
+export const SITES = ["komino", "nod", "paste", "spot", "threeway", "tidepool", "herring"];
 /** A primary and a replica. */
 export const DB_MACHINES = 2;
 
@@ -34,7 +34,7 @@ export const MOST_BEHIND = 256 * 2 ** 20;
 export const MOST_CONNECTIONS = 0.8;
 /**
  * The most seconds since a piece of the log was last put in the backup. Nothing is while nothing is written,
- * and tidepool writes once an hour.
+ * and tidepool and herring write once an hour.
  */
 export const MOST_ARCHIVE_AGE = 2 * 60 * 60;
 /** The most hours since the last good backup began. */

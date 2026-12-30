@@ -15,7 +15,7 @@ connected and keeps nobody out.
 ### DB-5
 The sites use the cluster's direct address and not its pooler: advisory locks, `LISTEN`, and statement
 timeouts belong to a session. Postgres takes 112 connections and needs about 20 itself; a machine's
-pools and dedicated connections are at most 34. A pool replaces a connection after 10 minutes and
+pools and dedicated connections are at most 36. A pool replaces a connection after 10 minutes and
 closes one that nothing used for 5, before Fly's proxy does.
 
 ### DB-7
@@ -36,13 +36,13 @@ with that too. When the command fails, nothing is replaced. A site whose databas
 migrations from the first machine that starts once it is back.
 
 A site that isn't open answers 503 with `Retry-After`: a page that says "Back soon" and loads itself again,
-or JSON with `code` and `message` for what doesn't ask for html. threeway and tidepool still give their
+or JSON with `code` and `message` for what doesn't ask for html. threeway, tidepool, and herring still give their
 files, and answer so only where they need the database. The program tries again every five seconds, and opens
 the site when it works. Sites without a database don't notice.
 
 A database that answers but turns the site down (its user, password, or name is wrong), or a migration that
 fails, three times in a row, is no passing trouble. The program ends then, so a release that breaks a site
-fails and the old one stays. threeway and tidepool are never needed: they stay shut, and are tried again
+fails and the old one stays. threeway, tidepool, and herring are never needed: they stay shut, and are tried again
 every minute.
 
 ## Backups

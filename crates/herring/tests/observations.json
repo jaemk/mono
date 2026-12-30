@@ -1,0 +1,7 @@
+{
+  "features": [
+    {"properties": {"timestamp": "2026-12-29T16:56:00+00:00", "textDescription": "Light Snow", "windSpeed": {"unitCode": "wmoUnit:km_h-1", "value": 18.72}, "cloudLayers": [{"amount": "OVC", "base": {"value": 600}}]}},
+    {"properties": {"timestamp": "2026-12-29T16:35:00+00:00", "textDescription": "", "windSpeed": {"unitCode": "wmoUnit:km_h-1", "value": null}, "cloudLayers": []}},
+    {"properties": {"timestamp": "2026-12-29T15:56:00+00:00", "textDescription": "Overcast", "windSpeed": {"unitCode": "wmoUnit:km_h-1", "value": 14.4}, "cloudLayers": [{"amount": "BKN"}]}}
+  ]
+}
