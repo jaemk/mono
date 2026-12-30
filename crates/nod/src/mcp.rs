@@ -12,7 +12,7 @@ use crate::goals::{self, Goal};
 use crate::handlers::QuietRequest;
 use crate::hearing::{self, Hearing};
 use crate::items::{Item, MAX_ITEMS};
-use crate::purchases::{self, Correction, SmallBuy, SmallEdit, SMALL_DAYS};
+use crate::purchases::{self, Correction, Record, SmallBuy, SmallEdit, LOG_DAYS};
 use crate::requests::{self, Bought, Decision, Draft, Worth, CHECKED, PARK_DAYS, USES};
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
@@ -396,7 +396,7 @@ fn want_id_only() -> (Value, &'static [&'static str]) {
     )
 }
 
-const TOOLS: [Tool; 50] = [
+const TOOLS: [Tool; 52] = [
     Tool {
         name: "overview",
         title: "See what's open",
@@ -419,7 +419,7 @@ const TOOLS: [Tool; 50] = [
         takes: || {
             (
                 json!({ "who": who_arg(), "find": text_arg("Words that the title has"),
-                        "outcome": one_of(&summary::OUTCOMES, "Only the requests that ended so (refused is a no, expired an approval not used in time), or only small buys"),
+                        "outcome": one_of(&summary::OUTCOMES, "Only the requests that ended so (refused is a no, expired an approval not used in time), only what was bought without asking (unasked), or only small buys"),
                         "skip": { "type": "integer", "description": "How many of the newest of each kind to leave out, to see older ones: 30, then 60, and so on" } }),
                 &[],
             )
@@ -428,7 +428,7 @@ const TOOLS: [Tool; 50] = [
     Tool {
         name: "stats",
         title: "See stats",
-        about: "The last 12 months of the member or their partner: for each, what was bought, small buys, what was asked for but not spent, and how many requests were approved, refused, withdrawn, or expired; and for each category what was spent and the average \"worth it?\" rating.",
+        about: "The last 12 months of the member or their partner: for each, what was bought, small buys, what was asked for but not spent, and how many requests were approved, refused, withdrawn, or expired, and how much was bought without asking (unasked); and for each category what was spent and the average \"worth it?\" rating.",
         does: Does::Reads,
         takes: || (json!({ "who": who_arg() }), &[]),
     },
@@ -602,9 +602,49 @@ const TOOLS: [Tool; 50] = [
     Tool {
         name: "mark_not_bought",
         title: "Mark as not bought",
-        about: "Take back marking something bought within the last 24 hours, by mark_bought or buy_for_partner. To give up an approved request that wasn't bought, use withdraw_request.",
+        about: "Take back marking something bought within the last 24 hours, by mark_bought or buy_for_partner. What record_purchase or add_subscription added is removed. To give up an approved request that wasn't bought, use withdraw_request.",
         does: Does::Changes,
         takes: id_only,
+    },
+    Tool {
+        name: "record_purchase",
+        title: "Record something bought without asking",
+        about: "Say that the member already bought something over their ask-over amount without asking for it first, only when they said so. It counts as spent, and their partner is told that it wasn't asked for. What isn't bought yet is for ask_for, and what cost their ask-over amount or less for log_small_buy. mark_not_bought takes it back for 24 hours.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "title": text_arg("What it is, in a few words, at most 120 characters"),
+                    "price": dollars_arg("What it cost"),
+                    "category": category_arg(),
+                    "bought_on": day_arg(&format!("The day it was bought, if not today, at most {LOG_DAYS} days ago")),
+                    "why": text_arg("What the member wants to tell their partner about it, at most 500 characters"),
+                    "link": text_arg("The shop's page for it, starting with https://"),
+                    "want_id": { "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" },
+                }),
+                &["title", "price", "category"],
+            )
+        },
+    },
+    Tool {
+        name: "add_subscription",
+        title: "Add a subscription they already have",
+        about: "Add a subscription that the member already has, which needs no asking, so that its payments count from the next one on. Their partner is told. A new one is for ask_for. mark_not_bought takes it back for 24 hours.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "title": text_arg("What it is, in a few words, at most 120 characters"),
+                    "price": dollars_arg("What one payment costs"),
+                    "every": every_arg("How often it's paid"),
+                    "renews_on": day_arg("Its next payment, after today and within a year"),
+                    "category": category_arg(),
+                    "why": text_arg("What the member wants to tell their partner about it, at most 500 characters"),
+                    "link": text_arg("Its page, starting with https://"),
+                }),
+                &["title", "price", "every", "renews_on", "category"],
+            )
+        },
     },
     Tool {
         name: "correct_purchase",
@@ -616,7 +656,7 @@ const TOOLS: [Tool; 50] = [
                 json!({
                     "id": id_arg(),
                     "price": dollars_arg("What it cost"),
-                    "bought_on": day_arg("The day it was bought, from the day it was asked for until today"),
+                    "bought_on": day_arg(&format!("The day it was bought, from the day it was asked for until today. One bought without asking can be from {LOG_DAYS} days before it was recorded")),
                 }),
                 &["id"],
             )
@@ -766,7 +806,7 @@ const TOOLS: [Tool; 50] = [
                     "title": text_arg("What it is"),
                     "price": dollars_arg("What it cost"),
                     "category": category_arg(),
-                    "bought_on": day_arg(&format!("The day it was bought, if not today, at most {SMALL_DAYS} days ago")),
+                    "bought_on": day_arg(&format!("The day it was bought, if not today, at most {LOG_DAYS} days ago")),
                     "want_id": { "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" },
                 }),
                 &["title", "price", "category"],
@@ -785,7 +825,7 @@ const TOOLS: [Tool; 50] = [
                     "title": text_arg("What it is"),
                     "price": dollars_arg("What it cost"),
                     "category": category_arg(),
-                    "bought_on": day_arg(&format!("The day it was bought, at most {SMALL_DAYS} days ago")),
+                    "bought_on": day_arg(&format!("The day it was bought, at most {LOG_DAYS} days ago")),
                 }),
                 &["id"],
             )
@@ -1173,6 +1213,30 @@ struct BoughtArgs {
     bought_on: Option<String>,
     return_by: Option<String>,
     first_on: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordArgs {
+    title: String,
+    price: f64,
+    category: String,
+    bought_on: Option<String>,
+    why: Option<String>,
+    link: Option<String>,
+    want_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddSubscriptionArgs {
+    title: String,
+    price: f64,
+    every: String,
+    renews_on: String,
+    category: String,
+    why: Option<String>,
+    link: Option<String>,
 }
 
 /// Of `correct_purchase` and `buy_for_partner`.
@@ -1642,6 +1706,37 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             requests::bought(db, me, a.id, &bought).await?;
             a.id
         }
+        "record_purchase" => {
+            let a: RecordArgs = args(a)?;
+            let bought = Record {
+                title: a.title,
+                price_cents: cents(a.price)?,
+                every: None,
+                category: a.category,
+                link: a.link,
+                why: a.why,
+                bought_on: a.bought_on,
+                next_on: None,
+            };
+            purchases::record(db, me, &bought, a.want_id).await?
+        }
+        "add_subscription" => {
+            let a: AddSubscriptionArgs = args(a)?;
+            if a.every == "once" {
+                return Err(ApiError::invalid("every must be month or year"));
+            }
+            let had = Record {
+                title: a.title,
+                price_cents: cents(a.price)?,
+                every: Some(a.every),
+                category: a.category,
+                link: a.link,
+                why: a.why,
+                bought_on: None,
+                next_on: Some(a.renews_on),
+            };
+            purchases::record(db, me, &had, None).await?
+        }
         "correct_purchase" => {
             let a: PaidArgs = args(a)?;
             if a.price.is_none() && a.bought_on.is_none() {
@@ -1683,7 +1778,12 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
                 "withdraw_request" => requests::withdraw(db, me, id).await?,
                 "undo_decision" => requests::reopen(db, me, id).await?,
                 "skip_wait" => requests::skip_wait(db, me, id).await?,
-                "mark_not_bought" => requests::not_bought(db, me, id).await?,
+                "mark_not_bought" => {
+                    if !requests::not_bought(db, me, id).await? {
+                        state.kick();
+                        return Ok(json!({ "removed": id }));
+                    }
+                }
                 "mark_returned" => requests::returned(db, me, id).await?,
                 "nudge" => requests::nudge(db, me, id).await?,
                 "mark_not_cancelled" => subs::resume(db, me, id).await?,
@@ -1862,7 +1962,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 /// The fields of a request worth an agent's reading. A gift mark isn't one,
 /// as the requester could hear of it from a comment (NOD-25): only
 /// `gift_ideas` has those.
-const SHOWN: [&str; 43] = [
+const SHOWN: [&str; 44] = [
     "id",
     "version",
     "requester",
@@ -1887,6 +1987,7 @@ const SHOWN: [&str; 43] = [
     "approval_ends",
     "parked_until",
     "bought_at",
+    "unasked",
     "actual_cents",
     "buyer",
     "ended_at",
@@ -2125,6 +2226,7 @@ async fn overview(state: &State, me: &Me) -> Result<Value> {
     out["to_decide"] = of("decide");
     out["partner_cooling"] = of("sleeping");
     out["decided_lately"] = of("decided");
+    out["partner_bought_without_asking"] = of("partner_unasked");
     out["partner_subscriptions"] = of("partner_subs");
     Ok(out)
 }
@@ -2142,7 +2244,8 @@ fn payments_out(p: &Value) -> Value {
                 _ => "purchase",
             };
             json!({ "what": kind, "id": x["id"], "title": x["title"], "category": x["category"],
-                    "amount_cents": x["cents"], "at": x["at"], "for": x["for"] })
+                    "amount_cents": x["cents"], "at": x["at"], "for": x["for"],
+                    "without_asking": x["unasked"] })
         })
         .collect();
     plain(json!({
@@ -2257,7 +2360,7 @@ mod tests {
 
     /// What the pages can do through the api, and the tools that do the same
     /// (NOD-69).
-    const SAME: [(&str, &[&str]); 50] = [
+    const SAME: [(&str, &[&str]); 51] = [
         ("household/tz", &["set_time_zone"]),
         ("hearing", &["notification_settings"]),
         ("hearing/quiet", &["set_quiet_hours"]),
@@ -2266,6 +2369,7 @@ mod tests {
         ("categories", &["change_categories"]),
         ("home", &["overview"]),
         ("requests", &["ask_for"]),
+        ("requests/record", &["record_purchase", "add_subscription"]),
         ("requests/{id}", &["get_request"]),
         ("requests/{id}/edit", &["edit_request"]),
         ("requests/{id}/withdraw", &["withdraw_request"]),

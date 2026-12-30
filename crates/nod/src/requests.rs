@@ -234,6 +234,8 @@ pub(crate) use parked_until;
 /// (NOD-61). `waits_for_no_buy` is true when it waits for the requester's
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
 /// `items` is what it's for when that's more than one thing, or null (NOD-84).
+/// `unasked` is true of what was bought without asking (NOD-91), and of a
+/// subscription they already had (NOD-92).
 /// `decided_by` is who said yes or no last. `todos` is what had to be done
 /// first, or null, and `todo_check` whether the approver checks it (NOD-79).
 /// `version` is another one after each edit, for a yes to say what it is to
@@ -247,8 +249,8 @@ pub const REQUEST_JSON: &str = concat!(
     'version', ",
     version!(),
     ",
-    'link', r.link, 'why', r.why, 'replaces', r.replaces, 'use', r.use_freq,
-    'checked', r.checked_used, 'state', r.state, 'asked_at', r.asked_at,
+    'link', r.link, 'why', nullif(r.why, ''), 'replaces', r.replaces,
+    'use', nullif(r.use_freq, ''), 'checked', nullif(r.checked_used, ''), 'state', r.state, 'asked_at', r.asked_at,
     'decide_after', r.decide_after, 'approved_cents', r.approved_cents,
     'approval_ends', r.approval_ends, 'parked_until', ",
     parked_until!(),
@@ -296,6 +298,7 @@ pub const REQUEST_JSON: &str = concat!(
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
     || jsonb_build_object('buyer_id', r.buyer_id, 'items', r.items,
     'return_by', r.return_by, 'return_due', r.return_due,
+    'unasked', CASE WHEN r.unasked THEN true END,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
     'todos', (SELECT jsonb_agg(jsonb_build_object('id', t.id, 'what', t.what,
@@ -347,6 +350,8 @@ pub struct Req {
     has_next: bool,
     /// Whether the approver checks that its to-dos are done (NOD-79).
     pub todo_check: bool,
+    /// Recorded without asking for it (NOD-91, NOD-92).
+    pub unasked: bool,
 }
 
 impl Req {
@@ -416,6 +421,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         worth_rating: row.get("worth_rating"),
         has_next: row.get("has_next"),
         todo_check: row.get("todo_check"),
+        unasked: row.get("unasked"),
     })
 }
 
@@ -467,7 +473,7 @@ pub fn buyer_only(r: &Req, me: &Me) -> Result<()> {
 }
 
 /// `400 small` for a price that needs no request (NOD-20).
-fn too_small(ask_over: i64) -> ApiError {
+pub fn too_small(ask_over: i64) -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
         "small",
@@ -614,6 +620,24 @@ pub fn waiting_note(
     }
 }
 
+/// `409 full` for one who asked for, or recorded, as much since yesterday as
+/// one may (NOD-72).
+pub async fn room_today(conn: &mut PgConnection, me: &Me) -> Result<()> {
+    let today: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM requests
+         WHERE requester_id = $1 AND asked_at > now() - interval '1 day'",
+    )
+    .bind(me.id())
+    .fetch_one(&mut *conn)
+    .await?;
+    if today >= MAX_ASKS_A_DAY {
+        return Err(full(
+            "you've asked for a lot since yesterday; try again tomorrow",
+        ));
+    }
+    Ok(())
+}
+
 /// Insert a request from `me` with `wait_hours` of cooling off, or until the
 /// no-buy that holds it is over (NOD-74), returning its id. A gift mark on
 /// `prior` carries over (NOD-25).
@@ -625,10 +649,9 @@ async fn insert(
     hold: Option<Hold>,
     prior: Option<i64>,
 ) -> Result<i64> {
-    let (open, today): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE state IN ('cooling', 'waiting', 'todo', 'parked', 'approved')),
-             count(*) FILTER (WHERE asked_at > now() - interval '1 day')
-         FROM requests WHERE requester_id = $1",
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM requests
+         WHERE requester_id = $1 AND state IN ('cooling', 'waiting', 'todo', 'parked', 'approved')",
     )
     .bind(me.id())
     .fetch_one(&mut *conn)
@@ -638,11 +661,7 @@ async fn insert(
             "you have too many open requests; withdraw some you don't need",
         ));
     }
-    if today >= MAX_ASKS_A_DAY {
-        return Err(full(
-            "you've asked for a lot since yesterday; try again tomorrow",
-        ));
-    }
+    room_today(conn, me).await?;
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
@@ -699,7 +718,7 @@ async fn insert(
 
 /// Minutes in which the very same ask is the same one, sent again by a phone
 /// that never heard the first was saved.
-const SAME_ASK_MINUTES: i32 = 5;
+pub const SAME_ASK_MINUTES: i32 = 5;
 
 /// The open request `me` just made with exactly `d`'s answers, if any.
 async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Option<i64>> {
@@ -1475,16 +1494,31 @@ pub async fn buy_for(
     Ok(())
 }
 
+/// `409` for undoing a purchase once [`UNBUY_HOURS`] have passed.
+pub fn too_late(r: &Req) -> ApiError {
+    ApiError::conflict(match (r.every, r.unasked) {
+        (Some(_), true) => "that was added over a day ago; mark it cancelled instead",
+        (Some(_), false) => "that was marked started over a day ago; mark it cancelled instead",
+        (None, _) => "that was marked bought over a day ago; mark it returned instead",
+    })
+}
+
 /// Unmark a request marked bought by mistake within the last
 /// [`UNBUY_HOURS`] (NOD-46): it is approved again, for at least a day more.
 /// One bought for the requester before it was approved goes back to where it
-/// was (NOD-59).
-pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+/// was (NOD-59), and one that was never asked for is removed: whether there is
+/// still a request.
+pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<bool> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     buyer_only(&r, me)?;
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
+    }
+    if r.unasked {
+        purchases::unrecord(&mut tx, me, &r).await?;
+        tx.commit().await?;
+        return Ok(false);
     }
     if r.every.is_some() || r.prior {
         subs::restore_replaced(&mut tx, me, id).await?;
@@ -1507,11 +1541,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .await?
     .rows_affected();
     if done == 0 {
-        return Err(ApiError::conflict(if r.every.is_some() {
-            "that was marked started over a day ago; mark it cancelled instead"
-        } else {
-            "that was marked bought over a day ago; mark it returned instead"
-        }));
+        return Err(too_late(&r));
     }
     event(&mut tx, id, Some(me), "not_bought", json!({})).await?;
     if let Some(partner) = &me.partner {
@@ -1528,7 +1558,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Whether `me` may do what `flag` of [`REQUEST_JSON`] says, so an action

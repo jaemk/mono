@@ -16,7 +16,7 @@ use crate::{accounts, agents, email, export, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1), as is the first page
 /// to someone signed in.
-const PAGES: [&str; 19] = [
+const PAGES: [&str; 20] = [
     "/sign-in",
     "/start",
     "/recover",
@@ -26,6 +26,7 @@ const PAGES: [&str; 19] = [
     "/history",
     "/stats",
     "/spent",
+    "/bought",
     "/gifts",
     "/goal",
     "/no-buy",
@@ -118,6 +119,7 @@ where
         .route("/api/categories", post(handlers::change_categories))
         .route("/api/home", get(handlers::home))
         .route("/api/requests", post(handlers::create_request))
+        .route("/api/requests/record", post(handlers::record))
         .route("/api/requests/{id}", get(handlers::get_request))
         .route("/api/requests/{id}/edit", post(handlers::edit_request))
         .route("/api/requests/{id}/withdraw", post(handlers::withdraw))

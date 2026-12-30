@@ -160,9 +160,52 @@ pub fn picked_day(raw: &str, today: Date, what: &str) -> Result<Date> {
     Ok(day)
 }
 
+/// The day of the next payment, as the member picked it.
+pub fn next_day(me: &Me, raw: &str) -> Result<Date> {
+    picked_day(raw, today(me), NEXT_PAYMENT)
+}
+
 /// Today where the household is.
 pub fn today(me: &Me) -> Date {
     Timestamp::now().to_zoned_datetime(me.time_zone()).date()
+}
+
+/// Set what subscription `id` is paid next, the day of it, the day of the
+/// month it goes by, and when "still using it?" is asked.
+async fn schedule(
+    conn: &mut PgConnection,
+    id: i64,
+    cents: i64,
+    renews_on: Date,
+    anchor: i8,
+    check_on: Date,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE requests SET renews_on = $2, renew_day = $3, renew_cents = $4, check_on = $5,
+             check_due = false, cancelled_at = NULL
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(renews_on.to_sqlx())
+    .bind(i32::from(anchor))
+    .bind(cents)
+    .bind(check_on.to_sqlx())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Go on with a subscription they already had, next paid on `day` (NOD-92).
+pub async fn carry_on(
+    conn: &mut PgConnection,
+    me: &Me,
+    id: i64,
+    every: Every,
+    cents: i64,
+    day: Date,
+) -> Result<()> {
+    let check_on = next_check(every, day, day.day(), today(me))?;
+    schedule(conn, id, cents, day, day.day(), check_on).await
 }
 
 /// Start a subscription just marked bought, at `cents` a payment. With
@@ -179,7 +222,7 @@ pub async fn start(
     let today = today(me);
     let first = first_on
         .filter(|d| !d.trim().is_empty())
-        .map(|d| picked_day(d, today, NEXT_PAYMENT))
+        .map(|d| next_day(me, d))
         .transpose()?;
     let anchor = first.unwrap_or(today).day();
     let renews_on = match first {
@@ -190,20 +233,13 @@ pub async fn start(
         Some(day) => first_check(every, day, today)?,
         None => next_check(every, renews_on, anchor, today)?,
     };
-    sqlx::query(
-        "UPDATE requests SET renews_on = $2, renew_day = $3, renew_cents = $4, check_on = $5,
-             check_due = false, cancelled_at = NULL,
-             actual_cents = CASE WHEN $6 THEN 0 ELSE actual_cents END
-         WHERE id = $1",
-    )
-    .bind(r.id)
-    .bind(renews_on.to_sqlx())
-    .bind(i32::from(anchor))
-    .bind(cents)
-    .bind(check_on.to_sqlx())
-    .bind(first.is_some())
-    .execute(&mut *conn)
-    .await?;
+    schedule(conn, r.id, cents, renews_on, anchor, check_on).await?;
+    if first.is_some() {
+        sqlx::query("UPDATE requests SET actual_cents = 0 WHERE id = $1")
+            .bind(r.id)
+            .execute(&mut *conn)
+            .await?;
+    }
     Ok(first)
 }
 
@@ -285,7 +321,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
     let mut tx = db.begin().await?;
     let (r, every) = lock_active(&mut tx, me, id).await?;
     let row = sqlx::query(
-        "SELECT renews_on, renew_cents, actual_cents = 0
+        "SELECT renews_on, renew_cents, actual_cents = 0 AND NOT unasked
              AND NOT EXISTS (SELECT 1 FROM renewals p WHERE p.request_id = r.id) AS trial
          FROM requests r WHERE id = $1",
     )
@@ -296,7 +332,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
     let old_price: i64 = row.get("renew_cents");
     let day = match c.renews_on.as_deref().filter(|d| !d.trim().is_empty()) {
         // the day it has may be today, about to be paid
-        Some(d) if d.trim() != old_day.to_string() => picked_day(d, today(me), NEXT_PAYMENT)?,
+        Some(d) if d.trim() != old_day.to_string() => next_day(me, d)?,
         _ => old_day,
     };
     if day == old_day && price == old_price {
@@ -310,10 +346,14 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
             axum::http::StatusCode::CONFLICT,
             "over_slack",
             format!(
-                "{} is more than {}% over the approved {}; ask for it at the new price",
+                "{} is more than {}% over the {}; ask for it at the new price",
                 per(price, Some(every)),
                 slack.slack_pct,
-                dollars(approved)
+                if r.unasked {
+                    format!("{} it was added at", dollars(approved))
+                } else {
+                    format!("approved {}", dollars(approved))
+                }
             ),
         ));
     }

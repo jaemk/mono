@@ -86,15 +86,11 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
         Period::Month => month_bounds(now, &tz)?,
         Period::Year => year_bounds(now, &tz)?,
     };
-    let (bought, open): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM requests
-                 WHERE coalesce(buyer_id, requester_id) = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
-             + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
-             (SELECT count(*) FROM requests WHERE requester_id = $1 AND state = 'approved')",
+    let bought = bought(conn, member, start, end).await?.count;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM requests WHERE requester_id = $1 AND state = 'approved'",
     )
     .bind(member)
-    .bind(start.to_sqlx())
-    .bind(end.to_sqlx())
     .fetch_one(&mut *conn)
     .await?;
     Ok(json!({ "count": limit.count, "period": limit.period, "bought": bought, "open": open }))
@@ -104,22 +100,26 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
 /// subscription's renewals (NOD-55), and small buys. It is by who paid: the
 /// rating of a request bought for its requester (NOD-59) is theirs, in a row
 /// that cost them nothing. `id` is of the request, or of the small buy, and
-/// `asker` whose request it is.
+/// `asker` whose request it is. `unasked` is what was recorded without asking
+/// for it (NOD-91), and a subscription they already had is in a row that cost
+/// nothing too (NOD-92).
 const PAID_SQL: &str = "(
     SELECT coalesce(buyer_id, requester_id) AS member_id, 'bought' AS kind, actual_cents AS cents,
         bought_at AS at, category, every IS NOT NULL AS sub,
         CASE WHEN buyer_id IS NULL THEN worth_rating END AS rating,
-        id, title, requester_id AS asker
+        id, title, requester_id AS asker, unasked
     FROM requests WHERE state = 'bought'
     UNION ALL
-    SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating, id, title, requester_id
+    SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating, id, title, requester_id,
+        false
     FROM requests WHERE state = 'bought' AND buyer_id IS NOT NULL AND worth_rating IS NOT NULL
     UNION ALL
-    SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL, r.id, r.title, r.requester_id
+    SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL, r.id, r.title, r.requester_id,
+        false
     FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
     WHERE NOT p.voided
     UNION ALL
-    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id
+    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id, false
     FROM small_buys
 )";
 
@@ -144,31 +144,44 @@ pub async fn spent(
     Ok(cents)
 }
 
-/// How many purchases `member` made from `start` to `end` (NOD-39), and for
-/// how much, without what subscriptions renewed at.
+/// Purchases made in some time (NOD-39), without what subscriptions renewed
+/// at, or the ones they already had.
+pub struct Purchases {
+    pub count: i64,
+    /// How many of them weren't asked for and should have been (NOD-91).
+    pub unasked: i64,
+    pub cents: i64,
+}
+
+/// What `member` bought from `start` to `end`.
 pub async fn bought(
     conn: &mut PgConnection,
     member: i64,
     start: Timestamp,
     end: Timestamp,
-) -> Result<(i64, i64)> {
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*), coalesce(sum(x.cents), 0)::bigint
+) -> Result<Purchases> {
+    let (count, unasked, cents) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*), count(*) FILTER (WHERE x.unasked), coalesce(sum(x.cents), 0)::bigint
          FROM {PAID_SQL} x WHERE x.member_id = $1 AND x.at >= $2 AND x.at < $3
-             AND x.kind IN ('bought', 'small')"
+             AND x.kind IN ('bought', 'small') AND NOT (x.unasked AND x.sub)"
     )))
     .bind(member)
     .bind(start.to_sqlx())
     .bind(end.to_sqlx())
     .fetch_one(&mut *conn)
-    .await?)
+    .await?;
+    Ok(Purchases {
+        count,
+        unasked,
+        cents,
+    })
 }
 
 /// The SQL for kept money (NOD-23): ended refused, withdrawn, and expired
 /// requests that are the last of their chain, an expired one at its
-/// approved amount, and returned ones at what they cost. A subscription
-/// counts as a year of it (NOD-54). `$1` is the member, `$2` and `$3` the span
-/// of ending.
+/// approved amount, and returned ones at what they cost, but for what was
+/// never asked for (NOD-91). A subscription counts as a year of it (NOD-54).
+/// `$1` is the member, `$2` and `$3` the span of ending.
 const KEPT_SQL: &str = "(
     SELECT r.id, r.title, r.category, r.state, r.every, r.ended_at AS at, CASE r.state
             WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
@@ -176,7 +189,7 @@ const KEPT_SQL: &str = "(
             ELSE r.price_cents END * CASE r.every WHEN 'month' THEN 12 ELSE 1 END AS cents
     FROM requests r
     WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired', 'returned')
-        AND r.ended_at >= $2 AND r.ended_at < $3
+        AND r.ended_at >= $2 AND r.ended_at < $3 AND NOT r.unasked
         AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)
 )";
 
@@ -204,6 +217,8 @@ pub struct Recap {
     pub subs_cents: i64,
     /// Requests bought and small buys logged.
     pub buys: i64,
+    /// How many of them were bought without asking (NOD-91).
+    pub unasked: i64,
     pub kept_cents: i64,
     /// How many purchases were rated, and their average.
     pub rated: i64,
@@ -216,18 +231,14 @@ pub async fn recap(
     start: Timestamp,
     end: Timestamp,
 ) -> Result<Recap> {
-    let (buys, rated, rated_avg): (i64, i64, Option<f64>) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM requests
-                 WHERE coalesce(buyer_id, requester_id) = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
-             + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
-             w.n, w.avg
-         FROM (SELECT count(*) AS n, round(avg(r.worth_rating), 1)::float8 AS avg
-               FROM requests r
-               -- a rating changed since counts once, when it was first given
-               JOIN LATERAL (SELECT min(at) AS at FROM request_events
-                             WHERE request_id = r.id AND kind = 'worth') e ON true
-               WHERE r.requester_id = $1 AND r.state = 'bought' AND r.worth_rating IS NOT NULL
-                   AND e.at >= $2 AND e.at < $3) w",
+    let (rated, rated_avg): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT count(*), round(avg(r.worth_rating), 1)::float8
+         FROM requests r
+         -- a rating changed since counts once, when it was first given
+         JOIN LATERAL (SELECT min(at) AS at FROM request_events
+                       WHERE request_id = r.id AND kind = 'worth') e ON true
+         WHERE r.requester_id = $1 AND r.state = 'bought' AND r.worth_rating IS NOT NULL
+             AND e.at >= $2 AND e.at < $3",
     )
     .bind(member)
     .bind(start.to_sqlx())
@@ -235,10 +246,12 @@ pub async fn recap(
     .fetch_one(&mut *conn)
     .await?;
     let (spent_cents, subs_cents) = spent(conn, member, start, end).await?;
+    let bought = bought(conn, member, start, end).await?;
     Ok(Recap {
         spent_cents,
         subs_cents,
-        buys,
+        buys: bought.count,
+        unasked: bought.unasked,
         kept_cents: kept(conn, member, start, end).await?,
         rated,
         rated_avg,
@@ -250,10 +263,15 @@ impl Recap {
     /// with nothing in it.
     pub fn text(&self, month: &str) -> Option<(String, String)> {
         let mut parts = vec![];
+        let unasked = match self.unasked {
+            0 => String::new(),
+            1 if self.buys == 1 => ", without asking".to_string(),
+            n => format!(", {n} without asking"),
+        };
         match self.buys {
             0 => {}
-            1 => parts.push("1 purchase.".to_string()),
-            n => parts.push(format!("{n} purchases.")),
+            1 => parts.push(format!("1 purchase{unasked}.")),
+            n => parts.push(format!("{n} purchases{unasked}.")),
         }
         if self.subs_cents > 0 {
             parts.push(format!("{} on subscriptions.", dollars(self.subs_cents)));
@@ -395,8 +413,9 @@ async fn list(
 }
 
 /// What someone new to nod is told to begin with (NOD-71): when each of them
-/// asks the other, and whether the member has set the partner's rules. Null
-/// once they've asked for something, or a while after there are two of them.
+/// asks the other, whether the member has set the partner's rules, and whether
+/// they added a subscription they already had (NOD-92). Null once they've asked
+/// for something, or a while after there are two of them.
 async fn start(conn: &mut PgConnection, me: &Me) -> Result<Value> {
     let Some(partner) = &me.partner else {
         return Ok(Value::Null);
@@ -406,10 +425,12 @@ async fn start(conn: &mut PgConnection, me: &Me) -> Result<Value> {
              'ask_over_cents', mine.ask_over_cents,
              'partner_ask_over_cents', theirs.ask_over_cents,
              'rules_set', EXISTS (SELECT 1 FROM rule_changes c
-                 WHERE c.member_id = $2 AND c.changed_by = $1))
+                 WHERE c.member_id = $2 AND c.changed_by = $1),
+             'subs_added', EXISTS (SELECT 1 FROM requests r
+                 WHERE r.requester_id = $1 AND r.unasked AND r.every IS NOT NULL))
          FROM rules mine JOIN rules theirs ON theirs.member_id = $2
          WHERE mine.member_id = $1
-             AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.requester_id = $1)
+             AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.requester_id = $1 AND NOT r.unasked)
              AND (SELECT max(m.created) FROM members m WHERE m.id IN ($1, $2))
                  > now() - make_interval(days => $3)",
     )
@@ -536,6 +557,23 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         Some(p) => no_buy::load(&mut conn, me, p.id).await?,
         None => Value::Null,
     };
+    // what the partner bought without asking lately (NOD-91)
+    body["partner_unasked"] = match &me.partner {
+        Some(p) => {
+            list(
+                &mut conn,
+                me,
+                &format!(
+                    "r.unasked AND r.every IS NULL AND r.state = 'bought'
+                     AND r.asked_at > now() - make_interval(days => {DECIDED_DAYS})"
+                ),
+                "r.id DESC",
+                p.id,
+            )
+            .await?
+        }
+        None => json!([]),
+    };
     (body["partner_subs"], body["partner_buys"], body["decided"]) = match &me.partner {
         Some(p) => (
             subscriptions(&mut conn, me, p.id).await?,
@@ -580,15 +618,17 @@ pub struct Find {
 }
 
 /// The kinds of history that can be looked at alone: the states a request
-/// ends in, and small buys.
-pub const OUTCOMES: [&str; 6] = [
+/// ends in, what was bought without asking (NOD-91), and small buys.
+pub const OUTCOMES: [&str; 7] = [
     "bought",
+    UNASKED,
     "refused",
     "withdrawn",
     "expired",
     "returned",
     SMALL_BUYS,
 ];
+const UNASKED: &str = "unasked";
 const SMALL_BUYS: &str = "small_buys";
 
 impl Find {
@@ -666,7 +706,8 @@ async fn ended(
              SELECT q.id FROM requests q
              WHERE q.household_id = $2 AND q.{column} = $3 AND q.ended_at IS NOT NULL
                  AND q.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired')
-                 AND ($6::text IS NULL OR q.state = $6) AND {}
+                 AND ($6::text IS NULL OR q.state = $6
+                     OR ($6 = '{UNASKED}' AND q.unasked AND q.every IS NULL)) AND {}
              ORDER BY {} DESC, q.id DESC LIMIT $5)",
         ended_on!("r"),
         has_words(TITLES, 4),
@@ -751,26 +792,29 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
             .checked_add(1.month())?
             .to_zoned_datetime(tz.clone())?
             .timestamp();
-        let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH ended AS (SELECT q.state, {} AS at FROM requests q
+        let row: (i64, i64, i64, i64, i64, i64, i64) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "WITH ended AS (SELECT q.state, q.unasked, q.every, {} AS at FROM requests q
                  WHERE q.requester_id = $1 AND q.ended_at IS NOT NULL)
              SELECT
                  (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
                   WHERE member_id = $1 AND kind <> 'small' AND at >= $2 AND at < $3)::bigint,
                  (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
                   WHERE member_id = $1 AND kind = 'small' AND at >= $2 AND at < $3)::bigint,
-                 (SELECT count(*) FROM ended
-                      WHERE state IN ('bought', 'returned', 'expired') AND at >= $2 AND at < $3),
+                 (SELECT count(*) FROM ended WHERE state IN ('bought', 'returned', 'expired')
+                      AND NOT unasked AND at >= $2 AND at < $3),
                  (SELECT count(*) FROM ended WHERE state = 'refused' AND at >= $2 AND at < $3),
                  (SELECT count(*) FROM ended WHERE state = 'withdrawn' AND at >= $2 AND at < $3),
-                 (SELECT count(*) FROM ended WHERE state = 'expired' AND at >= $2 AND at < $3)",
-            ended_on!("q")
-        )))
-        .bind(member)
-        .bind(start.to_sqlx())
-        .bind(stop.to_sqlx())
-        .fetch_one(&mut *conn)
-        .await?;
+                 (SELECT count(*) FROM ended WHERE state = 'expired' AND at >= $2 AND at < $3),
+                 (SELECT count(*) FROM ended
+                      WHERE unasked AND every IS NULL AND at >= $2 AND at < $3)",
+                ended_on!("q")
+            )))
+            .bind(member)
+            .bind(start.to_sqlx())
+            .bind(stop.to_sqlx())
+            .fetch_one(&mut *conn)
+            .await?;
         let kept = kept(conn, member, start, stop).await?;
         months.push(json!({
             "month": m.strftime("%Y-%m").to_string(),
@@ -781,6 +825,7 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
             "refused": row.3,
             "withdrawn": row.4,
             "expired": row.5,
+            "unasked": row.6,
         }));
     }
     let start = first
@@ -897,6 +942,7 @@ pub async fn payments(db: &DbPool, member: i64, of: &Payments) -> Result<Value> 
              'payments', (SELECT coalesce(jsonb_agg(jsonb_build_object(
                  'kind', q.kind, 'id', q.id, 'title', q.title, 'category', q.category,
                  'cents', q.cents, 'at', q.at, 'sub', q.sub,
+                 'unasked', CASE WHEN q.unasked THEN true END,
                  'for', (SELECT m.name FROM members m WHERE m.id = q.asker AND m.id <> $1))
                  ORDER BY q.at DESC, q.kind, q.id DESC), '[]')
                  FROM (SELECT * FROM p ORDER BY at DESC, kind, id DESC LIMIT $5) q))"
@@ -1002,6 +1048,7 @@ mod tests {
             spent_cents: 18_550,
             subs_cents: 3_000,
             buys: 3,
+            unasked: 1,
             kept_cents: 124_000,
             rated: 2,
             rated_avg: Some(3.5),
@@ -1010,7 +1057,7 @@ mod tests {
             text(full),
             Some((
                 "Your March: $185.50 spent".to_string(),
-                "3 purchases. $30 on subscriptions. $1,240 asked for but not spent. You rated 2 buys 3.5 of 5 on average."
+                "3 purchases, 1 without asking. $30 on subscriptions. $1,240 asked for but not spent. You rated 2 buys 3.5 of 5 on average."
                     .to_string()
             ))
         );
@@ -1032,6 +1079,13 @@ mod tests {
             ..Recap::default()
         };
         assert_eq!(text(one).unwrap().1, "1 purchase.");
+        let unasked = Recap {
+            spent_cents: 90_000,
+            buys: 1,
+            unasked: 1,
+            ..Recap::default()
+        };
+        assert_eq!(text(unasked).unwrap().1, "1 purchase, without asking.");
     }
 
     #[test]

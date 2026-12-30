@@ -48,6 +48,7 @@ pub const TOPICS: [(&str, &str, &[&str]); 7] = [
         "purchases",
         &[
             "bought",
+            "recorded",
             "not_bought",
             "corrected",
             "returned",

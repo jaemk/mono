@@ -50,12 +50,13 @@ const LISTS: [List; 9] = [
         sql: "SELECT r.id, json_strip_nulls(json_build_object(
                   'id', r.id, 'title', r.title, 'state', r.state, 'price_cents', r.price_cents,
                   'every', r.every, 'category', r.category, 'link', r.link, 'items', r.items,
-                  'why', r.why,
-                  'replaces', r.replaces, 'use', r.use_freq, 'checked', r.checked_used,
+                  'why', nullif(r.why, ''), 'replaces', r.replaces,
+                  'use', nullif(r.use_freq, ''), 'checked', nullif(r.checked_used, ''),
                   'asked_again_from', r.prior_id, 'asked_at', r.asked_at,
                   'decide_after', r.decide_after, 'parked_until', r.parked_until,
                   'approved_cents', r.approved_cents, 'approval_ends', r.approval_ends,
                   'bought_at', r.bought_at, 'actual_cents', r.actual_cents,
+                  'without_asking', CASE WHEN r.unasked THEN true END,
                   'bought_by', (SELECT name FROM members WHERE id = r.buyer_id),
                   'return_by', r.return_by, 'renews_on', r.renews_on, 'renew_cents', r.renew_cents,
                   'cancelled_at', r.cancelled_at, 'worth_rating', r.worth_rating,
@@ -252,13 +253,16 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
 const CSV_ROWS: i64 = 500;
 
 /// What `$1` paid, the same payments that the stats count (NOD-36), after the
-/// one at `$2` that is `$4` of kind `$3`.
+/// one at `$2` that is `$4` of kind `$3`. A subscription they already had
+/// (NOD-92) has only the payments since.
 const PAID: &str = "SELECT x.at, x.kind, x.id, x.title, x.category, x.cents, x.who FROM (
-        SELECT r.bought_at AS at, 'bought' AS kind, r.id, r.title, r.category,
+        SELECT r.bought_at AS at,
+            CASE WHEN r.unasked THEN 'bought without asking' ELSE 'bought' END AS kind, r.id, r.title, r.category,
             r.actual_cents AS cents,
             CASE WHEN r.requester_id <> $1 THEN (SELECT name FROM members WHERE id = r.requester_id) END AS who
         FROM requests r
         WHERE r.household_id = $5 AND coalesce(r.buyer_id, r.requester_id) = $1 AND r.state = 'bought'
+            AND NOT (r.unasked AND r.every IS NOT NULL)
         UNION ALL
         SELECT p.at, 'subscription payment', p.id, r.title, r.category, p.cents, NULL
         FROM renewals p JOIN requests r ON r.id = p.request_id
