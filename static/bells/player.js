@@ -6,6 +6,8 @@ import { isMuffled } from "./touch.js";
 
 /** How far ahead of the audio clock blows are handed over, in seconds. */
 export const AHEAD_SHOWN = 1.5;
+/** The same when the visitor rings a bell, who has to know in time when to pull. */
+export const AHEAD_HAND = 2.5;
 /** A hidden page is woken by its timers only about once a minute. */
 export const AHEAD_HIDDEN = 75;
 /** A blow that strikes again fades out over this long. */
@@ -267,13 +269,14 @@ export class Strikes {
  * which is not struck here.
  */
 export class Ringing {
-  constructor(sounder, source, touch, { hand = null, shown = () => !document.hidden, muffle = true } = {}) {
+  constructor(sounder, source, touch, { hand = null, shown = () => !document.hidden, muffle = true, ahead = AHEAD_SHOWN } = {}) {
     this.sounder = sounder;
     this.source = source;
     this.touch = touch;
     this.hand = hand;
     this.shown = shown;
     this.muffle = muffle;
+    this.ahead = ahead;
     /** Every blow handed over, in order. */
     this.blows = [];
     /** The blows of each bell, for the ropes. */
@@ -298,7 +301,7 @@ export class Ringing {
   /** Hands over what is due: whole pulls that start within the time that is looked ahead. */
   tick() {
     if (this.stopped) return;
-    const ahead = this.shown() ? AHEAD_SHOWN : AHEAD_HIDDEN;
+    const ahead = this.shown() ? this.ahead : AHEAD_HIDDEN;
     const out = this.source.take(this.sounder.now() + ahead);
     for (const pull of out) {
       for (const blow of pull.blows) this.add(blow);

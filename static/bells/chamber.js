@@ -87,8 +87,9 @@ export class Chamber {
     this.back = null;
     this.backKey = "";
     this.stackedQuery = window.matchMedia("(max-width: 999px)");
-    /** The x of each rope on the last draw, for pressing it. */
+    /** The x of each rope on the last draw, for pressing it, and where each bell was. */
     this.ropes = [];
+    this.swings = [];
   }
 
   resize() {
@@ -127,7 +128,9 @@ export class Chamber {
 
   /**
    * Draws the tower. `state`: `n`, `follow` (the bell followed), `byBell` (the blows of each
-   * bell), `t` (the time that can be heard), `reduced`, `hour`.
+   * bell), `t` (the time that can be heard), `reduced`, `hour`, and for a bell that the visitor
+   * rings `hand`: `bell`, its `strokes`, whether the rope is `held`, and `say` and `fill` as
+   * `Ringer.cue` gives them.
    */
   draw(state) {
     if (!this.resize()) return;
@@ -140,7 +143,7 @@ export class Chamber {
     this.ropes = p.ropes.map((slot) => slot.x);
     const bells = p.ropes.map((slot, i) => {
       const bell = i + 1;
-      const blows = state.byBell.get(bell) ?? [];
+      const blows = (state.hand?.bell === bell ? state.hand.strokes : state.byBell.get(bell)) ?? [];
       const struck = lastBefore(blows, state.t);
       return {
         slot,
@@ -150,9 +153,11 @@ export class Chamber {
         mark: bell === 1 ? RED : bell === state.follow ? BLUE : null,
       };
     });
+    this.swings = bells.map((b) => b.swing);
     for (const b of bells) if (b.lit) glow(ctx, b, p);
     for (const b of bells) bellOnWheel(ctx, b, p, sky);
     for (const b of [...bells].sort((a, c) => a.slot.depth - c.slot.depth)) rope(ctx, b, p);
+    if (state.hand && !state.reduced) hold(ctx, bells[state.hand.bell - 1], p, state.hand);
     for (const b of bells) plate(ctx, b, p);
   }
 }
@@ -259,17 +264,67 @@ function bellOnWheel(g, { slot, bell, swing, lit }, p, sky) {
   g.restore();
 }
 
-/** One rope, from the beam to the end of its tail, and its shadow on the wall. */
-function rope(g, { slot, swing }, p) {
+/** Where a rope hangs: the top of its sally, the lengths of the sally and the tail, how thick they are. */
+function hang({ slot, swing }, p) {
   const scale = 0.84 + 0.16 * slot.depth;
   const unit = p.unit * scale;
   const foot = p.floor + slot.depth * p.height * (p.stacked ? 0.02 : 0.035);
+  return {
+    scale,
+    unit,
+    top: foot - (1.75 + swing.y) * unit,
+    length: 0.9 * unit,
+    tail: 0.95 * unit,
+    width: Math.max(1.8, 2.6 * scale * (p.stacked ? 0.8 : 1)),
+    wool: Math.max(6, 12.5 * scale * (p.stacked ? 0.72 : 1)),
+  };
+}
+
+/**
+ * The hand of the visitor on the rope: a ring where it holds, the sally or the end of the tail,
+ * filled in while the rope is held. Another ring closes in on it until the next pull is due.
+ */
+function hold(g, b, p, { held, say, fill }) {
+  if (say === "done") return;
+  const { unit, top, length, tail, wool } = hang(b, p);
+  const { x } = b.slot;
+  // how far the rope is up, from the handstroke balance (0) to the backstroke balance (1)
+  const up = b.swing.hand ? b.swing.a : 1 - b.swing.a;
+  const y = top + length / 2 + up * (length / 2 + tail - unit * 0.12);
+  const r = wool * 0.5 + (p.stacked ? 7 : 9);
+  const ring = (radius, width, colour) => {
+    g.beginPath();
+    g.arc(x, y, radius, 0, TURN);
+    g.lineWidth = width + 2.5;
+    g.strokeStyle = "rgba(255,255,255,0.85)";
+    g.stroke();
+    g.lineWidth = width;
+    g.strokeStyle = colour;
+    g.stroke();
+  };
+  g.save();
+  if (held) {
+    g.globalAlpha = 0.55;
+    g.fillStyle = b.mark;
+    g.beginPath();
+    g.arc(x, y, r, 0, TURN);
+    g.fill();
+    g.globalAlpha = 1;
+  }
+  ring(r, 2.5, b.mark);
+  if (say === "take") {
+    ring(r + 7, 1.5, b.mark);
+  } else if (fill > 0) {
+    g.globalAlpha = Math.min(1, fill * 1.6);
+    ring(r + (1 - fill) * (p.stacked ? 26 : 40), fill < 1 ? 2 : 5, b.mark);
+  }
+  g.restore();
+}
+
+/** One rope, from the beam to the end of its tail, and its shadow on the wall. */
+function rope(g, { slot, swing }, p) {
+  const { scale, unit, top, length, tail, width, wool } = hang({ slot, swing }, p);
   const { x } = slot;
-  const top = foot - (1.75 + swing.y) * unit;
-  const length = 0.9 * unit;
-  const tail = 0.95 * unit;
-  const width = Math.max(1.8, 2.6 * scale * (p.stacked ? 0.8 : 1));
-  const wool = Math.max(6, 12.5 * scale * (p.stacked ? 0.72 : 1));
 
   g.save();
   g.beginPath();

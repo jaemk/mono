@@ -111,7 +111,7 @@ following bell 2.
 
 ### BELLS-10
 Blows are timed by the audio clock, handed over ahead of time: 1.5 s ahead while the page shows
-and 75 s ahead while it is hidden, as browsers slow the timers of hidden pages. Stopping, or any
+(2.5 s when the visitor rings a bell, to say in time when to pull) and 75 s ahead while it is hidden, as browsers slow the timers of hidden pages. Stopping, or any
 change, takes back what was handed over and not yet struck. The picture follows the audio
 clock, allowing for the delay of the output where the browser reports it. Without sound (BELLS-13)
 it follows the same plan.
@@ -161,13 +161,18 @@ The tower cut open: at the top the belfry with the bells on their wheels, under 
 the ropes come through, with the number of each bell, and below that the ringing chamber with a
 rope for each. The windows show the sky of the hour, and in the evening and at night a lamp lights
 the chamber. A bell turns full circle, from mouth up to mouth up, with its clapper crossing and
-meeting it at the blow, and its rope moves with it: the angle of the bell follows `4 atan(e^(w t))`, which is a pendulum falling from its balance and
-rising to it again, stretched to rest exactly at the balance between blows. The sally (the
-woollen grip) hangs from the wheel, so its height follows the rope winding on and off a wheel of
-0.45 m radius: at handstroke it dips about 0.4 m while the bell starts to turn, then rises about
-1.9 m as the rope winds on; at backstroke the same curve is run back, ending with the tail end at
-the ringer's hands. The blow comes when the bell is three quarters round. The highest sally stays
-below the number plates.
+meeting it at the blow, and its rope moves with it. Between blows the bell stands at its balance
+and the rope hangs still. Each stroke starts with a pull, 0.7 s before the blow whatever the speed
+of the ringing, and the bell and the rope move from that moment on, so the ropes are pulled in the
+order that the bells strike in. The blow comes when the bell is three quarters round, and about
+half a second later it stands again. The angle follows `4 atan(e^(w t))`, a pendulum that swings
+through and rises to its balance, taken from where a pull has set it moving. A stroke that starts
+before the last one has come to rest goes on from where the bell is.
+
+The sally (the woollen grip) hangs from the wheel, so its height follows the rope winding on and
+off a wheel of 0.4 m radius: at handstroke it dips about 0.2 m as the bell comes off its balance,
+then rises about 2 m as the rope winds on; at backstroke the same curve is run back, and the sally
+comes down to the ringer's hands. The highest sally stays below the number plates.
 
 The bells and ropes are evenly spaced, with the numbers increasing left to right. On a wide screen
 the ropes stand on a half circle that is open toward the viewer: the first and the last in front,
@@ -191,27 +196,52 @@ New Year's Eve is over it says `On Thursday, December 31, 2026, the old year was
 
 ### BELLS-17
 With reduced motion asked for, the ropes hold still and mark each blow by a change of their
-number plate, and the rows step instead of gliding. The page works from 320 px wide, by
+number plate, and the rows step instead of gliding. The bar of BELLS-18 still fills, as it says
+when to pull. The page works from 320 px wide, by
 keyboard, and with a screen reader: what is being rung, the calls, and the results are text.
 Rows are not read out.
 
 ## Ringing a bell yourself
 
 ### BELLS-18
-`Ring bell 2 yourself` (the bell that is followed) takes that bell from the page: it then sounds only when the
-visitor presses space, or presses its rope or the large `Pull` button. A press belongs to the
-nearest blow of that bell, if it is less than half a row away and that blow has no press yet;
-other presses do nothing. A blow without a press is missed and stays silent. The sound starts
-at once on the press. On a wide screen `Pull` stands in the tower beside the ropes and says `Press
-here, the rope, or the space bar`; under 1000 px it is fixed at the bottom with `Stop` beside it,
-with room left below the page. The results of BELLS-19 show in the panel of the rows (under it on a phone), in view
-while ringing. On a phone the rows have height for about nine rows, taken from the chamber.
+`Ring bell 2 yourself` (the bell that is followed) takes that bell from the page. The visitor has
+its rope in hand by holding the space bar, the large button, or the rope itself, and the bell and
+its rope do what the hand does:
+
+| Hand | Rope | Bell |
+|------|------|------|
+| holds | the sally is down, in the hand | stands at its handstroke balance |
+| lets go | goes up | swings over (handstroke) and strikes |
+| is off the rope | the sally is up | stands at its backstroke balance |
+| presses | comes down | swings back (backstroke) and strikes |
+
+`Ring` waits until the visitor takes hold of the rope, and then the calls of BELLS-7 start: the
+first blow is a handstroke, so it comes from letting go. Letting go before the first pull is due,
+or taking hold again, moves nothing.
+
+The rope moves at once and the bell sounds 0.7 s after it (BELLS-14), like every other bell. The
+time of a pull is the time of what is heard and seen when it is made, so a delay of the sound that
+the browser reports does not make a blow late. A bell that has been pulled and has not struck yet
+takes no other pull. So a short tap is one pull, and a visitor can also ring by tapping once for each blow.
+
+Every pull rings the bell. It counts for the nearest blow of that bell if its own blow is less than
+half a row away and the other has no pull yet; otherwise it is an extra blow, out of place. A blow
+without a pull is missed, and the bell goes on standing.
+
+The button says what to do next, `Press and hold` until the rope is in hand and then `Let go` or
+`Pull`, and a bar in it fills during the second before the pull is due and is full at that moment.
+On the rope a ring closes round the hand's place at the same pace. On a wide screen the button
+stands in the tower beside the ropes; under 1000 px it is fixed at the bottom with `Stop` beside
+it, with room left below the page. The results of BELLS-19 show in the panel of the rows (under it
+on a phone), in view while ringing. On a phone the rows have height for about nine rows, taken from
+the chamber. The notes under the page explain how to ring.
 
 ### BELLS-19
-Each blow is measured against its even place on the audio clock and shown early or late on the
-rows. The page says how early or late the blows are on average and how much they vary (standard
-deviation), as two numbers, because the delay of the device's sound and keys goes into the first
-one only, and how many were missed. Rounds count. Both numbers need at least 4 blows.
+Each blow that counts is measured against its even place and shown early or late on the rows. The
+page says how early or late the blows are on average and how much they vary (standard deviation),
+as two numbers, because a delay of the device's sound or keys that the browser does not report goes
+into the first one only, and how many were missed. Rounds count. Both numbers need at least 4
+blows.
 
 ### BELLS-20
 The place that the bell strikes in next shows large (once the blow of the followed bell in a
@@ -263,8 +293,8 @@ day.
 ## Tests
 
 ### BELLS-25
-Rows, notation, callings, the plan of blows, the rope, the sound, the score, and New Year's Eve
-are plain modules without the page, tested with `node --test` (`make test-bells`, in CI): each
+Rows, notation, callings, the plan of blows, the rope, the visitor's hand on it, the sound, the
+score, and New Year's Eve are plain modules without the page, tested with `node --test` (`make test-bells`, in CI): each
 row of the tables above, truth, the extents by counting the rows, the partials by measuring the
 computed sound, the times of BELLS-21 to the second, and joining at any moment. Browser tests
 drive the page: ringing and stopping, the address, a bell rung by hand, New Year's Eve with

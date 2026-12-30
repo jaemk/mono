@@ -685,33 +685,62 @@ input::placeholder {
 }
 
 .pull {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   width: 100%;
-  height: 84px;
-  padding: 0 12px;
+  height: 92px;
+  padding: 0 12px 12px;
   border: 2px solid var(--chalk);
   border-radius: 6px;
   background: var(--blue);
   color: #fff;
   font: 400 30px/1 var(--serif);
   box-shadow: 0 8px 18px rgba(10, 20, 18, 0.45);
-  touch-action: manipulation;
+  overflow: hidden;
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .pull small {
   font: 400 14px/1.2 var(--sans);
 }
 
-.pull:active,
 .pull.down {
   background: #1a3573;
-  transform: translateY(2px);
+}
+
+/* it fills until the next pull is due */
+.pull-track {
+  position: absolute;
+  inset: auto 0 0;
+  height: 12px;
+  background: rgba(8, 18, 44, 0.55);
+}
+
+#pull-bar {
+  display: block;
+  height: 100%;
+  background: var(--gilt);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.pull.now #pull-bar {
+  background: #ffe9b4;
+}
+
+/* a finger that holds the rope does not move the page */
+.hand-ringing #chamber {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .eve-top {
@@ -796,9 +825,15 @@ input::placeholder {
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
   gap: 36px 64px;
   max-width: 1240px;
   padding: 40px var(--edge) 72px;
+}
+
+/* the longest one stands beside the other two */
+.notes .reading {
+  grid-row: 1 / span 2;
 }
 
 .notes h2 {
@@ -976,10 +1011,6 @@ input::placeholder {
     flex: 1 1 60%;
   }
 
-  .pull small {
-    display: none;
-  }
-
   /* Stop and Pull side by side, whatever part of the page is in view */
   .pull-wrap {
     position: fixed;
@@ -991,7 +1022,8 @@ input::placeholder {
   }
 
   .pull {
-    height: 76px;
+    height: 84px;
+    font-size: 27px;
   }
 
   .hand-ringing .ring {
@@ -1001,7 +1033,7 @@ input::placeholder {
     z-index: 5;
     width: 98px;
     min-width: 0;
-    height: 76px;
+    height: 84px;
     padding: 0;
     border: 2px solid var(--chalk);
     border-radius: 6px;
@@ -1029,7 +1061,12 @@ input::placeholder {
 
   .notes {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
     padding: 30px 16px 56px;
+  }
+
+  .notes .reading {
+    grid-row: auto;
   }
 
   body.hand-ringing .notes {
