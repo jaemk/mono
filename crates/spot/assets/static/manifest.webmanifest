@@ -1,0 +1,16 @@
+{
+  "name": "spotie",
+  "short_name": "spotie",
+  "description": "Loop a passage of a song in Spotify, on the device you are listening on.",
+  "id": "/spot",
+  "start_url": "/spot",
+  "scope": "/spot",
+  "display": "standalone",
+  "background_color": "#16132a",
+  "theme_color": "#16132a",
+  "icons": [
+    { "src": "/spot/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/spot/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/spot/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

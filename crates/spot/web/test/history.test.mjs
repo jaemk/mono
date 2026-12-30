@@ -1,4 +1,4 @@
-// The listening history under the player (spec/spotie.md SPOT-20 to SPOT-22).
+// The listening history under the player (spec/spotie.md SPOT-20 to SPOT-23).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { boot } from "../helpers.mjs";
@@ -89,6 +89,90 @@ test("is loaded again each minute, and keeps what it has when that fails", async
   await p.advance(65000);
   assert.deepEqual(rows(p, "top"), [["1", "Ana Ferreira", "4 plays"]]);
   assert.equal(p.calls.filter((c) => c.path === "/spot/api/top").length, 3);
+});
+
+const SETTINGS = "/spot/api/settings";
+const sent = (p) => p.calls.filter((c) => c.path === SETTINGS && c.method === "POST").map((c) => c.body.save_plays);
+const broken = () => new Response("{}", { status: 500 });
+const OFF = "New songs aren't saved. The ones saved before are kept.";
+const ON = "Songs you play on any device are saved, even when this page is closed.";
+
+test("saving songs is turned on and off", async () => {
+  const p = await boot();
+  const box = p.$("save-plays");
+  assert.deepEqual([box.checked, box.disabled, p.text("save-note")], [false, false, OFF]);
+  await p.click("save-plays");
+  assert.deepEqual([box.checked, p.text("save-note")], [true, ON]);
+  const [call] = p.calls.filter((c) => c.method === "POST");
+  assert.equal(call.headers["Content-Type"], "application/json");
+  await p.click("save-plays");
+  assert.deepEqual([box.checked, p.text("save-note")], [false, OFF]);
+  assert.deepEqual(sent(p), [true, false]);
+
+  // turned on somewhere else
+  p.answers[SETTINGS] = { save_plays: true };
+  await p.advance(65000);
+  assert.deepEqual([box.checked, p.text("save-note")], [true, ON]);
+});
+
+test("the box can't be used until it is known what it says", async () => {
+  const p = await boot({ site: { [SETTINGS]: broken } });
+  const box = p.$("save-plays");
+  assert.equal(box.disabled, true);
+  assert.equal(p.text("save-note"), "Couldn't load this. Trying again in a minute.");
+  p.answers[SETTINGS] = { save_plays: true };
+  await p.advance(65000);
+  assert.deepEqual([box.checked, box.disabled, p.text("save-note")], [true, false, ON]);
+
+  // one that fails later leaves it as it was
+  p.answers[SETTINGS] = broken;
+  await p.advance(65000);
+  assert.deepEqual([box.checked, box.disabled, p.text("save-note")], [true, false, ON]);
+});
+
+test("a change that fails is taken back", async () => {
+  const p = await boot();
+  p.answers[SETTINGS] = broken;
+  await p.click("save-plays");
+  assert.equal(p.$("save-plays").checked, false);
+  assert.equal(p.text("save-note"), "Couldn't change this. Try again.");
+
+  p.answers[SETTINGS] = "signed out";
+  await p.click("save-plays");
+  assert.equal(p.$("save-plays").checked, false);
+  assert.match(p.text("notice"), /^Your Spotify sign in ran out\./);
+});
+
+test("the last of quick changes counts, and an older answer doesn't undo it", async () => {
+  const p = await boot();
+  const held = [];
+  p.answers[SETTINGS] = (body) =>
+    new Promise((r) => held.push(() => r(new Response(JSON.stringify(body || { save_plays: false })))));
+  const release = async () => {
+    held.shift()();
+    await p.settle();
+  };
+  // asked before the change, answered after it
+  await p.advance(65000);
+  assert.equal(held.length, 1);
+  await p.click("save-plays");
+  await release();
+  assert.equal(p.$("save-plays").checked, true);
+
+  await p.click("save-plays");
+  assert.deepEqual(sent(p), [true], "one at a time");
+  // nor is it asked for while a change is on its way
+  await p.advance(65000);
+  assert.equal(held.length, 1);
+  await release();
+  await release();
+  assert.deepEqual(sent(p), [true, false]);
+  assert.deepEqual([p.$("save-plays").checked, p.text("save-note")], [false, OFF]);
+});
+
+test("the setting says so when the sign in ran out", async () => {
+  const p = await boot({ site: { [SETTINGS]: "signed out" } });
+  assert.match(p.text("notice"), /^Your Spotify sign in ran out\./);
 });
 
 test("says so when the sign in ran out", async () => {
