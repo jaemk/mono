@@ -15,6 +15,22 @@ pub async fn truncate_tables(pool: &crate::db::DbPool, tables: &[&str]) {
     }
 }
 
+/// Truncate all of `tables`, separated by commas, in one statement. A site's own
+/// sweep may be running and locks the tables in another order, so a deadlock is
+/// tried again.
+pub async fn truncate_together(pool: &crate::db::DbPool, tables: &'static str) {
+    for _ in 0..5 {
+        // table names come from test-code literals
+        let sql = sqlx::AssertSqlSafe(format!("TRUNCATE {tables} RESTART IDENTITY CASCADE"));
+        match sqlx::query(sql).execute(pool).await {
+            Ok(_) => return,
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("40P01") => {}
+            Err(e) => panic!("test_utils: truncate {tables} failed: {e}"),
+        }
+    }
+    panic!("test_utils: truncate {tables} kept deadlocking");
+}
+
 /// Convenience macro: truncate a fixed list of tables at the start of a test.
 ///
 /// ```ignore
