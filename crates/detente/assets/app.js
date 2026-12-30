@@ -1029,10 +1029,10 @@
   // -------------------------------------------------------------------------
 
   /** What names a comment in an address, here as on GitHub. */
-  const COMMENT = /^#(issuecomment-|discussion_r|pullrequestreview-)\d+$/;
+  const COMMENT = /^#(issuecomment-|discussion_r|pullrequestreview-|commitcomment-)\d+$/;
   /** What names a changed file, by the SHA-256 of its path, and lines of its old (L) or new (R) side. */
   const CHANGE = /#diff-([0-9a-f]{64})(?:([LR])(\d+)(?:-[LR](\d+))?)?$/;
-  /** The end of the address `url` that names a comment, or "". GitHub's files tab writes a thread's shorter. */
+  /** The end of the address `url` that names a comment, or "". GitHub's files tab writes a thread's shorter, and a commit's page one on a line. */
   const commentIn = (url) => {
     const hash = url.trim().replace(/^[^#]*/, "").replace(/^#r(\d+)$/, "#discussion_r$1");
     return COMMENT.test(hash) ? hash : "";
@@ -1086,7 +1086,7 @@
     if (workflow) return `/runs/${at}?${new URLSearchParams({ workflow: decoded(workflow[1]) })}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
     if (/^issues\/?(?:[?#].*)?$/.test(rest)) return `/issues/${at}`;
-    if (kind === "commit" && !/\/|\.(?:diff|patch)$/.test(what)) return `/commit/${at}/${what}`;
+    if (kind === "commit" && !/\/|\.(?:diff|patch)$/.test(what)) return `/commit/${at}/${what}${commentIn(text)}`;
     if (kind === "compare") return `/compare/${at}/${what}`;
     const tag = kind === "releases" && /^tag\/(.+)/.exec(what);
     if (tag) return `/releases/${at}?${new URLSearchParams({ tag: decoded(tag[1]) })}`;
@@ -2456,8 +2456,8 @@
         [comment.state, comment.commentState].includes("PENDING") ? el("span", { class: "wait" }, "pending, not submitted on GitHub")
           : comment.state && comment.state !== "COMMENTED" && state(comment.state)));
     const element = el("div", { class: "said" }, about, body);
-    const [, name = ""] = (comment.url || "").split("#");
-    if (COMMENT.test(`#${name}`)) element.id = name;
+    const name = commentIn(comment.url || "").slice(1);
+    if (name) element.id = name;
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
     // One hidden on GitHub is a line saying why, until it is asked for.
@@ -3363,6 +3363,53 @@
         for (const l of listed) if (l.color) colors.set(l.name, l.color);
         draw();
       }),
+    };
+  }
+
+  /** A name for a branch of `issue`, as GitHub gives it one: its number and the words of its title. */
+  const branchFor = ({ number, title }) => [number, ...title.normalize("NFKD").replace(/[\u0300-\u036f'\u2019]/g, "").toLowerCase().match(/[a-z0-9]+/g) || []]
+    .reduce((name, word) => (`${name}-${word}`.length > 60 ? name : `${name}-${word}`));
+
+  /** The branches made for an issue, and making one (DWEB-157). */
+  function development(issue, page) {
+    const can = may(issue, "WRITE");
+    // One that was deleted since has no ref.
+    const refs = present((issue.linkedBranches?.nodes || []).map((branch) => branch?.ref));
+    if (!refs.length && !can) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const list = el("div", { class: "branches" });
+    const name = el("input", { type: "text", "aria-label": "Name of the branch", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      on: { keydown: (event) => { if (event.key === "Enter") make.click(); } } });
+    const make = el("button", { type: "button", class: "primary", on: { click: () => act([make, name], status, async () => {
+      const called = name.value.trim();
+      if (!called) throw new Error("Name the branch first.");
+      const { ref, from } = await send(`${page.api}/act`, { action: "begin_branch", name: called });
+      refs.push(ref);
+      asks(false);
+      draw();
+      return `Made from ${from}.`;
+    }) } }, "Create");
+    const form = el("div", { class: "buttons naming", hidden: true }, name, make,
+      el("button", { type: "button", class: "plain", on: { click: () => asks(false) } }, "Cancel"));
+    const begin = can && el("button", { type: "button", on: { click: () => {
+      status.textContent = "";
+      name.value = branchFor(issue);
+      asks(true);
+      name.focus();
+    } } }, "New branch");
+    const asks = (on) => {
+      form.hidden = !on;
+      begin.hidden = on;
+    };
+    const draw = () => {
+      list.replaceChildren(...refs.map((ref) => el("a", { href: `/code/${ref.repository.nameWithOwner}?${new URLSearchParams({ ref: ref.name })}` }, icon("branch"), parted(ref.name))));
+      list.hidden = !refs.length;
+      page.detailed?.();
+    };
+    draw();
+    return {
+      row: detail("Branches", el("div", { class: "buttons" }, begin), list, form, status),
+      set: () => refs.length > 0 && (refs.length > 1 ? `${refs.length} branches` : `branch ${refs[0].name}`),
     };
   }
 
@@ -7280,8 +7327,32 @@
       !range.from && (found.parents || []).map((sha, i) => el("a", { href: `/commit/${owner}/${repo}/${sha}`, title: sha.slice(0, 7) },
         found.parents.length > 1 ? `Parent ${i + 1}` : "Parent")),
       el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
+    // What was said of a commit comes after its files (DWEB-156).
+    const talk = el("div", {});
     if (!range.from) {
-      ask(`${api}/commit/${found.head}`).then(({ checks, pulls }) => {
+      const read = ask(`${api}/commit/${found.head}`);
+      Promise.all([read, login()]).then(([{ comments }, user]) => {
+        if (!comments || !talk.isConnected) return;
+        const toLine = (comment) => {
+          const i = found.files.findIndex((file) => file.path === comment.path);
+          const line = i >= 0 && lineAt(found.files[i].patch, comment.position);
+          return el("div", { class: "small placed" }, i < 0 ? el("code", {}, comment.path)
+            : el("button", { type: "button", class: "plain", on: { click: () => {
+              sections[i].open();
+              const row = line && sections[i].line(line.at, line.side);
+              goTo(row ? belowName(sections[i], row) : sections[i].element, sections);
+            } } }, `${comment.path}${line ? `:${line.at}` : ""}`));
+        };
+        talk.replaceChildren(...present(commitTalk({ api: `${api}/commit/${found.head}`, home: found.url, comments, user,
+          kept: writingStore(`commit/${owner}/${repo}/${found.head}`, user), toLine })));
+        if (comments.totalCount) facts.append(el("button", { type: "button", class: "plain", on: { click: () => unfolded("Comments").scrollIntoView({ block: "start" }) } }, plural(comments.totalCount, "comment")));
+        const there = () => {
+          if (commentIn(location.hash) && !reveal((to) => to.scrollIntoView({ block: "start" }))) missed(found.url);
+        };
+        aim = there;
+        there();
+      }, () => {});
+      read.then(({ checks, pulls }) => {
         facts.append(...present([pulls.map((pull) => el("a", { href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, `#${pull.number}`)),
           checks && el("span", {}, "Checks: ", state(checks))]));
       }, () => {});
@@ -7308,7 +7379,55 @@
       sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map((_, i) => go(i)))),
       wrapToggle(list, "diff", null, () => sections, draw), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
-        : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
+        : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")),
+      talk);
+  }
+
+  /** The line, and its side, that is `position` lines below the first header of `patch`; null when there is none. */
+  function lineAt(patch, position) {
+    let [was, now, last] = [0, 0, null];
+    for (const [i, line] of (patch || "").split("\n").entries()) {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+      if (hunk) {
+        [was, now, last] = [Number(hunk[1]), Number(hunk[2]), null];
+      } else if (line[0] === "-") {
+        last = { side: "LEFT", at: was++ };
+      } else if (line[0] === "+" || line[0] === " ") {
+        last = { side: "RIGHT", at: now++ };
+        if (line[0] === " ") was += 1;
+      }
+      if (i === position) return last;
+    }
+    return null;
+  }
+
+  /** What was said of a commit, and the box to say something in (DWEB-156): `toLine` leads to what one is on. */
+  function commitTalk({ api, home, comments, user, kept, toLine }) {
+    const page = { writing: kept, parts: [] };
+    const older = comments.totalCount - comments.nodes.length;
+    const write = composer("Comment on this commit", [["Comment", async (body) => {
+      add(await write.post(`${api}/comment`, { body }));
+    }]], [], kept.of("comment"));
+    write.element.classList.add("quiet");
+    page.quote = write.quote;
+    const title = el("span", {});
+    const list = el("div", {});
+    const box = card(title, true, older > 0 && el("p", { class: "pad muted small" }, outside(home, `${plural(older, "older comment")} on GitHub.`)), list);
+    let count = 0;
+    const counted = (by) => {
+      count += by;
+      title.textContent = `Comments (${count + older})`;
+      box.hidden = !(count + older);
+    };
+    const add = (comment) => {
+      const element = said(comment, Date.now(), { page, deleted: () => counted(-1) });
+      if (comment.path) element.prepend(toLine(comment));
+      list.append(element);
+      counted(1);
+    };
+    counted(0);
+    for (const comment of comments.nodes) add(comment);
+    return [box, user && el("div", { class: "pad ending" }, write.element)];
   }
 
   const RUNS = [["", "All"], ["waiting", "Waiting"], ["going", "Running"], ["failed", "Failed"]];
@@ -9268,7 +9387,7 @@
         unfinished(page),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
-      details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), notified(issue, page), locking(issue, page)),
+      details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), development(issue, page), notified(issue, page), locking(issue, page)),
       linked("Part of", issue.parent && { nodes: [issue.parent] }, "issue"),
       linked("Blocked by", issue.blockedBy, "issue", issue.blockedBy?.totalCount),
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),

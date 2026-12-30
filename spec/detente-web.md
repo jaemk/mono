@@ -1237,3 +1237,14 @@ While something is written, the arrow beside the other aids (DWEB-108) lists the
 changed first and 100 at most, and writes the one chosen where the cursor is, or in place of what is chosen. They are asked for
 once, when a box is first written in. It is not there without any, or where the sign in may not read them: that takes the
 `read:user` scope, so one signed in before it was asked for signs in again.
+
+### DWEB-156
+The page of a commit (DWEB-57) shows after its files what was said of it, the last 50, and takes a comment. One on a
+line of a file leads to that line. The header counts them, and an address that names one, at GitHub or here, leads to
+it. They are edited, deleted, hidden, and reacted to as others are (DWEB-27). What is being written is kept (DWEB-16).
+A comment on a line is written at GitHub.
+
+### DWEB-157
+The details of an issue (DWEB-42) list the branches made for it on GitHub, each leading to its code. Those who can
+write make one: "New branch" asks for its name, offering the issue's number and the words of its title, and it begins
+at the last commit of the default branch.

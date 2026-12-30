@@ -2744,6 +2744,7 @@ async fn edit(
     Json(Edited { body, was }): Json<Edited>,
 ) -> Response {
     let (mutation, field, kind) = match id.split('_').next() {
+        Some("CC") => return past::edit_comment(&state, session, jar, &id, &body, &was).await,
         Some("IC") => (
             github::EDIT_ISSUE_COMMENT,
             "updateIssueComment",
@@ -2788,6 +2789,10 @@ async fn delete(
     Writer(SignedIn { session, jar }): Writer,
 ) -> Response {
     let mutation = match id.split('_').next() {
+        Some("CC") => {
+            let done = past::delete_comment(&state, &session.token, &id).await;
+            return answer(&state, jar, done);
+        }
         Some("IC") => github::DELETE_ISSUE_COMMENT,
         Some("PRRC") => github::DELETE_REVIEW_COMMENT,
         _ => return refused(&state, jar, github::Error::NotFound),
@@ -3372,6 +3377,10 @@ enum Act {
         on: bool,
     },
     DeleteBranch,
+    /// Makes a branch for an issue (DWEB-157).
+    BeginBranch {
+        name: String,
+    },
     UpdateBranch {
         commit: String,
         /// The pull request's id, when its commits are put on the base's instead of merging it in.
@@ -3586,6 +3595,12 @@ async fn act(
             done.map(|_| json!({ "name": name, "on": on }))
         }
         Act::DeleteBranch => branch::leave(&state, token, &named).await,
+        Act::BeginBranch { name } => {
+            if ref_path(&name).is_none() {
+                return bad(jar, "That can not be the name of a branch.");
+            }
+            branch::begin(&state, token, &named, &name).await
+        }
         Act::Edit {
             title,
             body,

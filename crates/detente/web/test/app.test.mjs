@@ -7042,6 +7042,104 @@ test("an issue is begun from a comment, which it quotes and links to", async () 
   assert.deepEqual(await open(), ["Mine", `begun\n\n${made.body}`]);
 });
 
+test("a commit shows what was said of it, and takes a comment", async () => {
+  const patch = "@@ -1,3 +1,3 @@ fn a\n one\n-two\n+2\n three\n@@ -20,2 +20,2 @@\n-x\n+y\n z";
+  const one = { title: "fix it", body: "", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), parents: [],
+    url: `https://github.com/o/r/commit/${COMMIT}`, commits: [], files: [{ ...file("a.rs"), patch }, file("b.rs")] };
+  const says = (n, over = {}) => ({ id: `CC_${n}`, createdAt: when, body: `said ${n}`, bodyHTML: `<p>said ${n}</p>`, author: { login: "cy" },
+    url: `${one.url}#commitcomment-${n}`, reactionGroups: [], path: null, position: null, ...over });
+  const nodes = [says(1, { viewerCanUpdate: true, viewerCanDelete: true }), says(2, { path: "a.rs", position: 7, url: `${one.url}#r2` }),
+    says(3, { path: "a.rs", position: 2 }), says(4, { path: "gone.rs", position: 1 })];
+  const given = { "/api/repo/o/r/changes?to=abc1234": one, "/api/who": { login: "me" },
+    [`/api/repo/o/r/commit/${COMMIT}`]: { checks: null, pulls: [], comments: { totalCount: 6, nodes } },
+    [`/api/repo/o/r/commit/${COMMIT}/comment`]: says(5), "/api/comment/CC_1/edit": { body: "new", bodyHTML: "<p>new</p>" }, "/api/comment/CC_1/delete": { deleted: true } };
+  const { view, window, sent, scrolled } = await page("/commit/o/r/abc1234#r2", given);
+  await settle(window);
+  const talk = card(view, "Comments");
+  assert.equal(talk.querySelector("summary").textContent, "Comments (6)");
+  assert.equal(talk.querySelector("a.pad, .pad a").getAttribute("href"), one.url, "those before are on GitHub");
+  const all = () => [...talk.querySelectorAll(".said")];
+  assert.equal(all().length, 4);
+  // One on a line leads to it, on the side it is on.
+  assert.equal(all()[0].querySelector("button.plain:not(.shows)"), null);
+  assert.ok(button(all()[1], "a.rs:20"));
+  assert.ok(button(all()[2], "a.rs:2"));
+  assert.match(all()[3].textContent, /^gone\.rs/);
+  assert.ok(view.querySelector(".aimed") === all()[1] && scrolled.includes(all()[1]), "the one the address names is gone to");
+  button(all()[1], "a.rs:20").click();
+  assert.match(scrolled.at(-1).textContent, /y$/);
+  button(all()[2], "a.rs:2").click();
+  assert.match(scrolled.at(-1).textContent, /two$/);
+  button(view.querySelector("header"), "6 comments").click();
+  assert.equal(scrolled.at(-1), talk);
+
+  const box = view.querySelector(".ending textarea");
+  write(window, box, "why?");
+  button(view.querySelector(".ending"), "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: `/api/repo/o/r/commit/${COMMIT}/comment`, body: { body: "why?" } });
+  assert.deepEqual([talk.querySelector("summary").textContent, all().length, box.value], ["Comments (7)", 5, ""]);
+  button(all()[0], "Edit").click();
+  write(window, all()[0].querySelector("textarea"), "new");
+  button(all()[0], "Save").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/comment/CC_1/edit", body: { body: "new", was: "said 1" } });
+  button(all()[0], "Delete").click();
+  button(all()[0].querySelector(".sure"), "Delete").click();
+  await settle(window);
+  assert.deepEqual([talk.querySelector("summary").textContent, all().length], ["Comments (6)", 4]);
+
+  // Without any there is only the box, and one who is not signed in has none.
+  given[`/api/repo/o/r/commit/${COMMIT}`] = { checks: null, pulls: [], comments: { totalCount: 0, nodes: [] } };
+  const quiet = await page("/commit/o/r/abc1234", given);
+  await settle(quiet.window);
+  assert.equal(card(quiet.view, "Comments").hidden, true);
+  assert.ok(quiet.view.querySelector(".ending textarea"));
+  const missing = await page("/commit/o/r/abc1234#commitcomment-9", given);
+  await settle(missing.window);
+  assert.match(missing.view.querySelector(".missed").textContent, /comment linked to is not shown/);
+  const out = await page("/commit/o/r/abc1234", { ...given, "/api/who": { login: "" } });
+  await settle(out.window);
+  assert.equal(out.view.querySelector("textarea"), null);
+  assert.equal(out.made.named(`${one.url}#r2`), `/commit/o/r/${COMMIT}#discussion_r2`);
+  assert.equal(out.made.named(`${one.url}#commitcomment-3`), `/commit/o/r/${COMMIT}#commitcomment-3`);
+});
+
+test("a branch is made for an issue", async () => {
+  const issue = { id: "I1", number: 8, title: "Caf\u00e9's `parse()` can't read a very long line of text that goes on and on", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when,
+    author: { login: "cy" }, bodyHTML: "", comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "WRITE" }, linkedBranches: { nodes: [{ ref: null }] } };
+  const ref = (name) => ({ name, repository: { nameWithOwner: "o/r" } });
+  const given = { "/api/issue/o/r/8": issue, "/api/who": { login: "me" }, "/api/pull/o/r/8/act": { ref: ref("mine"), from: "main" } };
+  const { view, window, sent } = await page("/issue/o/r/8", given);
+  const row = detail(view, "Branches");
+  assert.equal(row.querySelector("a"), null, "one that was deleted is not listed");
+  const name = row.querySelector("input");
+  assert.equal(name.parentElement.hidden, true);
+  button(row, "New branch").click();
+  assert.equal(name.value, "8-cafes-parse-cant-read-a-very-long-line-of-text-that-goes");
+  name.value = " ";
+  button(row, "Create").click();
+  await settle(window);
+  assert.match(row.textContent, /Name the branch first/);
+  assert.equal(sent.length, 0);
+  name.value = "mine";
+  name.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "begin_branch", name: "mine" });
+  assert.deepEqual([row.querySelector("a").textContent, row.querySelector("a").getAttribute("href")], ["mine", "/code/o/r?ref=mine"]);
+  assert.match(row.textContent, /Made from main\./);
+  assert.equal(name.parentElement.hidden, true);
+  assert.match(detailed(view), /branch mine/);
+
+  // A reader sees those there are, and no row without one.
+  const reader = { ...issue, repository: { viewerPermission: "READ" } };
+  const read = await page("/issue/o/r/8", { ...given, "/api/issue/o/r/8": { ...reader, linkedBranches: { nodes: [{ ref: ref("a") }, { ref: ref("b") }] } } });
+  assert.equal(button(detail(read.view, "Branches"), "New branch"), undefined);
+  assert.match(detailed(read.view), /2 branches/);
+  const none = await page("/issue/o/r/8", { ...given, "/api/issue/o/r/8": reader });
+  assert.equal(detail(none.view, "Branches"), undefined);
+});
+
 test("a commit and a comparison show their files without a pull request", async () => {
   const one = {
     title: "fix `it`", body: "and why", author: "ann", date: when, head: COMMIT, base: "b".repeat(40),

@@ -26,6 +26,10 @@ pub fn routes() -> Router<State> {
         .route("/api/repo/{owner}/{repo}/history", get(history))
         .route("/api/repo/{owner}/{repo}/blame", get(blame))
         .route("/api/repo/{owner}/{repo}/commit/{sha}", get(commit))
+        .route(
+            "/api/repo/{owner}/{repo}/commit/{sha}/comment",
+            post(comment),
+        )
         .route("/api/repo/{owner}/{repo}/releases", get(releases))
 }
 
@@ -192,7 +196,8 @@ async fn commit(
         return refusal;
     }
     let variables = json!({ "owner": named.owner, "name": named.repo, "at": sha });
-    let read = github::graphql(&state, &session.token, github::COMMIT_OF, variables).await;
+    let query = format!("{}{}", github::COMMIT_OF, github::SAID);
+    let read = github::graphql(&state, &session.token, &query, variables).await;
     let here = format!("{}/{}", named.owner, named.repo);
     let found = read.map(|read| {
         let of = &read["repository"]["object"];
@@ -207,9 +212,80 @@ async fn commit(
         json!({
             "checks": of["statusCheckRollup"]["state"],
             "pulls": pulls.into_iter().flatten().filter(ours).map(row).collect::<Vec<_>>(),
+            "comments": of["comments"],
         })
     });
     answer(&state, jar, found)
+}
+
+/// A comment on a commit (DWEB-156).
+async fn comment(
+    AxumState(state): AxumState<State>,
+    Path((owner, repo, sha)): Rest,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(text): Json<Text>,
+) -> Response {
+    let named = Repo { owner, repo }.named();
+    if !named.ok() || !sha_ok(&sha) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !text_ok(&text.body) {
+        return bad(jar, "Write something first.");
+    }
+    let path = format!("{}/commits/{sha}/comments", named.repo_path());
+    let sent = json!({ "body": text.body });
+    let posted = github::post(&state, &session.token, &path, sent).await;
+    answer(&state, jar, posted.map(comment_of))
+}
+
+/// Where GitHub has the comment `id` on a commit, and what it says.
+async fn comment_at(
+    state: &State,
+    token: &str,
+    id: &str,
+) -> Result<(String, Value), github::Error> {
+    if !id_ok(id) {
+        return Err(github::Error::NotFound);
+    }
+    let read = github::graphql(state, token, github::COMMIT_COMMENT, json!({ "id": id })).await?;
+    let node = &read["node"];
+    let repo = node["repository"]["nameWithOwner"].as_str();
+    match repo.zip(node["databaseId"].as_u64()) {
+        Some((repo, number)) => Ok((
+            format!("/repos/{repo}/comments/{number}"),
+            node["body"].clone(),
+        )),
+        None => Err(github::Error::NotFound),
+    }
+}
+
+/// Edits the comment `id` on a commit, unless it says something else than it `was`.
+pub async fn edit_comment(
+    state: &State,
+    session: Session,
+    jar: CookieJar,
+    id: &str,
+    body: &str,
+    was: &Option<String>,
+) -> Response {
+    if !text_ok(body) {
+        return bad(jar, "Write something first.");
+    }
+    let path = match comment_at(state, &session.token, id).await {
+        Ok((path, now)) if still(was, &now) => path,
+        Ok(_) => return edited_since(jar),
+        Err(e) => return refused(state, jar, e),
+    };
+    let done = github::patch(state, &session.token, &path, json!({ "body": body })).await;
+    let done = done.map(|d| json!({ "body": d["body"], "bodyHTML": d["body_html"] }));
+    answer(state, jar, done)
+}
+
+/// Deletes the comment `id` on a commit.
+pub async fn delete_comment(state: &State, token: &str, id: &str) -> Result<Value, github::Error> {
+    let (path, _) = comment_at(state, token, id).await?;
+    let done = github::delete(state, token, &path).await;
+    done.map(|_| json!({ "deleted": true }))
 }
 
 fn release_row(release: &Value) -> Value {
