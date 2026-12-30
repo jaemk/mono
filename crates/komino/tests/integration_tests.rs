@@ -212,6 +212,41 @@ async fn set_game(state: &State, code: &str, f: impl FnOnce(&mut Game)) {
     .unwrap();
 }
 
+/// Cleaning locks every table while a sweep may run, which locks them in
+/// another order.
+#[tokio::test]
+async fn test_cleaning_the_database_outlasts_a_sweep() {
+    let state = get_state().await;
+    let mut sweep = state.db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE rooms IN ROW EXCLUSIVE MODE")
+        .execute(&mut *sweep)
+        .await
+        .unwrap();
+    let db = state.db.clone();
+    let clean = tokio::spawn(async move { komino::test_utils::clean_komino_db(&db).await });
+    // until it holds players and waits for rooms
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND relation = 'rooms'::regclass
+                     AND mode = 'AccessExclusiveLock')",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // postgres ends one of the two, which may be either
+    let _ = sqlx::query("SELECT 1 FROM players")
+        .execute(&mut *sweep)
+        .await;
+    drop(sweep);
+    clean.await.unwrap();
+}
+
 #[tokio::test]
 async fn test_index_issues_a_player_cookie() {
     let state = get_state().await;
