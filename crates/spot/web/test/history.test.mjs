@@ -35,7 +35,7 @@ test("plays per day, for the days as they are here", async () => {
 });
 
 test("recent songs and the most played artists", async () => {
-  const song = (name, played_at) => ({ name, played_at, artist_names: ["Ana Ferreira", "Low Field"] });
+  const song = (name, played_at) => ({ name, played_at, spotify_id: "t9", artist_names: ["Ana Ferreira", "Low Field"] });
   const p = await boot({
     site: {
       "/spot/api/recent": {
@@ -44,6 +44,12 @@ test("recent songs and the most played artists", async () => {
           // yesterday evening here, today in Greenwich
           song("Ebb", "2026-12-24T03:05:00Z"),
           song("Neap", "2026-12-12T15:00:00Z"),
+        ],
+      },
+      "/spot/api/songs": {
+        songs: [
+          { spotify_id: "t1", name: "Harbor Lights", artist_names: ["Ana Ferreira", "Low Field"], count: 40 },
+          { spotify_id: "t2", name: "Ebb", artist_names: ["Ana Ferreira"], count: 1 },
         ],
       },
       "/spot/api/top": { top: [{ artist_names: ["Ana Ferreira"], count: 412 }, { artist_names: ["Ninigret"], count: 1 }] },
@@ -57,7 +63,12 @@ test("recent songs and the most played artists", async () => {
     ["Ebb", "Ana Ferreira, Low Field", "Wed 10:05 PM"],
     ["Neap", "Ana Ferreira, Low Field", "Dec 12"],
   ]);
+  assert.deepEqual(rows(p, "songs"), [
+    ["1", "Harbor Lights", "Ana Ferreira, Low Field", "40 plays"],
+    ["2", "Ebb", "Ana Ferreira", "1 play"],
+  ]);
   assert.deepEqual(rows(p, "top"), [["1", "Ana Ferreira", "412 plays"], ["2", "Ninigret", "1 play"]]);
+  assert.equal(p.$("top").querySelector("button"), null, "an artist isn't a song to play");
 });
 
 test("nothing played yet", async () => {
@@ -65,6 +76,7 @@ test("nothing played yet", async () => {
   assert.equal(p.text("days"), "No songs saved in the last 14 days.");
   assert.equal(p.text("day-note"), "");
   assert.equal(p.text("recent"), "No songs yet.");
+  assert.equal(p.text("songs"), "No songs yet.");
   assert.equal(p.text("top"), "No artists yet.");
 });
 

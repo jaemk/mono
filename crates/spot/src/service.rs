@@ -76,6 +76,7 @@ where
         .route("/api/top", get(user_top))
         .route("/api/recent", get(recent))
         .route("/api/summary", get(summary))
+        .route("/api/songs", get(top_songs))
         .route("/api/settings", get(settings).post(change_settings))
         .with_state(state)
 }
@@ -410,6 +411,47 @@ async fn user_top(State(state): State<SpotState>, jar: CookieJar) -> Response {
     match top {
         Ok(top) => axum::Json(TopResponse { top }).into_response(),
         Err(e) => failed("fetching user top", e),
+    }
+}
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+struct TopSong {
+    spotify_id: String,
+    name: String,
+    artist_names: Vec<String>,
+    count: i64,
+}
+
+#[derive(serde::Serialize)]
+struct SongsResponse {
+    songs: Vec<TopSong>,
+}
+
+/// The songs played most, each named as in its last play. Of those played as
+/// often, the one heard last is first.
+async fn top_songs(State(state): State<SpotState>, jar: CookieJar) -> Response {
+    let user = user_or_redirect!(state, jar, "/spot");
+    let songs = sqlx::query_as::<_, TopSong>(
+        "with ranked as (
+            select spotify_id, name, artist_names, played_at,
+                count(*) over (partition by spotify_id) as count,
+                row_number() over (partition by spotify_id order by played_at desc, id desc) as nth
+            from spot.plays
+            where user_id = $1
+        )
+        select spotify_id, name, artist_names, count
+        from ranked
+        where nth = 1
+        order by count desc, played_at desc
+        limit 10",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await;
+
+    match songs {
+        Ok(songs) => axum::Json(SongsResponse { songs }).into_response(),
+        Err(e) => failed("fetching top songs", e),
     }
 }
 

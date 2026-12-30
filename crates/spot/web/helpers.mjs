@@ -94,6 +94,10 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
   };
   win.matchMedia = () => theme;
   win.Element.prototype.setPointerCapture = () => {};
+  const shown = [];
+  win.Element.prototype.scrollIntoView = function () {
+    shown.push(this.id);
+  };
   win.AbortSignal.timeout = (ms) => ({ ms });
   win.HTMLCanvasElement.prototype.getContext = () => ({
     drawImage: () => {},
@@ -110,6 +114,10 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
   const spotify = {
     item: HARBOR,
     device: { id: "d1", name: "Living room" },
+    /** The devices that have Spotify open while nothing plays. */
+    idle: [],
+    /** The songs that can be started, by uri. */
+    catalog: { [HARBOR.uri]: HARBOR, [EBB.uri]: EBB },
     playing: true,
     at: 71000,
     since: clock,
@@ -134,8 +142,9 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
   if (player === null) spotify.device = null;
   const calls = [];
 
-  const answer = (method, url) => {
+  const answer = (method, url, body) => {
     const query = Object.fromEntries(url.searchParams);
+    if (url.pathname.endsWith("/devices")) return json({ devices: spotify.idle });
     if (method === "GET") {
       if (!spotify.device) return new Response(null, { status: 204 });
       return json({
@@ -145,6 +154,12 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
         currently_playing_type: spotify.item ? "track" : "ad",
         item: spotify.item,
       });
+    }
+    if (body) {
+      const { uris } = JSON.parse(body);
+      spotify.device = spotify.device || spotify.idle.find((d) => d.id === query.device_id);
+      spotify.start(spotify.catalog[uris[0]]);
+      return new Response(null, { status: 204 });
     }
     const at = spotify.position();
     if (url.pathname.endsWith("/seek")) spotify.jump(Number(query.position_ms));
@@ -160,6 +175,7 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
     "/spot/api/token": () => json({ token: "token-1" }),
     "/spot/api/summary": () => json({ summary: [] }),
     "/spot/api/recent": () => json({ recent: [] }),
+    "/spot/api/songs": () => json({ songs: [] }),
     "/spot/api/top": () => json({ top: [] }),
     // answers with what it is sent, as the server does
     "/spot/api/settings": (sent) => json(sent || { save_plays: false }),
@@ -187,7 +203,7 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
     if (spotify.delay) await new Promise((r) => win.setTimeout(r, spotify.delay));
     const instead = spotify.next.shift();
     if (instead instanceof Error) throw instead;
-    return instead || answer(method, url);
+    return instead || answer(method, url, body);
   };
 
   const app = spot.createSpot(win);
@@ -209,6 +225,8 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
     spotify,
     answers,
     calls,
+    /** The ids of what was scrolled into view. */
+    shown,
     /** The commands sent so far, as `seek 71000`, `play`, or `pause`. */
     commands: () => calls.filter((c) => c.method === "PUT").map((c) => `${c.path.slice(1)} ${c.query.position_ms || ""}`.trim()),
     polls: () => calls.filter((c) => c.method === "GET" && c.path === "/"),

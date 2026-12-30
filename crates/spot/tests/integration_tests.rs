@@ -478,6 +478,62 @@ async fn test_a_day_is_the_listeners() {
 }
 
 #[tokio::test]
+async fn test_the_most_played_songs() {
+    let state = spot(&Fake::new()).await;
+    let browser = browser(&state);
+    let url = "/spot/api/songs";
+    browser
+        .get(url)
+        .await
+        .assert_status(StatusCode::TEMPORARY_REDIRECT);
+    sign_in(&browser, "/spot").await;
+    assert_eq!(
+        browser.get(url).await.json::<Value>(),
+        json!({ "songs": [] })
+    );
+
+    // somebody else's plays don't count
+    run(
+        &state,
+        "insert into spot.users
+            (email, name, scopes, access_token, refresh_token, access_expires, auth_token)
+         values ('ben@example.com', 'Ben', '{}', '', '', 0, 'ben')",
+    )
+    .await;
+    // a was renamed since its first play; b and c were played as often, c last; the rest once
+    run(
+        &state,
+        "insert into spot.plays (user_id, spotify_id, played_at, played_at_minute, name, artist_names)
+         select u.id, p.song, now() - p.ago * interval '1 hour', now() - p.ago * interval '1 hour', p.name, '{Low Field,Ana}'
+         from spot.users u, (values
+            ('ana@example.com', 'a', 90, 'old name'), ('ana@example.com', 'a', 80, 'a'), ('ana@example.com', 'a', 70, 'a'),
+            ('ana@example.com', 'b', 60, 'b'), ('ana@example.com', 'b', 50, 'b'),
+            ('ana@example.com', 'c', 65, 'c'), ('ana@example.com', 'c', 40, 'c'),
+            ('ben@example.com', 'c', 3, 'c'), ('ben@example.com', 'c', 2, 'c')
+         ) as p (email, song, ago, name)
+         where u.email = p.email",
+    )
+    .await;
+    run(
+        &state,
+        "insert into spot.plays (user_id, spotify_id, played_at, played_at_minute, name, artist_names)
+         select id, 'once' || n, now() - n * interval '1 minute', now() - n * interval '1 minute', 'once', '{Ana}'
+         from spot.users, generate_series(1, 9) n where email = 'ana@example.com'",
+    )
+    .await;
+    let body: Value = browser.get(url).await.json();
+    let songs = body["songs"].as_array().unwrap();
+    assert_eq!(songs.len(), 10);
+    assert_eq!(
+        songs[0],
+        json!({ "spotify_id": "a", "name": "a", "artist_names": ["Low Field", "Ana"], "count": 3 })
+    );
+    let ids: Vec<_> = songs[1..4].iter().map(|s| &s["spotify_id"]).collect();
+    assert_eq!(ids, ["c", "b", "once1"]);
+    assert_eq!(songs[1]["count"], 2);
+}
+
+#[tokio::test]
 async fn test_no_plays_yet() {
     let state = spot(&Fake::new()).await;
     let browser = browser(&state);
