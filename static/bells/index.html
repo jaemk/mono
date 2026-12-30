@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bells</title>
+  <meta name="description" content="Listen to English change ringing, follow one bell through the changes, or ring it yourself.">
+  <meta property="og:title" content="Bells">
+  <meta property="og:description" content="Listen to English change ringing, follow one bell through the changes, or ring it yourself.">
+  <meta name="theme-color" content="#1f3d36">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f3d36'/%3E%3Cpath d='M16 6c-1.2 0-2 .8-2 1.8-3.2 1-5 3.6-5 7.2 0 3-.6 4.8-2 6.2v1h18v-1c-1.4-1.4-2-3.2-2-6.2 0-3.6-1.800-6.200-5-7.200 0-1-.8-1.800-2-1.800zM13.500 25.200a2.600 2.600 0 0 0 5 0z' fill='%23d9b25f'/%3E%3C/svg%3E">
+  <link rel="preload" href="cabin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="caslon.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <section class="stage" aria-label="The tower">
+      <canvas id="chamber" aria-hidden="true"></canvas>
+      <div class="board" id="board">
+        <h1>Bells</h1>
+        <p class="board-method" id="board-method">Plain Bob Minor</p>
+        <p class="board-detail" id="board-detail">60 changes on six bells</p>
+        <p class="board-now">
+          <span id="board-change"></span>
+          <span id="board-call" class="board-call"></span>
+        </p>
+        <p class="board-record" id="board-record" hidden></p>
+      </div>
+      <div class="pull-wrap" id="pull-wrap" hidden>
+        <button type="button" class="pull" id="pull">Pull <small>Press here, the rope, or the space bar</small></button>
+      </div>
+    </section>
+
+    <section class="rows" aria-label="The rows">
+      <div class="place" id="place" aria-hidden="true"></div>
+      <ul class="key" id="key" aria-label="The lines">
+        <li class="treble" id="key-treble">Bell 1, the treble</li>
+        <li class="followed" id="key-followed"></li>
+      </ul>
+      <canvas id="lines" aria-hidden="true"></canvas>
+      <p class="year" id="year" hidden></p>
+      <div class="striking" id="striking" hidden>
+        <p class="striking-line" id="striking-line"></p>
+        <p class="striking-note" id="striking-note"></p>
+        <p class="striking-missed" id="striking-missed"></p>
+      </div>
+    </section>
+
+    <form class="controls" id="controls" autocomplete="off" onsubmit="return false">
+      <div class="eve-top" id="eve-top" hidden>
+        <p class="eve-status" id="eve-status" role="status"></p>
+        <button type="button" class="eve-wait" id="eve-wait" hidden>Wait for the ringing</button>
+      </div>
+      <div class="control-row">
+        <button type="button" class="ring" id="ring">Ring</button>
+        <label class="field method">
+          <span>Method</span>
+          <select id="method"></select>
+        </label>
+        <div class="field length" id="length" role="radiogroup" aria-labelledby="length-label">
+          <span id="length-label">How much</span>
+          <div class="segments">
+            <label><input type="radio" name="length" value="course" checked><span>Plain course</span></label>
+            <label><input type="radio" name="length" value="extent" id="extent"><span>Every order</span></label>
+          </div>
+        </div>
+        <label class="field speed">
+          <span>Speed <output id="speed-out"></output></span>
+          <input type="range" id="speed" min="3" max="8" step="0.1" value="3.9">
+        </label>
+        <div class="field follow" role="radiogroup" aria-labelledby="follow-label">
+          <span id="follow-label">Follow a bell</span>
+          <div class="plates" id="follow"></div>
+        </div>
+        <label class="switch"><input type="checkbox" id="hand"><span id="hand-text">Ring this bell yourself</span></label>
+        <button type="button" class="sound" id="sound" aria-pressed="true" aria-label="Sound" title="Turn the sound off">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="horn" d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path class="waves" d="M15 9a4.200 4.200 0 0 1 0 6M17.500 6.500a7.800 7.800 0 0 1 0 11"/><path class="cross" d="M15.500 9.500l5 5M20.500 9.500l-5 5"/></svg>
+        </button>
+      </div>
+
+      <div class="control-row own" id="own" hidden>
+        <label class="field">
+          <span>Bells that change</span>
+          <input type="number" id="own-bells" min="3" max="8" value="6" inputmode="numeric">
+        </label>
+        <label class="field wide">
+          <span>Place notation</span>
+          <input type="text" id="own-notation" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="&amp;-16-16-16,12">
+        </label>
+        <p class="own-note" id="own-note" role="status"></p>
+      </div>
+    </form>
+
+    <div class="sr-only" id="announce" role="status" aria-live="polite"></div>
+
+    <section class="eve" id="eve" aria-labelledby="eve-title">
+      <h2 id="eve-title">New Year's Eve</h2>
+      <div>
+        <p>On New Year's Eve many towers ring the old year out with the bells half-muffled: a leather pad on one side of each clapper makes every second row sound like an echo of the one before. At midnight the lowest bell strikes twelve, the pads come off, and the bells ring in the new year.</p>
+        <p>This page does the same by your own clock. The ringing starts at 11:35 pm on December 31.</p>
+      </div>
+      <button type="button" id="eve-hear">Hear how the year ends</button>
+    </section>
+
+    <section class="notes">
+      <article class="reading">
+        <h2>Reading the lines</h2>
+        <p>Read each row of numbers from left to right. The first number is the bell that strikes first and the last number is the bell that strikes last. Then the row below it is rung.</p>
+        <p>The blue line joins up one bell from row to row, the one you chose under <b>Follow a bell</b>. Here it follows bell 2:</p>
+        <svg class="example" viewBox="0 0 330 160" role="img" aria-label="Six rows of Plain Bob Minor with a line through bell 2. It strikes second, first, first again, second, third, and fourth.">
+          <path d="M44 14 16 40V66L44 92 72 118 100 144" />
+          <g id="example-rows"></g>
+          <g class="says">
+            <text x="184" y="14">2 strikes second</text>
+            <text x="184" y="40">then first</text>
+            <text x="184" y="66">first again</text>
+            <text x="184" y="92">second</text>
+            <text x="184" y="118">third</text>
+            <text x="184" y="144">fourth</text>
+          </g>
+        </svg>
+        <p>Where the line goes to the right, the bell strikes one place later than in the row before. Where it goes to the left, it strikes one place earlier, and where it goes straight down, it stays in the same place. Ringers learn the shape of this line by heart and ring their bell by it.</p>
+        <p>The red line is the same for bell 1, the highest bell, which is called the treble. In most methods the treble takes the simplest path, so the other ringers use it as a guide.</p>
+      </article>
+      <article>
+        <h2>What you are hearing</h2>
+        <p>Each rope turns one bell full circle, from mouth up to mouth up. A swing takes about two seconds, and the ringer can only hold it back or hurry it a little. That is too slow for a tune, so ringers change the order of the bells instead.</p>
+        <p>They start in rounds, from the highest bell down to the lowest. After that every row has a new order, and from one row to the next a bell moves by one place at most. A method is a pattern for these moves that ringers learn by heart.</p>
+        <p>After every second row there is a pause as long as one blow. A bell swings one way for the first of the two rows and back for the second, and most English ringers leave this gap before they start the next pair. It makes the pairs easier to hear.</p>
+        <p>Six bells can be put in 720 orders. Ringing all of them takes about 24 minutes. Eight bells have 40,320 orders. In 1963, eight ringers in Loughborough rang them all without a break, in 17 hours and 58 minutes.</p>
+      </article>
+    </section>
+  </div>
+
+  <noscript><p class="noscript">This page needs JavaScript to ring the bells.</p></noscript>
+</body>
+</html>

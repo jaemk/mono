@@ -191,6 +191,10 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
         .merge(flip::router())
         .merge(pages("threeway", threeway))
         .merge(pages("tidepool", tidepool))
+        .merge(pages(
+            "bells",
+            Router::new().fallback_service(ServeDir::new("static/bells")),
+        ))
         // The files' own redirect for a folder does not know that they are under /tidepool.
         .route(
             "/tidepool/monterey",

@@ -1,0 +1,1057 @@
+@font-face {
+  font-family: "Cabin";
+  src: url("cabin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  src: url("caslon.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  src: url("caslon-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  --lime: #dde4e2;
+  --shadow: #b9c4c3;
+  --green: #1f3d36;
+  --deep: #15302a;
+  --gilt: #d9b25f;
+  --chalk: #f3efe2;
+  --mist: #b9c9c3;
+  --red: #b3262e;
+  --blue: #24478f;
+  --ink: #1d2a2b;
+  --paper: #eef2f1;
+  --serif: "Libre Caslon Text", Georgia, serif;
+  --sans: "Cabin", system-ui, sans-serif;
+  --edge: max(18px, 3vw);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 16px/1.5 var(--sans);
+  touch-action: manipulation;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.controls :focus-visible,
+.eve :focus-visible {
+  outline-color: var(--chalk);
+}
+
+/* the page: the tower and the rows, the controls, New Year's Eve, the notes */
+
+.app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-rows: clamp(500px, calc(100vh - 132px), 800px) auto auto auto;
+  max-width: 2400px;
+  margin: 0 auto;
+}
+
+/* the controls are taller on New Year's Eve, and where they take two lines */
+@media (min-width: 1000px) {
+  .app:has(.eve-top:not([hidden])) {
+    grid-template-rows: clamp(460px, calc(100vh - 190px), 800px) auto auto auto;
+  }
+}
+
+@media (min-width: 1000px) and (max-width: 1379px) {
+  .app {
+    grid-template-rows: clamp(460px, calc(100vh - 192px), 800px) auto auto auto;
+  }
+
+  .app:has(.eve-top:not([hidden])) {
+    grid-template-rows: clamp(460px, calc(100vh - 250px), 800px) auto auto auto;
+  }
+}
+
+.stage {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--lime);
+}
+
+#chamber {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.rows {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  min-width: 0;
+  min-height: 0;
+}
+
+#lines {
+  display: block;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+
+.place {
+  flex: none;
+  height: 68px;
+  padding: 12px 18px 0;
+  border-bottom: 1px solid var(--shadow);
+  font: italic 400 30px/1.15 var(--serif);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.place small {
+  display: block;
+  font: 400 13px/1.3 var(--sans);
+  color: #44585a;
+  font-style: normal;
+}
+
+/* which line is whose */
+
+.key {
+  position: absolute;
+  top: 0;
+  right: 18px;
+  height: 68px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.3;
+  color: #33484a;
+}
+
+.key li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.key li::before {
+  content: "";
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--blue);
+}
+
+.key .treble::before {
+  background: var(--red);
+}
+
+/* the new year, while the tenor strikes twelve */
+
+.year,
+.eve {
+  background-color: #14213c;
+  background-image: linear-gradient(#0f1a31, #1d3054);
+  isolation: isolate;
+}
+
+.year::before,
+.eve::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='340' fill='%23fffff0'%3E%3Ccircle cx='200' cy='222' r='1.0' opacity='0.4'/%3E%3Ccircle cx='10' cy='129' r='0.7' opacity='0.8'/%3E%3Ccircle cx='288' cy='203' r='0.9' opacity='0.7'/%3E%3Ccircle cx='65' cy='150' r='0.6' opacity='0.9'/%3E%3Ccircle cx='30' cy='275' r='0.6' opacity='0.8'/%3E%3Ccircle cx='143' cy='139' r='1.3' opacity='0.4'/%3E%3Ccircle cx='31' cy='306' r='0.9' opacity='0.4'/%3E%3Ccircle cx='409' cy='317' r='0.6' opacity='0.6'/%3E%3Ccircle cx='61' cy='109' r='1.0' opacity='0.4'/%3E%3Ccircle cx='290' cy='23' r='0.6' opacity='0.8'/%3E%3Ccircle cx='169' cy='143' r='1.0' opacity='0.6'/%3E%3Ccircle cx='163' cy='16' r='1.1' opacity='0.9'/%3E%3Ccircle cx='404' cy='224' r='0.7' opacity='0.6'/%3E%3Ccircle cx='52' cy='83' r='0.7' opacity='0.7'/%3E%3Ccircle cx='337' cy='170' r='0.6' opacity='0.8'/%3E%3Ccircle cx='182' cy='176' r='0.6' opacity='0.6'/%3E%3Ccircle cx='164' cy='259' r='0.6' opacity='0.7'/%3E%3Ccircle cx='79' cy='234' r='0.6' opacity='0.5'/%3E%3Ccircle cx='146' cy='215' r='0.6' opacity='0.6'/%3E%3Ccircle cx='91' cy='98' r='0.8' opacity='0.9'/%3E%3Ccircle cx='202' cy='320' r='0.6' opacity='0.9'/%3E%3Ccircle cx='155' cy='68' r='1.2' opacity='0.9'/%3E%3Ccircle cx='9' cy='94' r='1.2' opacity='0.6'/%3E%3Ccircle cx='105' cy='9' r='0.6' opacity='0.7'/%3E%3Ccircle cx='211' cy='14' r='0.7' opacity='0.8'/%3E%3Ccircle cx='345' cy='216' r='0.7' opacity='0.7'/%3E%3Ccircle cx='113' cy='317' r='1.4' opacity='0.4'/%3E%3Ccircle cx='125' cy='292' r='0.7' opacity='0.9'/%3E%3Ccircle cx='294' cy='76' r='0.7' opacity='0.5'/%3E%3Ccircle cx='285' cy='234' r='0.6' opacity='0.9'/%3E%3Ccircle cx='177' cy='85' r='0.8' opacity='0.9'/%3E%3Ccircle cx='234' cy='211' r='1.4' opacity='0.9'/%3E%3Ccircle cx='316' cy='143' r='0.9' opacity='0.9'/%3E%3Ccircle cx='328' cy='196' r='0.7' opacity='0.6'/%3E%3C/svg%3E");
+  z-index: -1;
+}
+
+.year {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  font: 400 clamp(84px, 8vw, 116px) / 1 var(--serif);
+  font-variant-numeric: lining-nums;
+  color: var(--gilt);
+  animation: year 1.6s ease-out;
+}
+
+@keyframes year {
+  from {
+    opacity: 0;
+  }
+}
+
+.striking {
+  flex: none;
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--shadow);
+}
+
+.striking p {
+  margin: 0;
+}
+
+.striking-line {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.striking-note,
+.striking-missed {
+  font-size: 13px;
+  color: #3d5254;
+}
+
+/* the painted board, which hangs from the beam */
+
+.board {
+  position: absolute;
+  left: var(--edge);
+  top: calc(var(--ceiling, 24%) + 26px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: min(360px, 38%);
+  min-height: 178px;
+  padding: 20px 22px 18px;
+  background: var(--green);
+  color: var(--gilt);
+  font-family: var(--serif);
+  border-radius: 2px;
+  box-shadow:
+    0 0 0 5px var(--deep),
+    0 0 0 7px var(--gilt),
+    0 0 0 10px var(--deep),
+    0 18px 22px -4px rgba(29, 42, 43, 0.55);
+}
+
+.board::before {
+  content: "";
+  position: absolute;
+  left: 34px;
+  right: 34px;
+  top: -26px;
+  height: 17px;
+  border: solid #3b3a34;
+  border-width: 0 2px;
+}
+
+.board::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border: 1px solid rgba(217, 178, 95, 0.55);
+  pointer-events: none;
+}
+
+.board h1 {
+  margin: 0 0 4px;
+  font: 400 34px/1.1 var(--serif);
+}
+
+.board p {
+  margin: 0;
+}
+
+.board .board-method {
+  font: italic 400 24px/1.25 var(--serif);
+}
+
+.board .board-detail {
+  margin-top: 2px;
+  font: 400 15px/1.4 var(--serif);
+}
+
+.board .board-now {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  min-height: 1.5em;
+  font: 400 17px/1.4 var(--serif);
+  font-variant-numeric: tabular-nums;
+}
+
+/* nothing is said while the bells stand */
+.board-now:not(:has(:not(:empty))) {
+  display: none;
+}
+
+.board-now span:empty {
+  display: none;
+}
+
+.board-call {
+  margin-left: auto;
+  font-style: italic;
+}
+
+.board .board-record {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(217, 178, 95, 0.55);
+  font: 400 16px/1.5 var(--serif);
+}
+
+/* once the record is on the board, there is nothing more to follow */
+.board:has(.board-record:not([hidden])) .board-now {
+  display: none;
+}
+
+/* the controls */
+
+.controls {
+  grid-column: 1 / -1;
+  padding: 18px var(--edge) 20px;
+  background: var(--green);
+  color: var(--chalk);
+  border-top: 3px solid var(--gilt);
+}
+
+.control-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 22px;
+  align-items: flex-end;
+}
+
+.control-row.own {
+  margin-top: 16px;
+}
+
+.ring {
+  min-width: 118px;
+  height: 58px;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 4px;
+  background: linear-gradient(#e6c57a, #cfa450);
+  color: #22200f;
+  font: 400 26px/1 var(--serif);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 0 #8c6c2c;
+}
+
+.ring:hover {
+  background: linear-gradient(#efd291, #d8af5c);
+}
+
+.ring:active {
+  transform: translateY(2px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.ring.on {
+  background: var(--red);
+  color: #fff;
+  box-shadow: 0 2px 0 #74141a;
+}
+
+.ring:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field > span {
+  font-size: 14px;
+  line-height: 1.2;
+  color: var(--mist);
+}
+
+.field output {
+  color: var(--chalk);
+  font-variant-numeric: tabular-nums;
+}
+
+.field.wide {
+  flex: 1 1 260px;
+}
+
+select,
+input[type="number"],
+input[type="text"] {
+  height: 44px;
+  padding: 0 12px;
+  background-color: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(217, 178, 95, 0.6);
+  border-radius: 4px;
+}
+
+select {
+  appearance: none;
+  width: 212px;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.500l5 5 5-5' fill='none' stroke='%23d9b25f' stroke-width='1.800'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px 8px;
+  text-overflow: ellipsis;
+}
+
+select option,
+select optgroup {
+  background: #fff;
+  color: var(--ink);
+}
+
+input::placeholder {
+  color: var(--mist);
+}
+
+.segments {
+  display: flex;
+  height: 44px;
+  border: 1px solid rgba(217, 178, 95, 0.6);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.segments label {
+  position: relative;
+  display: grid;
+  flex: 1 1 auto;
+}
+
+.segments input,
+.plates input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segments span {
+  display: grid;
+  place-items: center;
+  padding: 0 14px;
+  white-space: nowrap;
+  border-radius: 3px;
+}
+
+.segments input:checked + span {
+  background: var(--gilt);
+  color: #22200f;
+}
+
+.segments input:disabled + span {
+  opacity: 0.45;
+}
+
+.segments input:disabled {
+  cursor: default;
+}
+
+.segments input:focus-visible + span,
+.plates input:focus-visible + span {
+  outline: 3px solid var(--chalk);
+  outline-offset: 2px;
+}
+
+.speed input {
+  appearance: none;
+  width: 158px;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.speed input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(217, 178, 95, 0.55);
+}
+
+.speed input::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(217, 178, 95, 0.55);
+}
+
+.speed input::-webkit-slider-thumb {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  margin-top: -10px;
+  border: 3px solid var(--green);
+  border-radius: 50%;
+  background: var(--gilt);
+  box-shadow: 0 0 0 1px var(--gilt);
+}
+
+.speed input::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 3px solid var(--green);
+  border-radius: 50%;
+  background: var(--gilt);
+  box-shadow: 0 0 0 1px var(--gilt);
+}
+
+/* the bells to follow, like the numbers on the beam */
+
+.plates {
+  display: flex;
+  gap: 5px;
+}
+
+.plates label {
+  position: relative;
+}
+
+.plates span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 44px;
+  border: 1px solid rgba(217, 178, 95, 0.6);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.plates input:hover + span {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.plates input:checked + span {
+  background: var(--blue);
+  border-color: var(--chalk);
+  color: #fff;
+}
+
+.plates label:first-child input:checked + span {
+  background: var(--red);
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid rgba(217, 178, 95, 0.7);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+}
+
+.switch input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--mist);
+  transition: transform 0.15s ease-out;
+}
+
+.switch input:checked {
+  background: var(--gilt);
+}
+
+.switch input:checked::after {
+  background: var(--green);
+  transform: translateX(20px);
+}
+
+.sound {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0;
+  background: transparent;
+  border: 1px solid rgba(217, 178, 95, 0.6);
+  border-radius: 4px;
+}
+
+.sound:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.sound svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--gilt);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.sound .horn {
+  fill: var(--gilt);
+  stroke-linejoin: round;
+}
+
+.sound[aria-pressed="true"] .cross,
+.sound[aria-pressed="false"] .waves {
+  display: none;
+}
+
+.own-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 15px;
+}
+
+.own-note.bad {
+  color: #ffc9b8;
+}
+
+/* the button for a bell rung by hand: beside the ropes on a wide screen, at the bottom of a phone */
+
+.pull-wrap {
+  position: absolute;
+  left: var(--edge);
+  bottom: 22px;
+  width: min(360px, 38%);
+}
+
+.pull {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 84px;
+  padding: 0 12px;
+  border: 2px solid var(--chalk);
+  border-radius: 6px;
+  background: var(--blue);
+  color: #fff;
+  font: 400 30px/1 var(--serif);
+  box-shadow: 0 8px 18px rgba(10, 20, 18, 0.45);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pull small {
+  font: 400 14px/1.2 var(--sans);
+}
+
+.pull:active,
+.pull.down {
+  background: #1a3573;
+  transform: translateY(2px);
+}
+
+.eve-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  margin: 0 0 18px;
+}
+
+.eve-status {
+  margin: 0;
+  font: italic 400 21px/1.3 var(--serif);
+  color: var(--gilt);
+}
+
+.eve-wait,
+.eve button {
+  min-height: 44px;
+  padding: 0 20px;
+  background: transparent;
+  color: var(--gilt);
+  border: 1px solid var(--gilt);
+  border-radius: 4px;
+}
+
+.eve-wait[aria-pressed="true"] {
+  background: var(--gilt);
+  color: #22200f;
+}
+
+.eve-wait:hover,
+.eve button:hover {
+  background: rgba(217, 178, 95, 0.18);
+}
+
+.eve-wait[aria-pressed="true"]:hover {
+  background: #e6c57a;
+}
+
+/* New Year's Eve, under a night sky */
+
+.eve {
+  position: relative;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 62ch) auto;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px 40px;
+  padding: 34px var(--edge) 36px;
+  color: #e9edf4;
+}
+
+/* the stars stay out of the text */
+.eve::before {
+  right: auto;
+  width: calc(var(--edge) + 230px);
+  -webkit-mask-image: linear-gradient(90deg, #000 60%, transparent);
+  mask-image: linear-gradient(90deg, #000 60%, transparent);
+}
+
+.eve h2 {
+  position: relative;
+  margin: 0;
+  max-width: 6em;
+  font: 400 36px/1.1 var(--serif);
+  color: var(--gilt);
+}
+
+.eve p {
+  margin: 0 0 8px;
+}
+
+.eve p:last-child {
+  margin: 0;
+}
+
+/* the notes */
+
+.notes {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 36px 64px;
+  max-width: 1240px;
+  padding: 40px var(--edge) 72px;
+}
+
+.notes h2 {
+  margin: 0 0 12px;
+  font: 400 28px/1.2 var(--serif);
+}
+
+.notes p {
+  margin: 0 0 12px;
+  max-width: 62ch;
+}
+
+/* the example in the notes */
+
+.example {
+  display: block;
+  width: 100%;
+  max-width: 400px;
+  margin: 18px 0 20px;
+  font: 500 17px var(--sans);
+  fill: var(--ink);
+}
+
+.example text {
+  dominant-baseline: central;
+}
+
+.example path {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+}
+
+.example g:not(.says) text {
+  text-anchor: middle;
+}
+
+.example .two {
+  font-weight: 700;
+  fill: var(--blue);
+  stroke: var(--paper);
+  stroke-width: 6;
+  paint-order: stroke;
+}
+
+.example .says {
+  font-size: 15px;
+  fill: #33484a;
+}
+
+.noscript {
+  padding: 20px;
+}
+
+/* one above the other: a phone, a tablet held upright */
+
+@media (max-width: 999px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    background: var(--green);
+  }
+
+  .board {
+    position: relative;
+    left: auto;
+    top: auto;
+    display: block;
+    order: -1;
+    width: auto;
+    min-height: 0;
+    padding: 12px 18px 10px;
+    box-shadow: none;
+    border-bottom: 3px solid var(--gilt);
+    border-radius: 0;
+  }
+
+  .board::before,
+  .board::after {
+    display: none;
+  }
+
+  .board h1 {
+    display: inline;
+    font-size: 24px;
+    margin-right: 10px;
+  }
+
+  .board .board-method {
+    display: inline;
+    font-size: 19px;
+  }
+
+  .board .board-detail {
+    font-size: 14px;
+  }
+
+  .board .board-now {
+    display: flex;
+    justify-content: flex-start;
+    gap: 14px;
+    margin-top: 2px;
+    font-size: 16px;
+  }
+
+  .board-call {
+    margin-left: 0;
+  }
+
+  .board .board-record {
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+
+  #chamber {
+    height: max(196px, calc(38vh - 24px));
+  }
+
+  .place {
+    height: 52px;
+    padding: 7px 16px 0;
+    font-size: 24px;
+  }
+
+  .key {
+    right: 16px;
+    height: 52px;
+    gap: 2px;
+  }
+
+  #lines {
+    flex: none;
+    height: clamp(180px, 29vh, 254px);
+  }
+
+  .controls {
+    padding: 14px 16px 20px;
+  }
+
+  .control-row {
+    gap: 14px;
+  }
+
+  .ring {
+    flex: 1 1 100%;
+    height: 54px;
+  }
+
+  .field,
+  .switch {
+    flex: 1 1 100%;
+  }
+
+  select,
+  .speed input {
+    width: 100%;
+  }
+
+  .plates label {
+    flex: 1 1 0;
+  }
+
+  .plates span {
+    width: auto;
+  }
+
+  .switch {
+    flex: 1 1 60%;
+  }
+
+  .pull small {
+    display: none;
+  }
+
+  /* Stop and Pull side by side, whatever part of the page is in view */
+  .pull-wrap {
+    position: fixed;
+    left: 124px;
+    right: 14px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    z-index: 5;
+    width: auto;
+  }
+
+  .pull {
+    height: 76px;
+  }
+
+  .hand-ringing .ring {
+    position: fixed;
+    left: 14px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    z-index: 5;
+    width: 98px;
+    min-width: 0;
+    height: 76px;
+    padding: 0;
+    border: 2px solid var(--chalk);
+    border-radius: 6px;
+    box-shadow: 0 8px 18px rgba(10, 20, 18, 0.45);
+  }
+
+  .eve {
+    grid-template-columns: minmax(0, 1fr);
+    justify-content: start;
+    justify-items: start;
+    padding: 28px 16px 30px;
+  }
+
+  .eve::before {
+    width: 100%;
+    height: 84px;
+    -webkit-mask-image: linear-gradient(90deg, transparent 50%, #000 80%);
+    mask-image: linear-gradient(90deg, transparent 50%, #000 80%);
+  }
+
+  .eve h2 {
+    max-width: none;
+    font-size: 30px;
+  }
+
+  .notes {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 30px 16px 56px;
+  }
+
+  body.hand-ringing .notes {
+    padding-bottom: 120px;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 999px) {
+  .ring {
+    flex: 0 0 150px;
+  }
+
+  .field,
+  .switch {
+    flex: 1 1 200px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+    animation: none !important;
+  }
+}
