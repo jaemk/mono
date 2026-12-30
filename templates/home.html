@@ -32,7 +32,10 @@
             {{ <pill url="https://photo.kominick.com" icon="camera" text="photography" /> }}
             {{ <pill url="mailto:james@kominick.com" icon="mail" text="james@kominick.com" /> }}
         </div>
-        <a href="#projects" class="hero-next" aria-label="Projects">{{ <icon name="down" /> }}</a>
+        <div class="hero-next">
+            <a href="#projects">Projects{{ <icon name="down" /> }}</a>
+            <a href="#sites">Sites{{ <icon name="down" /> }}</a>
+        </div>
     </section>
 
     <section id="projects" class="section">
@@ -58,32 +61,36 @@
     <section id="sites" class="section">
         <h2>Sites</h2>
         <ul class="cards">
-            {{ <site name="komino" url="https://kominick.com/komino" label="kominick.com/komino" icon="cards"
-                     desc="Multiplayer memory card game played in shared rooms" /> }}
             {{ <site name="detente" url="https://detente.sh" label="detente.sh" icon="review"
                      desc="GitHub pull request review for the phone" /> }}
             {{ <site name="need a nod" url="https://needanod.com" label="needanod.com" icon="tag"
                      desc="Two people ask each other before buying something, to spend less" /> }}
-            {{ <site name="tick" url="https://kominick.com/tick" label="kominick.com/tick" icon="watch"
-                     desc="Mechanical watch timegrapher that listens through the microphone" /> }}
-            {{ <site name="santa run" url="https://kominick.com/santa-run/2026" label="kominick.com/santa-run" icon="map"
-                     desc="Turn-by-turn map of the Charlestown-Richmond Fire Department Santa Runs" /> }}
-            {{ <site name="flip" url="https://kominick.com/flip" label="kominick.com/flip" icon="coins"
-                     desc="Coin flip with adjustable odds" /> }}
+            {{ <site name="mind" url="https://jaemk.github.io/mind/" label="jaemk.github.io/mind" icon="box"
+                     desc="Package manager for the skills, agents, rules, and tools of coding agents" /> }}
+            {{ <site name="sirene" url="https://jaemk.github.io/sirene/" label="jaemk.github.io/sirene" icon="diagram"
+                     desc="Local editor and viewer for Mermaid, PlantUML, and Graphviz DOT diagrams" /> }}
             {{ <site name="spotie" url="https://spotie.app" label="spotie.app" icon="music"
                      desc="Loops a passage of the song you are playing on Spotify, for learning it by ear" /> }}
             {{ <site name="outside" url="https://outside.kominick.com" label="outside.kominick.com" icon="sun"
                      desc="Weather forecast and alerts for the Rhode Island coast" /> }}
             {{ <site name="strata" url="https://kominick.com/strata/" label="kominick.com/strata" icon="layers"
                      desc="A git repo's history drawn as layers of rock" /> }}
-            {{ <site name="threeway" url="https://kominick.com/threeway/" label="kominick.com/threeway" icon="merge"
-                     desc="A merge conflict to resolve every day" /> }}
             {{ <site name="tidepool" url="https://kominick.com/tidepool/" label="kominick.com/tidepool" icon="waves"
                      desc="Simulated tide pools that follow the actual tide and weather at Quonnie Pond, Monterey, Oahu, and Bar Harbor" /> }}
             {{ <site name="bells" url="https://kominick.com/bells/" label="kominick.com/bells" icon="bell"
                      desc="Church bells rung in changing orders, and the new year rung in at midnight on December 31" /> }}
             {{ <site name="unplugged" url="https://kominick.com/unplugged/" label="kominick.com/unplugged" icon="plug"
                      desc="A small database that you can cut off from power at any moment" /> }}
+            {{ <site name="threeway" url="https://kominick.com/threeway/" label="kominick.com/threeway" icon="merge"
+                     desc="A merge conflict to resolve every day" /> }}
+            {{ <site name="komino" url="https://kominick.com/komino" label="kominick.com/komino" icon="cards"
+                     desc="Multiplayer memory card game played in shared rooms" /> }}
+            {{ <site name="tick" url="https://kominick.com/tick" label="kominick.com/tick" icon="watch"
+                     desc="Mechanical watch timegrapher that listens through the microphone" /> }}
+            {{ <site name="flip" url="https://kominick.com/flip" label="kominick.com/flip" icon="coins"
+                     desc="Coin flip with adjustable odds" /> }}
+            {{ <site name="santa run" url="https://kominick.com/santa-run/2026" label="kominick.com/santa-run" icon="map"
+                     desc="Turn-by-turn map of the Charlestown-Richmond Fire Department Santa Runs" /> }}
             {{ <site name="ip" url="https://ip.kominick.com" label="ip.kominick.com" icon="globe"
                      desc="Your public IP address as plain text" /> }}
         </ul>

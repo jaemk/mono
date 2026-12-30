@@ -1000,26 +1000,31 @@ async fn test_homepage_host() {
         .find(r#"href="https://detente.sh" aria-label="detente web app""#)
         .expect("detente's web app");
     assert!(docs < app);
+    // the sites, in the order of the page
+    let mut above = 0;
     for site in [
-        "https://kominick.com/komino",
         "https://detente.sh",
         "https://needanod.com",
-        "https://kominick.com/tick",
-        "https://kominick.com/santa-run/2026",
-        "https://kominick.com/flip",
+        "https://jaemk.github.io/mind/",
+        "https://jaemk.github.io/sirene/",
         "https://spotie.app",
         "https://outside.kominick.com",
         "https://kominick.com/strata/",
-        "https://kominick.com/threeway/",
         "https://kominick.com/tidepool/",
         "https://kominick.com/bells/",
         "https://kominick.com/unplugged/",
+        "https://kominick.com/threeway/",
+        "https://kominick.com/komino",
+        "https://kominick.com/tick",
+        "https://kominick.com/flip",
+        "https://kominick.com/santa-run/2026",
         "https://ip.kominick.com",
     ] {
-        assert!(
-            text.contains(&format!(r#"href="{site}" class="card""#)),
-            "{site}"
-        );
+        let place = text
+            .find(&format!(r#"href="{site}" class="card""#))
+            .unwrap_or_else(|| panic!("{site}"));
+        assert!(place > above, "{site}");
+        above = place;
     }
     // every icon the page asks for is on its sheet
     let icons: Vec<&str> = text
@@ -1036,6 +1041,13 @@ async fn test_homepage_host() {
     let place = |id: &str| text.find(&format!("id=\"{id}\"")).unwrap();
     let landing = &text[place("top")..place("projects")];
     assert_eq!(landing.matches("class=\"pill ").count(), 4);
+    // with a way down to each of the two lists
+    for (list, name) in [("projects", "Projects"), ("sites", "Sites")] {
+        assert!(
+            landing.contains(&format!("<a href=\"#{list}\">{name}<svg")),
+            "{list}"
+        );
+    }
     assert!(!landing.contains("class=\"card\"") && !landing.contains("<img"));
     assert!(place("projects") < place("sites") && place("sites") < place("about"));
     // paste is private, so the homepage does not advertise it
