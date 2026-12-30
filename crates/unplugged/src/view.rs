@@ -218,7 +218,7 @@ fn task_name(task: Task) -> &'static str {
 }
 
 /// Where the transaction `i` of the list stands, as a name for the page to style by and the
-/// words that say it.
+/// words that say it. Why one was refused is in `why`.
 fn fate(m: &Machine, i: usize) -> (&'static str, &'static str) {
     if i >= m.cursor {
         return ("waiting", "waiting");
@@ -243,6 +243,14 @@ fn fate(m: &Machine, i: usize) -> (&'static str, &'static str) {
     }
 }
 
+/// Why the transaction `i` of the list was refused.
+fn why(m: &Machine, i: usize) -> Option<&str> {
+    match m.seen.get(i) {
+        Some(Seen::Refused(why)) => Some(why),
+        _ => None,
+    }
+}
+
 /// Everything the page draws of the machine. `text` is what the last step did.
 pub fn machine_json(m: &Machine, text: &str, refused: &[String]) -> String {
     let mut kept = m.disk.clone();
@@ -256,6 +264,8 @@ pub fn machine_json(m: &Machine, text: &str, refused: &[String]) -> String {
             .filter(|&p| m.pages.bytes[p].iter().any(|&b| b != 0))
             .map(|p| {
                 let b = &m.pages.bytes[p];
+                let written = b[..SECTOR] == m.disk.read(File::Data, 2 * p)[..]
+                    && b[SECTOR..] == m.disk.read(File::Data, 2 * p + 1)[..];
                 let mut lines = page::describe(b[..SECTOR].try_into().expect("a sector"), 0, b[0]);
                 lines.extend(page::describe(
                     b[SECTOR..].try_into().expect("a sector"),
@@ -270,7 +280,7 @@ pub fn machine_json(m: &Machine, text: &str, refused: &[String]) -> String {
                 format!(
                     r#"{{"page":{p},"kind":"{kind}","lines":{},"dirty":{}}}"#,
                     list(lines, |l| esc(&l)),
-                    m.dirty & (1 << p) != 0
+                    !written
                 )
             })
             .collect();
@@ -334,9 +344,10 @@ pub fn machine_json(m: &Machine, text: &str, refused: &[String]) -> String {
     let payments = list(0..m.list.len(), |i| {
         let (state, words) = fate(m, i);
         format!(
-            r#"{{"text":{},"state":"{state}","words":{}}}"#,
+            r#"{{"text":{},"state":"{state}","words":{},"why":{}}}"#,
             esc(&m.list[i].asked()),
-            esc(words)
+            esc(words),
+            why(m, i).map_or("null".into(), esc)
         )
     });
     format!(

@@ -175,4 +175,8 @@ test("an account opened with no coins and a payment of none are refused", () => 
     state.payments.map((p) => p.state),
     ["refused", "refused"],
   );
+  assert.deepEqual(
+    state.payments.map((p) => p.why),
+    ["A new account has to start with at least 1 coin.", "A payment has to be of at least 1 coin."],
+  );
 });

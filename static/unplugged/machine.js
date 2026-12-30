@@ -18,7 +18,7 @@ function withMore(element, text, more) {
 export function describe(block) {
   if (!block) return "Nothing";
   const rows = block.t.join(", ");
-  const round = block.round == null ? "" : ` Round ${block.round}.`;
+  const round = block.round == null ? "" : ` Its number is ${block.round}.`;
   const half = HALF[block.half ?? 0];
   switch (block.k) {
     case "-":
@@ -44,7 +44,7 @@ export function describe(block) {
 function lines(block) {
   switch (block.k) {
     case "h":
-      return [`Round ${block.round}`];
+      return ["Header", `no. ${block.round}`];
     case "i":
       return [`Page ${block.pg}`];
     case "c":
@@ -159,9 +159,11 @@ function paint(b, file, i, state, group, pick) {
   const choosing = !state.power && group;
   const waiting = state.power && s.unsynced;
   let shown = s.disk;
-  if (choosing) shown = pick > 0 ? group.values[pick - 1] : group.disk;
+  // the write is what there is to decide about, also while it is not on the disk
+  if (choosing) shown = pick > 0 ? group.values[pick - 1] : group.values.at(-1);
   else if (waiting) shown = s.unsynced;
-  const old = state.power && file === "log" && shown.round != null && shown.round < state.round && shown.k !== "h";
+  // the log begins with number 0 until the database has read it
+  const old = state.power && file === "log" && state.round > 0 && i >= state.used && shown.k !== "-";
   b.className =
     `blk k-${shown.k}` +
     (old ? " old" : "") +
@@ -175,18 +177,18 @@ function paint(b, file, i, state, group, pick) {
   want.forEach((line, k) => {
     if (txt.children[k].textContent !== line) txt.children[k].textContent = line;
   });
-  b.lastChild.textContent = choosing && pick > 0 ? "on disk" : "";
-  const name = `${file === "log" ? "Log" : "Data file"} sector ${i}`;
+  b.lastChild.textContent = choosing ? (pick > 0 ? "on disk" : "lost") : "";
+  const name = `${file === "log" ? "Log" : "Data file"}, block ${i + 1}`;
   let text = `${name}. On the disk: ${describe(s.disk)}`;
-  if (waiting) text += ` Written, not synced: ${describe(s.unsynced)}`;
+  if (waiting) text += ` Written, but may not be on the disk yet: ${describe(s.unsynced)}`;
+  if (old) text += " Left over from before the log was emptied.";
   let label = text;
   if (choosing) {
     const next = (pick + 1) % (group.values.length + 1);
     const after = next === 0 ? group.disk : group.values[next - 1];
-    text = `${name}. The disk held: ${describe(group.disk)}`;
-    if (pick > 0) text += ` The write that reached it: ${describe(shown)}`;
+    text = `${name}. This write ${pick > 0 ? "reached the disk" : "was lost"}: ${describe(shown)} The disk held before: ${describe(group.disk)}`;
     label =
-      `${name}. ${pick > 0 ? "A write reached the disk" : "Nothing reached the disk"}: ${describe(shown)} ` +
+      `${name}. ${pick > 0 ? "A write reached the disk" : "Nothing reached the disk, which holds"}: ${describe(pick > 0 ? shown : group.disk)} ` +
       `Press to ${next === 0 ? "put back what the disk held" : "let a write reach the disk"}: ${describe(after)}`;
   }
   b.dataset.tip = text;

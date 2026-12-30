@@ -145,14 +145,17 @@ the control bar, memory, and the disk with the log and the data file on it. The 
 accounts are beside these on a wide page and under them on a phone.
 
 Memory and the disk each have a sentence that says what they are. The machine shows memory (the
-pages of the tree with their rows), the log, and the data file as blocks, one for each sector, 12 to
-a row (6 on a phone) and about 56 px square, with what they hold in words: `Ana 30`, `Page 1`,
-`Commit`, `Round 1`. Long names are cut with an ellipsis, and the whole text is on pointing at a
-block, tapping it, or focusing it. The log shows the sectors up to the last one in use or waiting to
+pages of the tree with their rows, and whether what they hold was written to the data file), the log,
+and the data file as blocks, one for each sector, 12 to a row (8 where that is too narrow for a name
+with its coins, 6 on a phone), with what they hold in words: `Ana 30`, `Page 1`, `Commit`, `Header`
+with its number. Long names are cut with an ellipsis, and the whole text is on pointing at a
+block, tapping it, or focusing it. The page calls sectors blocks, and a round of the log its number.
+The log shows the sectors up to the last one in use or waiting to
 be written, and the rest of that row, with `8 of 40 blocks are in use`. The data file shows each page
 in use as a pair of sectors under `Page 1`. A block shows what is on the disk; what is written and
-not synced is new content on orange hatching, which turns solid when it is synced. Records of an
-earlier round of the log are pale, and the key explains them only when there are any.
+not synced is new content on orange hatching, which turns solid when it is synced. What is left in
+the log from before it was last emptied is pale, also when the design can't tell it from new records,
+and the key explains it only when there is any.
 
 ### UNPLUGGED-15
 The control bar is sticky on a wide page, and at the bottom of the screen on a phone, or at its top
@@ -173,8 +176,9 @@ steps for emptying the log show when the log is emptied.
 With the power out, the page turns dark, all of its text still at 4.5:1 or better, and memory is
 empty. The cord runs from the plug to the machine: between the columns on a wide page, down the
 right edge on a phone, clear of the text on both. Every block with unsynced writes is a button
-that cycles through what the disk held (dashed orange edge) and each of the writes (solid orange
-edge); the other blocks are dimmed and cannot be focused. All start as not on the disk. The bar asks
+that cycles through none of them and each of them, and always shows the write: `lost`, with a
+dashed orange edge, or `on disk`, with a solid one. What the disk held before is in its tip. The
+other blocks are dimmed and cannot be focused. All start as lost. The bar asks
 which of them reached the disk and counts those that did. `All of them` and `None of them` set all,
 `At random` picks. `Plug it back in` starts the recovery, which goes on by itself, and can be stopped
 and stepped through.
@@ -185,8 +189,10 @@ was lost, or which payment is missing, or how many coins there are now and shoul
 place of the line in the bar until the next step, green or red. A failure offers `Now fix it`. No
 harm done offers `Start again` and says to try another moment or other blocks. The payments are listed
 all the time in order with their state (`waiting`, `under way`, `confirmed`, and after a recovery
-`lost`, `not confirmed, and not there`, `not confirmed, but there`), next to the accounts with their
-total, which is red with what it should be when it is wrong.
+`lost`, `not confirmed, and not there`, `not confirmed, but there`, and `refused` with the reason),
+next to the accounts with their total, which is red with what it should be when it is wrong. On a wide
+page both stay in view beside the machine while it scrolls, except on the workbench, where the forms
+are above them.
 
 ### UNPLUGGED-18
 The seven puzzles, each with its own transactions. The first is the one with the fewest things to
@@ -214,7 +220,8 @@ visitor uses a control.
 `2. Fix it`: the steps for each payment are cards that can be moved, taken out, and added to. The
 steps for emptying the log and the two switches are under them, folded away when the mistake is in
 the steps of a payment. Then `Check it`. The checker answers with the number of ways it tried and
-that all of them kept every confirmed payment, what the mistake was, and `Next puzzle`, or with an
+that all of them kept every confirmed payment, what the mistake was, and `Next puzzle` (`Open the
+workbench` after the last), or with an
 example that `Show me` plays on the machine. A repair that passes counts, whichever it is; the page
 also says how many syncs it takes for each payment, and that one is enough when it takes more. `Show
 me a repair` puts one in place and says what changed.

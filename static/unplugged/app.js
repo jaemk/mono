@@ -11,7 +11,7 @@ import {
   validName,
 } from "./engine.js";
 import { drawData, drawLog, drawMemory, setupTip } from "./machine.js";
-import { ABOUT, BENCH, BREAK, FIX, REPAIR, WHY, coach } from "./words.js";
+import { ABOUT, ALL_SOLVED, BENCH, BREAK, FIX, REPAIR, WHY, coach } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -89,6 +89,7 @@ function saveSolved() {
 // ---------------------------------------------------------------- opening a puzzle
 
 const isBench = () => S.open === "bench";
+const isLast = () => S.open === S.puzzles.length - 1;
 const puzzle = () => (isBench() ? null : S.puzzles[S.open]);
 const original = () => (isBench() ? S.sound : puzzle().design);
 /** Whether the steps can be changed. */
@@ -179,7 +180,7 @@ function renderMarks() {
   [...$("pick").options].forEach((o) => {
     if (o.value === "bench") return;
     const i = Number(o.value);
-    o.textContent = `${i + 1} ${S.puzzles[i].title}${S.solved.has(i) ? " (solved)" : ""}`;
+    o.textContent = `${i + 1}. ${S.puzzles[i].title}${S.solved.has(i) ? " (solved)" : ""}`;
   });
 }
 
@@ -405,7 +406,8 @@ function render() {
   drawMemory($("memory"), s);
   drawLog($("log"), s, S.groups, S.picks, choose);
   drawData($("data"), s, S.groups, S.picks, choose);
-  $("log-used").textContent = `${s.used} of ${s.log.length} blocks are in use.`;
+  // with the power out that depends on which writes reached the disk
+  $("log-used").textContent = s.power ? `${s.used} of ${s.log.length} blocks ${s.used === 1 ? "is" : "are"} in use.` : "";
   $("key-old").hidden = !document.querySelector(".blk.old");
   $("key-on").hidden = !s.power;
   $("key-out").hidden = !S.groups.length;
@@ -506,6 +508,7 @@ function renderPayments(s) {
     ...s.payments.map((p) => {
       const li = textElement("li", "", `st-${p.state}`);
       li.append(textElement("span", p.text, "what"), textElement("span", p.words, "state"));
+      if (p.why) li.append(textElement("span", p.why, "why"));
       return li;
     }),
   );
@@ -633,10 +636,6 @@ function animateCord() {
 function drawCord() {
   const svg = $("cord");
   const doc = document.documentElement;
-  const height = Math.max(doc.scrollHeight, window.innerHeight);
-  svg.setAttribute("height", String(height));
-  svg.setAttribute("width", String(doc.clientWidth));
-  svg.setAttribute("viewBox", `0 0 ${doc.clientWidth} ${height}`);
   const y0 = window.scrollY;
   const plug = $("plug").querySelector(".body").getBoundingClientRect();
   const mem = document.querySelector(".memory").getBoundingClientRect();
@@ -648,6 +647,11 @@ function drawCord() {
   const ey = Math.min(mem.top + y0 + 70, mem.bottom + y0 - 20);
   const ex = mem.right - 6;
   const turn = Math.min(26, Math.abs(gx - ex));
+  // no taller than the cord, so that the page can get shorter again
+  const height = Math.ceil(ey + 10);
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("width", String(doc.clientWidth));
+  svg.setAttribute("viewBox", `0 0 ${doc.clientWidth} ${height}`);
   const line = $("cord-line");
   // on a phone it turns back under the plug and runs down the edge, clear of the text
   const under = plug.bottom + y0 + 13;
@@ -738,7 +742,7 @@ async function checkIt() {
   $("show").hidden = $("next").hidden = $("why").hidden = true;
   $("progress").hidden = false;
   $("progress").value = 0;
-  $("check-text").textContent = "Trying every cut.";
+  $("check-text").textContent = "Trying every way to lose power.";
   $("check").disabled = true;
   $("check").classList.add("primary");
   const result = await check(design, list, (m) => {
@@ -754,16 +758,19 @@ async function checkIt() {
     $("check-text").textContent = `Tried ${number(result.tried)} ways to lose power. Every confirmed payment survived.${extra}`;
     $("check-out").className = "passed";
     // the next puzzle is what to press now
-    $("check").classList.toggle("primary", isBench() || S.open >= S.puzzles.length - 1);
+    $("check").classList.toggle("primary", isBench());
     if (!isBench()) {
       if (!S.solved.has(S.open)) {
         S.solved.add(S.open);
         saveSolved();
         renderMarks();
       }
-      $("why").replaceChildren(textElement("h3", "Solved"), textElement("p", WHY[S.open]));
+      const why = [textElement("h3", "Solved. This was the mistake:"), textElement("p", WHY[S.open])];
+      if (S.puzzles.every((_, i) => S.solved.has(i))) why.push(textElement("p", ALL_SOLVED, "all"));
+      $("why").replaceChildren(...why);
       $("why").hidden = false;
-      $("next").hidden = S.open >= S.puzzles.length - 1;
+      $("next").textContent = isLast() ? "Open the workbench" : "Next puzzle";
+      $("next").hidden = false;
     }
   } else if (result.state === "failed") {
     S.failure = result.failure;
@@ -785,7 +792,7 @@ function showRepair() {
   $("check-out").hidden = false;
   $("check-out").className = "";
   $("show").hidden = $("next").hidden = $("why").hidden = $("progress").hidden = true;
-  $("check-text").textContent = `${REPAIR[S.open]} Press Check it to see whether it holds.`;
+  $("check-text").textContent = `${REPAIR[S.open]} Press Check it to see whether it works.`;
 }
 
 /** Plays a failure on a machine: the checker's example, with its pauses. */
@@ -995,7 +1002,7 @@ function wire() {
     addTxn(formTxn("open", "open-from", "open-name", "open-coins"));
   });
   $("next").addEventListener("click", () => {
-    openPuzzle(S.open + 1);
+    openPuzzle(isLast() ? "bench" : S.open + 1);
     window.scrollTo({ top: 0, behavior: REDUCED ? "auto" : "smooth" });
   });
   $("add-empty").addEventListener("click", () => addTxn({ kind: "empty" }));
@@ -1004,7 +1011,11 @@ function wire() {
     const r = route();
     if (r !== S.open) openPuzzle(r);
   });
-  window.addEventListener("resize", drawCord);
+  window.addEventListener("resize", () => {
+    // a row may have more blocks now, or fewer
+    drawLog($("log"), S.state, S.groups, S.picks, choose);
+    drawCord();
+  });
   window.addEventListener("load", drawCord);
   document.fonts?.ready.then(drawCord);
 
