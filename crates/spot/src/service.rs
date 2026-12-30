@@ -76,6 +76,7 @@ where
         .route("/api/top", get(user_top))
         .route("/api/recent", get(recent))
         .route("/api/summary", get(summary))
+        .route("/api/settings", get(settings).post(change_settings))
         .with_state(state)
 }
 
@@ -523,6 +524,44 @@ fn plays_per_day(
         }
     }
     days
+}
+
+/// What a user decides about their account.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Settings {
+    /// Whether the poll saves what they play.
+    save_plays: bool,
+}
+
+async fn settings(State(state): State<SpotState>, jar: CookieJar) -> Response {
+    let user = user_or_redirect!(state, jar, "/spot");
+    axum::Json(Settings {
+        save_plays: user.poll_enabled,
+    })
+    .into_response()
+}
+
+/// Answers with the settings as they are now. Only takes json, which another
+/// site can't send here.
+async fn change_settings(
+    State(state): State<SpotState>,
+    jar: CookieJar,
+    axum::Json(wanted): axum::Json<Settings>,
+) -> Response {
+    let user = user_or_redirect!(state, jar, "/spot");
+    let changed =
+        sqlx::query("update spot.users set poll_enabled = $2, modified = now() where id = $1")
+            .bind(user.id)
+            .bind(wanted.save_plays)
+            .execute(&state.pool)
+            .await;
+    match changed {
+        Ok(_) => {
+            tracing::info!(user_id = %user.id, save_plays = %wanted.save_plays, "changed settings");
+            axum::Json(wanted).into_response()
+        }
+        Err(e) => failed("changing settings", e),
+    }
 }
 
 // ---------------------------------------------------------------------------

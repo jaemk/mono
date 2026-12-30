@@ -132,7 +132,7 @@
     for (const id of [
       "art", "at", "axis-from", "back", "band", "count", "day-note", "days", "device", "artists",
       "end", "end-here", "end-less", "end-more", "fwd", "handle-end", "handle-start", "loop-span",
-      "loop-toggle", "minutes", "notice", "pips", "recent", "region", "scrub", "start",
+      "loop-toggle", "minutes", "notice", "pips", "recent", "region", "save-note", "save-plays", "scrub", "start",
       "start-here", "start-less", "start-more", "title", "toggle", "top", "total",
     ]) el[id] = $(id);
 
@@ -147,9 +147,14 @@
 
     const limit = () => (win.AbortSignal.timeout ? win.AbortSignal.timeout(CALL_MS) : undefined);
 
-    /** Read from this site, which sends whoever isn't signed in to do that. */
-    async function api(path) {
-      const res = await win.fetch(path, { credentials: "same-origin", redirect: "manual", signal: limit() });
+    /** Read from this site, or post `body` to it. It sends whoever isn't signed in to do that. */
+    async function api(path, body) {
+      const post = body && {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      };
+      const res = await win.fetch(path, { credentials: "same-origin", redirect: "manual", signal: limit(), ...post });
       if (res.type === "opaqueredirect") throw new SignedOut();
       if (!res.ok) throw new Refused("Something went wrong here. Trying again in a moment.");
       return res.json();
@@ -606,7 +611,57 @@
         load(`/spot/api/summary?days=${HISTORY_DAYS}&tz=${tz}`, paintDays, "days"),
         load(`/spot/api/recent?days=${HISTORY_DAYS}&limit=${RECENT}`, paintRecent, "recent"),
         load("/spot/api/top", paintTop, "top"),
+        loadSetting(),
       ]);
+    }
+
+    // whether songs are saved: a change on its way, and how many there were, so
+    // that an answer from before one doesn't undo it
+    let saving = false;
+    let saves = 0;
+
+    function paintSetting(on) {
+      el["save-plays"].checked = on;
+      el["save-plays"].disabled = false;
+      const note = on
+        ? "Songs you play on any device are saved, even when this page is closed."
+        : "New songs aren't saved. The ones saved before are kept.";
+      // it is read out when it changes, not every minute
+      if (el["save-note"].textContent !== note) el["save-note"].textContent = note;
+    }
+
+    async function loadSetting() {
+      if (saving) return;
+      const before = saves;
+      try {
+        const settings = await api("/spot/api/settings");
+        if (saves === before) paintSetting(settings.save_plays);
+      } catch (e) {
+        if (e instanceof SignedOut) failed(e);
+        else if (el["save-plays"].disabled) {
+          el["save-note"].textContent = "Couldn't load this. Trying again in a minute.";
+        }
+      }
+    }
+
+    /** Send what the box says, again if it was changed meanwhile. */
+    async function saveSetting() {
+      saves += 1;
+      if (saving) return;
+      saving = true;
+      let on;
+      try {
+        do {
+          on = el["save-plays"].checked;
+          await api("/spot/api/settings", { save_plays: on });
+        } while (el["save-plays"].checked !== on);
+        paintSetting(on);
+      } catch (e) {
+        paintSetting(!on);
+        if (e instanceof SignedOut) failed(e);
+        else el["save-note"].textContent = "Couldn't change this. Try again.";
+      }
+      saving = false;
     }
 
     function empty(box, text) {
@@ -797,6 +852,7 @@
         if (loop.active) stopLoop();
         else startLoop();
       });
+      el["save-plays"].addEventListener("change", saveSetting);
 
       // the color is read from the cover's pixels
       el.art.crossOrigin = "anonymous";

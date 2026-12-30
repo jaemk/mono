@@ -161,10 +161,12 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
     "/spot/api/summary": () => json({ summary: [] }),
     "/spot/api/recent": () => json({ recent: [] }),
     "/spot/api/top": () => json({ top: [] }),
+    // answers with what it is sent, as the server does
+    "/spot/api/settings": (sent) => json(sent || { save_plays: false }),
   };
   for (const [path, body] of Object.entries(site)) answers[path] = body;
 
-  win.fetch = async (to, { method = "GET", headers = {}, signal } = {}) => {
+  win.fetch = async (to, { method = "GET", headers = {}, signal, body } = {}) => {
     const url = new URL(to, win.location.href);
     const call = {
       method,
@@ -173,11 +175,12 @@ export async function boot({ player = {}, site = {}, dark = false, pixels, wakeL
       at: clock,
       headers,
       signal,
+      body: body && JSON.parse(body),
     };
     calls.push(call);
     if (url.host !== "api.spotify.com") {
       const reply = answers[url.pathname];
-      const got = typeof reply === "function" ? reply() : reply === "signed out" ? redirected : json(reply);
+      const got = typeof reply === "function" ? await reply(call.body) : reply === "signed out" ? redirected : json(reply);
       if (got instanceof Error) throw got;
       return got;
     }

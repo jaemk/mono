@@ -13,7 +13,7 @@ the same. Looking at the page saves nothing. The scripts and styles are under `/
 `GET /` on spotie.app redirects to `/spot`.
 
 ### SPOT-2
-Each route under `/spot/api` but `token` also exists without the `api` part, as it did before the
+Each route under `/spot/api` but `token` and `settings` also exists without the `api` part, as it did before the
 page used them. A request for a user's data without a session is redirected (307) to `/spot/login`, which the
 page takes for being signed out. A failure answers 500 with `{"error": ...}` and no details, which
 are logged.
@@ -53,7 +53,7 @@ left out of the poll until they do.
 
 ### SPOT-7
 A poll asks Spotify what a user is playing, whether the page is open or not, if their `poll_enabled`
-is set. It is off for a new user, and turned on by hand in the database. It runs every 10 seconds
+is set. It is off for a new user, who turns it on and off on the page (SPOT-23). It runs every 10 seconds
 (`SPOT_POLL_INTERVAL_SECONDS`) for whoever listened in the last 2 minutes, every 30 seconds for the
 others. A song that is playing is saved once, with when it started, and when it was last heard.
 It counts as another play of the same song when nobody heard it for 30 minutes, or when it is back
@@ -74,6 +74,8 @@ be read is skipped.
 - `GET /spot/api/recent?days=<n>&limit=<n>`: plays, latest first, of 7 days by default
 - `GET /spot/api/summary?days=<n>&tz=<zone>`: plays per day, latest first, without the days that had
   none. A play counts for the day it started on in `tz`, an IANA zone, or UTC
+- `GET /spot/api/settings`: `{"save_plays": <bool>}`, whether the poll saves what they play
+  (`poll_enabled`). `POST` with the same json changes it, and answers with it
 
 ## The player
 
@@ -135,3 +137,17 @@ The last 5 songs with when they were played, and the most played artists.
 ### SPOT-22
 It is loaded again every minute while the page is visible. A part that fails to load keeps what it
 had.
+
+### SPOT-23
+A `Save the songs I play` box under the history turns saving on and off for the account, from the
+next poll on. Turning it off keeps what was saved, and turning it on doesn't add what was played
+before. The box is disabled until its state is known. A change that fails is taken back, and the page
+says so.
+
+## Installing
+
+### SPOT-24
+Both pages of SPOT-1 link a web app manifest (`/spot/static/manifest.webmanifest`: name `spotie`, start
+url and scope `/spot`, standalone display) with 192px, 512px, and maskable 512px icons, so spotie can
+be installed to a home screen or desktop. The icons are the 16px favicon enlarged by whole pixels.
+There is no service worker: without a connection there is nothing it could play.

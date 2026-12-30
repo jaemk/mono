@@ -231,6 +231,37 @@ async fn test_the_pages_files_are_served() {
 }
 
 #[tokio::test]
+async fn test_it_can_be_installed() {
+    let state = spot(&Fake::new()).await;
+    let browser = browser(&state);
+    let link = "<link rel=\"manifest\" href=\"/spot/static/manifest.webmanifest\">";
+    assert!(browser.get("/spot").await.text().contains(link));
+    sign_in(&browser, "/spot").await;
+    let player = browser.get("/spot").await.text();
+    assert!(player.contains("id=\"scrub\"") && player.contains(link));
+
+    let manifest = browser.get("/spot/static/manifest.webmanifest").await;
+    manifest.assert_status_ok();
+    manifest.assert_header("content-type", "application/manifest+json");
+    let manifest: Value = manifest.json();
+    assert_eq!(manifest["display"], "standalone");
+    assert_eq!(manifest["scope"], "/spot");
+    browser
+        .get(manifest["start_url"].as_str().unwrap())
+        .await
+        .assert_status_ok();
+    // every icon is there, at the size it says
+    for icon in manifest["icons"].as_array().unwrap() {
+        let got = browser.get(icon["src"].as_str().unwrap()).await;
+        got.assert_status_ok();
+        got.assert_header("content-type", icon["type"].as_str().unwrap());
+        let bytes = got.as_bytes();
+        let size = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!(format!("{}x{}", size(16), size(20)), icon["sizes"]);
+    }
+}
+
+#[tokio::test]
 async fn test_signing_in() {
     let fake = Fake::new();
     // not every account has a name
@@ -466,6 +497,72 @@ async fn test_the_history_is_off_for_new_users() {
     assert!(fake.calls(PLAYING).is_empty());
     poll(&state).await;
     assert_eq!(songs(&state).await, ["a"]);
+}
+
+#[tokio::test]
+async fn test_a_listener_turns_the_history_on_and_off() {
+    let fake = Fake::new();
+    let state = spot(&fake).await;
+    let url = "/spot/api/settings";
+    let on = json!({ "save_plays": true });
+    let off = json!({ "save_plays": false });
+
+    // someone else, whose setting stays as it is
+    fake.answer(
+        ME,
+        200,
+        json!({ "display_name": "Ben", "email": "ben@example.com" }),
+    );
+    let ben = browser(&state);
+    sign_in(&ben, "/spot").await;
+    fake.answer(
+        ME,
+        200,
+        json!({ "display_name": "Ana", "email": "ana@example.com" }),
+    );
+    let ana = browser(&state);
+    for response in [ana.get(url).await, ana.post(url).json(&on).await] {
+        response.assert_status(StatusCode::TEMPORARY_REDIRECT);
+        response.assert_header(
+            "location",
+            "https://spotie.example/spot/login?redirect=/spot",
+        );
+    }
+    sign_in(&ana, "/spot").await;
+    assert_eq!(ana.get(url).await.json::<Value>(), off);
+
+    let response = ana.post(url).json(&on).await;
+    response.assert_status_ok();
+    assert_eq!(response.json::<Value>(), on);
+    assert_eq!(ana.get(url).await.json::<Value>(), on);
+    assert_eq!(ben.get(url).await.json::<Value>(), off);
+    fake.answer(PLAYING, 200, playing("a", 200, 5));
+    spot::service::poll_users(&state).await.unwrap();
+    assert_eq!(fake.calls(PLAYING).len(), 1);
+    assert_eq!(songs(&state).await, ["a"]);
+
+    // signing in again doesn't change it
+    sign_in(&ana, "/spot").await;
+    assert_eq!(ana.get(url).await.json::<Value>(), on);
+
+    // off: Spotify isn't asked, and what was saved is still there
+    ana.post(url).json(&off).await.assert_status_ok();
+    run(&state, "update spot.users set last_poll = null").await;
+    fake.answer(PLAYING, 200, playing("b", 200, 5));
+    spot::service::poll_users(&state).await.unwrap();
+    assert_eq!(fake.calls(PLAYING).len(), 1);
+    assert_eq!(songs(&state).await, ["a"]);
+
+    // a form, which another site could send, is refused
+    ana.post(url)
+        .form(&[("save_plays", "true")])
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    ana.post(url)
+        .json(&json!({}))
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(ana.get(url).await.json::<Value>(), off);
 }
 
 #[tokio::test]

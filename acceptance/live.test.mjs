@@ -268,9 +268,18 @@ test("spot shows strangers what it is, and keeps the api for whoever signed in",
   for (const path of ["/spot/static/app.js", "/spot/static/app.css", "/spot/favicon.ico"]) {
     await expectStatus(await c.get(path), 200, path);
   }
-  for (const path of ["current", "top", "recent", "summary", "token"]) {
+  for (const path of ["current", "top", "recent", "summary", "token", "settings"]) {
     expectRedirect(await c.get(`/spot/api/${path}`), /\/spot\/login\?redirect=\/spot/, path);
   }
+});
+
+test("spot can be installed", async () => {
+  const c = new Client();
+  const page = await expectStatus(await c.get("/spot"), 200, "spot page");
+  assert.match(page, /<link rel="manifest" href="\/spot\/static\/manifest\.webmanifest">/);
+  const manifest = JSON.parse(await expectStatus(await c.get("/spot/static/manifest.webmanifest"), 200, "spot manifest"));
+  assert.equal(manifest.start_url, "/spot");
+  for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
 });
 
 test("a spot sign in goes to spotify, and coming back without one says why", async () => {

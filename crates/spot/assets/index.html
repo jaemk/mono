@@ -8,6 +8,8 @@
   <meta name="theme-color" content="#16132a" media="(prefers-color-scheme: dark)">
   <title>spotie</title>
   <link rel="icon" href="/spot/favicon.ico">
+  <link rel="manifest" href="/spot/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/spot/static/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@800&family=Red+Hat+Text:wght@400;600&display=swap">
@@ -104,6 +106,10 @@
         <span class="note">all time</span>
       </div>
       <ol class="rows ranked" id="top"></ol>
+    </div>
+    <div class="setting">
+      <label><input type="checkbox" id="save-plays" aria-describedby="save-note" disabled> Save the songs I play</label>
+      <p class="note" id="save-note" role="status"></p>
     </div>
   </section>
 </main>
