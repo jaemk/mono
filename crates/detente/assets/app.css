@@ -125,6 +125,7 @@ button.plain {
   min-height: 0; padding: 10px 0; border: 0; background: none; color: var(--accent);
   font-size: inherit; text-decoration: underline; cursor: pointer;
 }
+.placed > .plain { min-height: 44px; text-align: left; overflow-wrap: anywhere; }
 footer > a, footer > button.plain { display: inline-flex; align-items: center; min-height: 44px; padding: 0; }
 footer { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 24px; border-top: 1px solid var(--line); }
 .chip { padding: 0 8px; border-radius: 999px; border: 1px solid currentColor; font-weight: 600; }
@@ -283,6 +284,10 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .detail > :is(div:not(.buttons), .sure, [role=status]) { flex: 0 0 100%; }
 .detail > :empty, .detail > .buttons > input:placeholder-shown ~ button { display: none; }
 .detail > .labels { margin: 0 0 6px; }
+.branches > a { display: flex; align-items: center; gap: 6px; min-height: 44px; overflow-wrap: anywhere; }
+.detail > .buttons.naming { flex: 0 0 100%; flex-wrap: wrap; justify-content: start; }
+/* Alone on its line where the row is under 520px. */
+.detail > .buttons.naming > input[type=text] { flex: 1 1 calc((520px - 100%) * 999); max-width: none; }
 .avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: -5px; margin-right: 6px; background: var(--panel); }
 .who { color: var(--text); font-weight: 600; text-decoration: none; }
 /* A person or an organization (DWEB-96). */

@@ -57,6 +57,34 @@ pub async fn still_into(
     }
 }
 
+/// Makes the branch `name` for the issue `named`, from the default branch's last commit (DWEB-157).
+pub async fn begin(
+    state: &State,
+    token: &str,
+    named: &Named,
+    name: &str,
+) -> Result<Value, github::Error> {
+    let read = github::graphql(state, token, github::BEGINNING, named.variables()).await?;
+    let repo = &read["repository"];
+    if repo["issue"]["id"].is_null() {
+        return Err(github::Error::NotFound);
+    }
+    let from = &repo["defaultBranchRef"];
+    if from["target"]["oid"].is_null() {
+        let said = "The repository has no commit yet to begin a branch at.";
+        return Err(github::Error::Held(said.to_owned()));
+    }
+    let variables =
+        json!({ "issue": repo["issue"]["id"], "name": name, "at": from["target"]["oid"] });
+    let done = github::mutate(state, token, github::BEGIN, variables).await?;
+    let made = &done["createLinkedBranch"]["linkedBranch"];
+    if made["ref"]["name"].is_null() {
+        let said = format!("GitHub made no branch {name}: there may be one of that name.");
+        return Err(github::Error::Held(said));
+    }
+    Ok(json!({ "ref": made["ref"], "from": from["name"] }))
+}
+
 /// Deletes the branch of `named`, merged or closed before.
 pub async fn leave(state: &State, token: &str, named: &Named) -> Result<Value, github::Error> {
     let (state, token, named) = (state.clone(), token.to_owned(), named.clone());

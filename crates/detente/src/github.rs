@@ -355,6 +355,8 @@ async fn answered(
     let sent = sent
         .bearer_auth(token)
         .header("accept", accept)
+        // An old comment's id says what it is of too, as a new one's does.
+        .header("x-github-next-global-id", "1")
         .header("x-github-api-version", "2022-11-28");
     let answer = reach(state, sent).await?;
     match answer.status().is_success() {
@@ -987,12 +989,14 @@ query($owner: String!, $name: String!, $at: String!, $path: String!) {
   }
 }"#;
 
-/// The pull requests a commit is of, and how its checks went (DWEB-57).
+/// The pull requests a commit is of, how its checks went (DWEB-57), and what was said of it
+/// (DWEB-156).
 pub const COMMIT_OF: &str = r#"
 query($owner: String!, $name: String!, $at: String!) {
   repository(owner: $owner, name: $name) {
     object(expression: $at) {
       ... on Commit {
+        comments(last: 50) { totalCount nodes { ...said } }
         statusCheckRollup { state }
         associatedPullRequests(first: 10) {
           nodes { number title state baseRepository { nameWithOwner } }
@@ -1303,6 +1307,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       subIssues(first: 50) {
         totalCount nodes { number title state stateReason repository { nameWithOwner } }
       }
+      linkedBranches(first: 10) { nodes { ref { name repository { nameWithOwner } } } }
       linked: closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
         nodes { number title state isDraft repository { nameWithOwner } }
       }
@@ -1411,6 +1416,15 @@ fragment said on Comment {
   ... on IssueComment { url }
   ... on PullRequestReviewComment { url commentState: state }
   ... on PullRequestReview { url }
+  ... on CommitComment { url path position }
+}"#;
+
+/// Where GitHub's REST api has a comment on a commit, which GraphQL can not change, and what it says.
+pub const COMMIT_COMMENT: &str = r#"
+query($id: ID!) {
+  node(id: $id) {
+    ... on CommitComment { databaseId body repository { nameWithOwner } }
+  }
 }"#;
 
 /// Who reacted to a comment or a description. It is asked for one at a time: with every comment
@@ -1557,6 +1571,23 @@ pub const UNHIDE: &str = r#"
 mutation($id: ID!) {
   unminimizeComment(input: { subjectId: $id }) {
     unminimizedComment { isMinimized minimizedReason }
+  }
+}"#;
+
+/// The commit a new branch begins at, and the branch that has it.
+pub const BEGINNING: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { id }
+    defaultBranchRef { name target { oid } }
+  }
+}"#;
+
+/// Makes a branch for an issue: none when there is one of that name.
+pub const BEGIN: &str = r#"
+mutation($issue: ID!, $name: String!, $at: GitObjectID!) {
+  createLinkedBranch(input: { issueId: $issue, name: $name, oid: $at }) {
+    linkedBranch { ref { name repository { nameWithOwner } } }
   }
 }"#;
 

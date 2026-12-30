@@ -180,6 +180,7 @@ const ISSUE = {
   body: TASKS.map(([on, what]) => `- [${on}] ${what}`).join("\n"),
   assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "enhancement", color: "a2eeef" }] }, issueType: { name: "Feature" },
   reactionGroups: [["THUMBS_UP", 12, true], ["ROCKET", 3, false]].map(([content, totalCount, viewerHasReacted]) => ({ content, viewerHasReacted, reactors: { totalCount } })),
+  linkedBranches: { nodes: [{ ref: { name: "bagtoad/12-skills-install-one-by-one", repository: { nameWithOwner: "cli/cli" } } }] },
   blockedBy: { totalCount: 1, nodes: [{ number: 9, title: "Read trees in one request", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
   timelineItems: { nodes: [{ __typename: "AssignedEvent", createdAt, actor: author, assignee: { login: "bo" } }, { __typename: "MilestonedEvent", createdAt, actor: author, milestoneTitle: "2.90" }] },
 };
@@ -330,7 +331,11 @@ function answer(url) {
     const comments = { nodes: at.includes(HELD) ? [{ id: "IC_new", viewerDidAuthor: false, author: { login: "BagToad" } }] : [] };
     return { headRefOid: fixture.pull.headRefOid, state: "OPEN", commits: at.includes(HELD) ? held().commits : fixture.pull.commits, comments };
   }
-  if (/\/commit\/\w+$/.test(at)) return { checks: "SUCCESS", pulls: [{ number: 15380, title: "Speed up", state: "MERGED" }] };
+  if (/\/commit\/\w+$/.test(at)) {
+    const said = (n, login, body, over = {}) => ({ id: `CC_${n}`, url: `https://github.com/cli/cli/commit/ccccccc#commitcomment-${n}`, createdAt, author: { login }, body, bodyHTML: `<p>${body}</p>`, reactionGroups: [], path: null, ...over });
+    const nodes = [said(1, "babakks", "This is what made the install slow again in 2.107."), said(2, "williammartin", "Is the recursive tree cut off for a large repository?", { path: "internal/skills/discovery/discovery_test.go", position: 6, viewerCanUpdate: true, viewerCanDelete: true })];
+    return { checks: "SUCCESS", pulls: [{ number: 15380, title: "Speed up", state: "MERGED" }], comments: { totalCount: 2, nodes } };
+  }
   if (at.endsWith("/changes")) return { ...fixture.changes, parents: ["d".repeat(40)], ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
   if (at.endsWith("/templates")) {
     return { templates: ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] })), blank: true, viewerPermission: at.includes("go-gh") ? "READ" : "TRIAGE",
@@ -394,7 +399,7 @@ function answer(url) {
     const file = fs.existsSync(path.join(assets, name)) && name ? name : "index.html";
     const body = fs.readFileSync(path.join(assets, file));
     // What the server puts in its own pages.
-    const filled = () => String(body).replace("{{wider}}", WIDER).replace("{{again}}", "/login").replace("{{said}}", "That sign in was cancelled or took too long.");
+    const filled = () => String(body).replace("{{wider}}", WIDER).replace("{{to}}", "/login").replace("{{label}}", "Try again").replace("{{said}}", "That sign in was cancelled or took too long.");
     return route.fulfill({ contentType: kinds[file.split(".").pop()], body: file.endsWith(".html") ? filled() : body });
   });
   const shot = async (name) => {
@@ -461,6 +466,11 @@ function answer(url) {
   await shot("search-again");
   await open("/issue/cli/cli/12", "textarea");
   await shot("issue");
+  await page.locator("details.card > summary", { hasText: "Details" }).click();
+  await page.getByRole("button", { name: "New branch" }).click();
+  await page.locator(".detail", { hasText: "Branches" }).evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("issue-branch");
+  await page.locator("details.card > summary", { hasText: "Details" }).click();
   await page.locator(".react").first().focus();
   await page.locator(".reactors", { hasText: "BagToad" }).waitFor();
   await page.locator(".react").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
@@ -716,6 +726,9 @@ function answer(url) {
   fixture.pull.repository.viewerPermission = "WRITE";
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
+  await page.locator(".said").last().waitFor();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await shot("commit-comments");
   await open("/code/cli/cli?find=NewClient", ".piece");
   await shot("find");
   await open("/code/cli/cli", ".readme.box");

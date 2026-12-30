@@ -217,6 +217,9 @@ async fn graphql(
             }
             _ => json!({ "node": null }),
         }
+    } else if query.contains("on CommitComment { databaseId") {
+        let of = json!({ "databaseId": 31, "body": "one\r\ntwo", "repository": { "nameWithOwner": "O/r" } });
+        json!({ "node": if body["variables"]["id"] == "CC_1" { of } else { Value::Null } })
     } else if query.contains("node(id: $id) { ... on Comment { body } }") {
         json!({ "node": { "body": "one\r\ntwo" } })
     } else if query.contains("comments(last: 100) { nodes { id body path } }") {
@@ -302,7 +305,11 @@ async fn graphql(
     } else if query.contains("issue(number") {
         match body["variables"]["number"] == 8 {
             true if query.contains("$number) { id }") => {
-                json!({ "repository": { "issue": { "id": "I_8" } } })
+                let begins = match body["variables"]["name"] == "empty" {
+                    true => Value::Null,
+                    false => json!({ "name": "main", "target": { "oid": "c".repeat(40) } }),
+                };
+                json!({ "repository": { "issue": { "id": "I_8" }, "defaultBranchRef": begins } })
             }
             true => json!({ "repository": { "issue": { "title": "Eight" } } }),
             false => json!({ "repository": { "issue": null } }),
@@ -458,6 +465,7 @@ async fn graphql(
         let pull = |number: u32, of: &str| json!({ "number": number, "title": "fix it", "state": "MERGED", "baseRepository": { "nameWithOwner": of } });
         json!({ "repository": { "object": {
             "statusCheckRollup": { "state": "SUCCESS" },
+            "comments": { "totalCount": 1, "nodes": [{ "id": "CC_1", "path": "a.rs", "position": 2 }] },
             "associatedPullRequests": { "nodes": [pull(9, "ann/r"), pull(7, "O/r")] },
         } } })
     } else if query.contains("blame(") {
@@ -703,7 +711,7 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 31] = [
+const MUTATIONS: [&str; 32] = [
     "closeIssue",
     "createIssue",
     "updatePullRequestBranch",
@@ -714,6 +722,7 @@ const MUTATIONS: [&str; 31] = [
     "enqueuePullRequest",
     "dequeuePullRequest",
     "createCommitOnBranch",
+    "createLinkedBranch",
     "enablePullRequestAutoMerge",
     "disablePullRequestAutoMerge",
     "markPullRequestReadyForReview",
@@ -777,6 +786,11 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         }
         "createIssue" => json!({ "issue": { "number": 14 } }),
         "closeIssue" => json!({ "issue": { "state": "CLOSED", "stateReason": "DUPLICATE" } }),
+        // GitHub makes none where one of the name is, and says no more.
+        "createLinkedBranch" if variables["name"] == "taken" => json!({ "linkedBranch": null }),
+        "createLinkedBranch" => {
+            json!({ "linkedBranch": { "ref": { "name": variables["name"], "repository": { "nameWithOwner": "O/r" } } } })
+        }
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
         "minimizeComment" => {
@@ -960,6 +974,9 @@ async fn rest(
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
+        "31" if path.contains("/comments/") => {
+            json!({ "body": body["body"], "body_html": "<p>edited</p>" })
+        }
         "7" if method == "GET" => json!({ "number": 7, "title": "Seven", "body": "- [ ] one" }),
         "pulls" if body["head"] == "main" => {
             let wrong = json!([{ "message": "No commits between main and main" }]);
@@ -1495,6 +1512,11 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
             get(contents).put(put_contents),
         )
         .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
+        .route("/repos/{owner}/{repo}/commits/{sha}/comments", post(posted))
+        .route(
+            "/repos/{owner}/{repo}/comments/{id}",
+            patch(rest).delete(rest),
+        )
         .route("/repos/{owner}/{repo}/commits", get(listed))
         .route("/repos/{owner}/{repo}/releases", get(released))
         .route("/repos/{owner}/{repo}/releases/tags/{tag}", get(released))
@@ -1808,6 +1830,7 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
         .await
         .assert_json(&json!({
             "checks": "SUCCESS", "pulls": [{ "number": 7, "title": "fix it", "state": "MERGED" }],
+            "comments": { "totalCount": 1, "nodes": [{ "id": "CC_1", "path": "a.rs", "position": 2 }] },
         }));
     let odd = server.get("/api/repo/o/r/commit/main").await;
     odd.assert_status_not_found();
@@ -3443,6 +3466,96 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
             "deleteIssueComment",
             "removeReaction"
         ]
+    );
+}
+
+/// DWEB-156
+#[tokio::test]
+async fn a_commit_is_commented_on() {
+    let (server, github) = site(ORIGIN).await;
+    let at = "/api/repo/o/r/commit/abc1234/comment";
+    let said = |path: &'static str, body: Value| write(&server, path, body);
+    said(at, json!({ "body": "why?" }))
+        .await
+        .assert_status_unauthorized();
+    sign_in(&server).await;
+    let posted = said(at, json!({ "body": "why?" })).await;
+    assert_eq!(posted.json::<Value>()["bodyHTML"], "<p>posted</p>");
+    said(at, json!({ "body": " " }))
+        .await
+        .assert_status_bad_request();
+    said("/api/repo/o/r/commit/main/comment", json!({ "body": "x" }))
+        .await
+        .assert_status_not_found();
+    let sent = asked(&github, "post");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0][0], "/repos/o/r/commits/abc1234/comments");
+    assert_eq!(sent[0][1], json!({ "body": "why?" }));
+
+    // GitHub has only its REST api to change one by, and there it has a number.
+    let edit = "/api/comment/CC_1/edit";
+    let edited = said(edit, json!({ "body": "new", "was": "one\ntwo" })).await;
+    edited.assert_json(&json!({ "body": "new", "bodyHTML": "<p>edited</p>" }));
+    let late = said(edit, json!({ "body": "new", "was": "one" })).await;
+    assert_eq!(late.status_code(), StatusCode::CONFLICT);
+    said(edit, json!({ "body": " " }))
+        .await
+        .assert_status_bad_request();
+    said("/api/comment/CC_1/delete", json!({}))
+        .await
+        .assert_json(&json!({ "deleted": true }));
+    for gone in [
+        "/api/comment/CC_2/edit",
+        "/api/comment/CC_2/delete",
+        "/api/comment/CC_%20/delete",
+    ] {
+        said(gone, json!({ "body": "x" }))
+            .await
+            .assert_status_not_found();
+    }
+    let path = "/repos/O/r/comments/31";
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            json!(["PATCH", path, { "body": "new" }]),
+            json!(["DELETE", path, null]),
+        ]
+    );
+}
+
+/// DWEB-157
+#[tokio::test]
+async fn a_branch_is_made_for_an_issue() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let begin = |path: &'static str, name: &str| {
+        let body = json!({ "action": "begin_branch", "name": name });
+        write(&server, path, body)
+    };
+    let at = "/api/pull/o/r/8/act";
+    let of = json!({ "name": "8-fix-it", "repository": { "nameWithOwner": "O/r" } });
+    begin(at, "8-fix-it")
+        .await
+        .assert_json(&json!({ "ref": of, "from": "main" }));
+    for wrong in ["", "a..b", "a b"] {
+        begin(at, wrong).await.assert_status_bad_request();
+    }
+    let taken = begin(at, "taken").await;
+    assert_eq!(taken.status_code(), StatusCode::CONFLICT);
+    assert!(taken.text().contains("no branch taken"), "{}", taken.text());
+    let empty = begin("/api/pull/o/empty/8/act", "x").await;
+    assert_eq!(empty.status_code(), StatusCode::CONFLICT);
+    assert!(empty.text().contains("no commit yet"));
+    begin("/api/pull/o/r/9/act", "x")
+        .await
+        .assert_status_not_found();
+    let made = |name: &str| {
+        let sent = json!({ "issue": "I_8", "name": name, "at": "c".repeat(40) });
+        json!(["createLinkedBranch", sent])
+    };
+    assert_eq!(
+        asked(&github, "mutation"),
+        [made("8-fix-it"), made("taken")]
     );
 }
 
