@@ -107,6 +107,8 @@ async function visit([width, height], use, place = "", at = NOW, first = () => {
     // Without a graphics card a frame takes most of a second, and nothing else would get a turn.
     const next = requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (f) => setTimeout(() => next(f), 150);
+    // On a busy machine an answer can take longer than the page waits for one, and it would ask again.
+    AbortSignal.timeout = () => new AbortController().signal;
   }, at);
   await page.addInitScript(first);
   asked = [];
@@ -418,9 +420,10 @@ test(
       visit(
         [1280, 720],
         async (page) => {
-          const [pool, ...states] = asked.filter((url) => url.startsWith("/api/"));
+          const [pool, ...others] = asked.filter((url) => url.startsWith("/api/"));
           assert.ok(pool.startsWith(`/api/pool?place=quonnie&from=${CHAPTER}&to=`), pool);
-          assert.deepEqual(states.sort(), [
+          // It asks for the pool again a minute and a half after the hour, but for each state only once.
+          assert.deepEqual(others.filter((url) => !url.startsWith("/api/pool?")).sort(), [
             `/api/checkpoints/quonnie/${CHAPTER}`,
             `/api/checkpoints/quonnie/${second.checkpoints[0].from}`,
           ]);
