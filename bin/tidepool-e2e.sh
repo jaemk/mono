@@ -6,6 +6,7 @@
 #
 # Usage:
 #   bash bin/tidepool-e2e.sh
+#   bash bin/tidepool-e2e.sh "--test-name-pattern=new moon"   # options of node --test
 #
 # Installs playwright-core under local/ the first time. The browser is playwright's own
 # (npx playwright install chromium), or the one CHROME names. It draws without a graphics card, which
@@ -21,4 +22,4 @@ if [ ! -d "${OUT}/node_modules/playwright-core" ]; then
     npm install --silent --no-save --prefix "${OUT}" playwright-core@1.55.1
 fi
 
-OUT="${OUT}" NODE_PATH="${OUT}/node_modules" node --test "${ROOT}/crates/tidepool/e2e/page.cjs"
+OUT="${OUT}" NODE_PATH="${OUT}/node_modules" node --test "$@" "${ROOT}/crates/tidepool/e2e/page.cjs"

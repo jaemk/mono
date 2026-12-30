@@ -19,8 +19,9 @@ fmt:
 # none is reachable, and test-js.sh finds node or runs it in docker.
 test: test-rust test-js test-tidepool test-bin
 
+# TESTS is a part of them: make test-rust TESTS="cargo test -p nod"
 test-rust: crates/strata/web/node_modules/.package-lock.json
-	./bin/test-db.sh
+	./bin/test-db.sh $(TESTS)
 
 # strata's page, from npm
 crates/strata/web/node_modules/.package-lock.json: crates/strata/web/package-lock.json

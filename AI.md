@@ -50,8 +50,9 @@ run it after changing one.
 
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
---deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against
-postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
+--deny warnings` (ignores in `.cargo/audit.toml`), the `bin/test-db.sh` suite against
+postgres plus a RustFS S3 store (so S3-backed tests run), in one job for nod and one for the other
+crates but `tidepool-sim`, which has no database and is in the `tidepool` job, the client tests
 with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
 14 days of threeway's puzzles are left. `.github/workflows/watch-check.yml` does the same when
