@@ -12,6 +12,9 @@ use crate::simulation::Logic;
 
 use Kind::*;
 
+/// At how many degrees lumpfish start to die when the water stays like that.
+const DEADLY: f32 = 18.0;
+
 /// What the sky and the sea do in a minute.
 pub struct Weather<'a> {
     pub place: &'static Place,
@@ -107,13 +110,25 @@ impl Weather<'_> {
         self.pace() < 0.35 + 0.5 * unit(hash(self.seed, u64::from(id), watch))
     }
 
-    /// How many of those that would come are in shallow water at all. The others
-    /// are off to deeper water, or in the mud.
+    /// Whether the water is as warm as lumpfish die in, or some degrees less than that.
+    pub(super) fn too_warm(&self, less: f32) -> bool {
+        self.logic.winters && self.water.is_some_and(|degrees| degrees >= DEADLY - less)
+    }
+
+    /// How many of a kind are about in shallow water at all, from 0 to 1. The others
+    /// are off to deeper water, or dug in, see `winter`.
     pub(super) fn about(&self, kind: Kind) -> f32 {
+        self.about_when(kind, 0.0)
+    }
+
+    /// The same for water that is some degrees warmer than it is.
+    pub(super) fn about_when(&self, kind: Kind, warmer: f32) -> f32 {
         let of = |what| self.rules.of(kind, what);
         let (numb, lively, hardy) = (of(Trait::Numb), of(Trait::Lively), of(Trait::Hardy));
         match self.water {
-            Some(degrees) if lively > numb => hardy + (1.0 - hardy) * smooth(numb, lively, degrees),
+            Some(degrees) if lively > numb => {
+                hardy + (1.0 - hardy) * smooth(numb, lively, degrees + warmer)
+            }
             _ => 1.0,
         }
     }
@@ -123,7 +138,9 @@ impl Weather<'_> {
     pub(super) fn brings(&self, kind: Kind, counts: &[usize; KINDS.len()]) -> bool {
         match kind {
             Sandpiper | Oystercatcher | Turnstone | Horseshoe => false,
-            Lumpfish | Rose => !self.cold,
+            // Not one that would have to go again on the next warm day.
+            Lumpfish => !self.cold && !self.too_warm(2.0),
+            Rose => !self.cold,
             Slug => self.cold && counts[Anemone as usize] > 2,
             Opal => counts[Cluster as usize] > 2,
             Octopus | Moray | Lobster => self.dark(),

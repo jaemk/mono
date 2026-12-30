@@ -15,6 +15,7 @@ mod slugs;
 mod stars;
 pub mod state;
 mod weather;
+mod winter;
 
 use crate::animal::{Animal, Doing, Kind, Who};
 use crate::log::{Event, What};
@@ -198,7 +199,9 @@ impl World {
 
     fn act(&mut self, i: usize, weather: &Weather, log: &mut Vec<Event>) {
         let mut a = self.animals[i];
-        a.food = (a.food - weather.hunger(a.kind())).max(0.0);
+        if a.doing != Winter {
+            a.food = (a.food - weather.hunger(a.kind())).max(0.0);
+        }
         if a.held != 0 {
             let eater = self.find(a.held).map(|j| self.animals[j]);
             if eater.is_none_or(|e| e.gone || e.doing != Eat || e.target != a.id()) {
@@ -210,6 +213,10 @@ impl World {
         if weather.logic.stays_in_days && self.moves_on(&a, weather) {
             a.doing = Leave;
             a.target = 0;
+        }
+        if weather.logic.winters && self.winters(&mut a, weather, log) {
+            self.animals[i] = a;
+            return;
         }
         match a.kind() {
             Weed | Barnacle | Mussel | Grass | Limu | Moss | Kelp | Crumb => {

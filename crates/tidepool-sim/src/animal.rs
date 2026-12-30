@@ -357,6 +357,8 @@ pub enum Doing {
     Leave,
     /// Corals, on one morning or a few in a year.
     Spawn,
+    /// Dug into the sand or in a crevice, until the water is warmer.
+    Winter,
 }
 
 /// Enough to talk about an animal after it is gone.

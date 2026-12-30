@@ -127,7 +127,7 @@ impl Reader<'_> {
     }
 }
 
-const DOINGS: [Doing; 11] = [
+const DOINGS: [Doing; 12] = [
     Doing::Rest,
     Doing::Wander,
     Doing::Graze,
@@ -139,6 +139,7 @@ const DOINGS: [Doing; 11] = [
     Doing::Inspect,
     Doing::Leave,
     Doing::Spawn,
+    Doing::Winter,
 ];
 
 fn checksum(bytes: &[u8]) -> u64 {

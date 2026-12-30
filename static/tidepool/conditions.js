@@ -106,12 +106,13 @@ export function surge(mm) {
 }
 
 /** All of it at a time, as rows of a name, words, and when and where that was measured. */
-export function conditions(rows, time, { gauge, airport, buoy }) {
+export function conditions(rows, time, { gauge, stations, airport, buoy }) {
   const get = (name, at) => latest(rows, time, name, at);
   const all = [];
   const add = (name, found, words, source) =>
     found && all.push({ name, words: words(found.value), at: found.at, source });
-  add("Water", get("water", "waterAt"), degrees, gauge);
+  const { waterStation } = rows.findLast((r) => r.from <= time && r.water !== undefined) ?? {};
+  add("Water", get("water", "waterAt"), degrees, stations?.[waterStation] ?? gauge);
   add("Air", get("air", "weatherAt"), degrees, airport);
   const row = rows.findLast((r) => r.from <= time && r.wind !== undefined);
   const gusts = row?.gust > row?.wind ? `, gusts of ${miles(row.gust)}` : "";

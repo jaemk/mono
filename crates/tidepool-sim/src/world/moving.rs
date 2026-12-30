@@ -132,7 +132,12 @@ impl World {
         let edge = nearest(edges.into_iter(), a.at);
         if a.at.dist(edge) < 12.0 {
             a.gone = true;
-            log.push(event(self.minute, What::Left, Some(a.who), None, a.at));
+            let what = if weather.logic.winters && self.one_too_many(a, weather) {
+                What::WentDeeper
+            } else {
+                What::Left
+            };
+            log.push(event(self.minute, what, Some(a.who), None, a.at));
         } else {
             self.go_to(a, weather, edge, speed);
         }
@@ -147,13 +152,15 @@ impl World {
         let days = weather.rules.of(a.kind(), Trait::Stays);
         if days <= 0.0
             || !a.kind().comes_and_goes()
-            || matches!(a.doing, Leave | Eat)
+            || matches!(a.doing, Leave | Eat | Winter)
             || weather.level <= PASSABLE + 25.0
             || weather.ebbing
             || self.minute < a.shy
             || (matches!(a.kind(), Blenny | Tang) && weather.dark())
             || (a.kind() == Rose && self.minute < a.came + 2 * DAY)
             || weather.too_cold_for(a.id(), self.minute)
+            // It barely moves by then.
+            || (weather.logic.winters && a.kind() == Star && weather.about(Star) < 0.5)
         {
             return false;
         }

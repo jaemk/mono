@@ -28,8 +28,9 @@ pub enum Trait {
     Stays,
     /// How fast it is beside the others of its kind elsewhere, 1 for as fast.
     Speed,
-    /// The water, in degrees, at which the fewest and the most of them are in
-    /// the shallows, and the share that is there when it is colder.
+    /// The water, in degrees, at which the fewest and the most of them are about in
+    /// the shallows, and the share that is when it is colder. Where the others are is in
+    /// `world::winter`.
     Numb,
     Lively,
     Hardy,
@@ -76,6 +77,28 @@ const STAYS: [(Kind, f64); 11] = [
     (Blenny, 40.0),
     (Tang, 25.0),
 ];
+
+/// `Numb`, `Lively`, and `Hardy` of some kinds since those that are not about go somewhere for the
+/// winter. The others have them from `Rules::first`.
+static WINTERS: [(&Place, Kind, [f64; 3]); 8] = [
+    // It digs in.
+    (&QUONNIE, Whelk, [4.0, 10.0, 0.0]),
+    (&QUONNIE, Hermit, [4.0, 10.0, 0.1]),
+    (&QUONNIE, ShoreCrab, [4.0, 10.0, 0.0]),
+    // Most stay.
+    (&QUONNIE, Shrimp, [3.0, 10.0, 0.6]),
+    // Near the bottom.
+    (&QUONNIE, Fish, [3.0, 10.0, 0.6]),
+    // In crevices.
+    (&BAR_HARBOR, Dogwhelk, [3.0, 8.0, 0.1]),
+    // Gone from December to April.
+    (&BAR_HARBOR, Lobster, [5.0, 10.0, 0.0]),
+    (&BAR_HARBOR, Gunnel, [6.0, 10.0, 0.0]),
+];
+
+/// From how many degrees horseshoe crabs lay eggs since the water of the pond is measured where it is
+/// as shallow. The open sea was at 12 by then.
+const COURTING: f64 = 13.0;
 
 impl Rules {
     pub fn of(&self, kind: Kind, what: Trait) -> f32 {
@@ -128,6 +151,15 @@ impl Rules {
                 if place.has(kind) {
                     rules.kinds[kind as usize][Trait::Stays as usize] = days;
                 }
+            }
+        }
+        if simulation.logic().winters {
+            for (_, kind, numbers) in WINTERS.iter().filter(|(at, ..)| at.key == place.key) {
+                let numb = Trait::Numb as usize;
+                rules.kinds[*kind as usize][numb..numb + 3].copy_from_slice(numbers);
+            }
+            if place.has(Horseshoe) {
+                rules.general[General::Courting as usize] = COURTING;
             }
         }
         rules
@@ -259,15 +291,21 @@ impl Default for Rules {
 /// Every set there was, in the order of their times.
 #[derive(Clone, Debug)]
 pub struct Rulebook {
-    /// For the simulations up to the second, and for those after it.
-    built_in: [Rules; 2],
+    /// In the order of `Logic::first_numbers`.
+    built_in: Vec<Rules>,
     others: Vec<(i64, Rules)>,
 }
 
 impl Rulebook {
     pub fn new(place: &Place) -> Self {
+        let mut built_in = Vec::new();
+        for simulation in Simulation::all() {
+            if simulation.logic().first_numbers == built_in.len() {
+                built_in.push(Rules::built_in(place, simulation));
+            }
+        }
         Self {
-            built_in: [Simulation::FIRST, Simulation::LATEST].map(|s| Rules::built_in(place, s)),
+            built_in,
             others: Vec::new(),
         }
     }
@@ -290,7 +328,7 @@ impl Rulebook {
             .partition_point(|(from, _)| (*from as f64) < unix);
         match known.checked_sub(1) {
             Some(i) => &self.others[i].1,
-            None => &self.built_in[usize::from(logic.stays_in_days)],
+            None => &self.built_in[logic.first_numbers],
         }
     }
 }

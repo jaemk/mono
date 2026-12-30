@@ -41,13 +41,19 @@ pub struct Reading {
 
 impl Reading {
     fn is_whole(&self, site: &Site) -> bool {
+        let water = self.water.as_ref().is_some_and(|w| is_from(w, site));
         let waves = self.waves.is_some() || site.buoys.is_empty();
-        self.weather.is_some() && self.water.is_some() && self.sea.is_some() && waves
+        self.weather.is_some() && water && self.sea.is_some() && waves
     }
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// Whether the water was measured where it should be, and not at the gauge that stands in.
+fn is_from(water: &Water, site: &Site) -> bool {
+    water.station == site.thermometer
 }
 
 fn next_hour(now: Timestamp) -> Timestamp {
@@ -73,8 +79,8 @@ impl Resources {
             },
             async {
                 match water {
-                    None => self.water(site, now).await,
-                    known => known,
+                    Some(known) if is_from(&known, site) => Some(known),
+                    other => self.water(site, now).await.or(other),
                 }
             },
             async {
@@ -116,9 +122,9 @@ impl Resources {
         let done = sqlx::query(
             "INSERT INTO readings (starts, weather_at, sky, air, wind, gust, wind_from, cloud,
                  humidity, pressure, water_at, water, sea_at, sea, predicted, needs,
-                 place, waves_at, waves, waves_from)
+                 place, waves_at, waves, waves_from, water_station)
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                 $18, $19, $20, $21
+                 $18, $19, $20, $21, $22
              WHERE clock_timestamp() < $1 - make_interval(secs => $17)
              ON CONFLICT (place, starts) DO NOTHING",
         )
@@ -143,6 +149,7 @@ impl Resources {
         .bind(waves.as_ref().map(|w| w.at.to_sqlx()))
         .bind(waves.as_ref().map(|w| w.height))
         .bind(waves.as_ref().and_then(|w| w.from))
+        .bind(water.as_ref().and_then(|w| w.station))
         .execute(&self.db)
         .await?;
         Ok(done.rows_affected() == 1)
@@ -260,7 +267,7 @@ pub(crate) async fn rows(
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(
         "SELECT starts, weather_at, sky, air, wind, gust, wind_from, cloud, humidity, pressure,
-             water_at, water, sea_at, sea, predicted, waves_at, waves, waves_from,
+             water_at, water, water_station, sea_at, sea, predicted, waves_at, waves, waves_from,
              greatest(needs, (
                  SELECT needs FROM checkpoints c
                  WHERE c.place = r.place AND c.starts < r.starts + interval '1 hour'
@@ -342,6 +349,7 @@ pub(crate) fn shown(row: &PgRow) -> Value {
         "pressure": number("pressure"),
         "waterAt": time("water_at"),
         "water": number("water"),
+        "waterStation": row.get::<Option<String>, _>("water_station"),
         "seaAt": time("sea_at"),
         "surge": number("sea").zip(number("predicted")).map(|(sea, tide)| sea - tide),
         "wavesAt": time("waves_at"),

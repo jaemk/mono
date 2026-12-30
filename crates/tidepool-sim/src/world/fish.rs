@@ -76,7 +76,8 @@ impl World {
         if a.doing == Leave && weather.level > PASSABLE {
             return self.leave(a, weather, 110.0, log);
         }
-        if passable && (weather.cold || self.tires_of_it(a, weather)) {
+        let unfit = weather.cold || weather.too_warm(0.0);
+        if passable && (unfit || self.tires_of_it(a, weather)) {
             a.doing = Leave;
             return;
         }

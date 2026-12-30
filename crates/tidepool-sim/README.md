@@ -25,15 +25,19 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
 - The sun and the moon over the pond. The light, the lamp at night, and who is out follow them.
 - The weather, hour by hour, from Westerly airport. Wind drives waves over the pool the way it blows,
   which sweep the rockweed along. It rains as hard as the airport says. Clouds dim the sun and the moon.
-- The temperature of the water, from the gauge at Montauk, the nearest that measures it. Cold makes
-  the animals slow, and decides which of them come and when horseshoe crabs lay their eggs.
-- How far the sea stands above or below the tide's prediction, also from Montauk.
+- The temperature of the water, from a gauge in Wickford Harbor, 21 miles northeast, which is about as
+  shallow. When that one is silent, it is from Montauk. Cold makes the animals slow, and decides which
+  of them come and when horseshoe crabs lay their eggs. Below 10 degrees oyster drills start to dig
+  into the sand, and most hermit crabs and crabs go out to deeper water until spring. Sea stars and
+  most of the shrimp stay.
+- How far the sea stands above or below the tide's prediction, from the gauge at Montauk.
 - The rock is granite, as boulders and cobbles on sand, and the animals are ones of southern New
   England: barnacles, blue mussels, anemones, periwinkles, limpets, purple sea urchins, oyster
   drills, sea stars, green crabs, Asian shore crabs, hermit crabs, shrimp, mummichogs, and herring
   gulls. Sea slugs that eat anemones and purple sandpipers come from November to April, and young
-  lumpfish from May to October. Horseshoe crabs come in pairs to lay eggs in the sand, at high water
-  around the new and full moons from May to early July.
+  lumpfish in spring and fall, when the water is neither too cold nor too warm for them. Horseshoe
+  crabs come in pairs to lay eggs in the sand, at high water around the new and full moons from May to
+  early July.
 
 ## What is real in Monterey
 
@@ -82,7 +86,8 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
   periwinkles, dogwhelks, limpets, green sea urchins, sea stars, blood stars, green crabs, hermit crabs,
   shrimp, and rock gunnels. A young lobster comes in on some nights, most often when the water is warm,
   and hides in a hole by day. Lumpfish come from late May to early November, and sea slugs and purple
-  sandpipers in the months between.
+  sandpipers in the months between. In winter dogwhelks gather in crevices, and all rock gunnels and
+  lobsters and most hermit crabs, crabs, and shrimp are in deeper water.
 
 ## What is not
 
@@ -93,7 +98,10 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
 - The pool itself is made up. Its rim is at about mean sea level, so the sea covers it half of the
   time.
 - The buoy is out at sea. Waves are lower and come more from the front by the time they reach rocks.
-- Montauk is 20 miles away in deeper water. The pond is colder than it in winter and warmer in summer.
+- Wickford Harbor is not the pond. Until the end of 2026 the water was that of Montauk, which is in
+  deeper water: warmer than the pond in winter, and colder in summer.
+- At how many degrees each kind gets ready for the winter is from studies, but few of them were done in
+  tide pools, and some give months and not degrees. `spec/side-projects.md` says what each is from.
 - How often the animals eat, grow, and come and go is made up, within reason. The list of them is
   not a survey of any place.
 
@@ -158,7 +166,8 @@ What a pool was has to come out the same for good, so what changes gets a number
 
 Other numbers for the animals need no new simulation, only rules. When a simulation gives a number
 another meaning, add its first numbers to `Rules::built_in`, and in the same migration a set of rules for
-each place that has some, from the hour of the checkpoint on. `20261230040000_simulation_3` is an example.
+each place that has some, from the hour of the checkpoint or the next one on.
+`20261230200000_simulation_4` is an example.
 
 When the pool lives by something new that is measured, raise the site's `needs` in
 `crates/tidepool/src/sources.rs`, and readings need the new version from then on. What is only shown needs nothing.

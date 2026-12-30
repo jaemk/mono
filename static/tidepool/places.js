@@ -7,6 +7,8 @@ export const PLACES = {
     at: "at the pond",
     /** Who measures, as the conditions name them. */
     gauge: "Montauk",
+    /** Others that the temperature of the water can be from, by what a reading calls them. */
+    stations: { 413413071270400: "Wickford Harbor" },
     airport: "Westerly airport",
     /** Where the wind comes from most often, in degrees, when nobody says. */
     wind: 225,

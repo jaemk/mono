@@ -24,12 +24,13 @@ pub struct Config {
     /// Whether there is a database. Without it only the page's files are served.
     pub enabled: bool,
     pub database_url: String,
-    /// Where the National Weather Service, NOAA's tide gauges, its buoys, and those of the University
-    /// of Maine are; changed by tests.
+    /// Where the National Weather Service, NOAA's tide gauges, its buoys, those of the University of
+    /// Maine, and the gauges of the Geological Survey are; changed by tests.
     pub weather_url: String,
     pub gauge_url: String,
     pub buoy_url: String,
     pub neracoos_url: String,
+    pub usgs_url: String,
 }
 
 impl Config {
@@ -49,6 +50,10 @@ impl Config {
             neracoos_url: env_or(
                 "TIDEPOOL_NERACOOS_URL",
                 "https://data.neracoos.org/erddap/tabledap",
+            ),
+            usgs_url: env_or(
+                "TIDEPOOL_USGS_URL",
+                "https://api.waterdata.usgs.gov/ogcapi/v1",
             ),
         }
     }
