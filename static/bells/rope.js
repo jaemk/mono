@@ -2,14 +2,15 @@
 // the blows of one bell go in, and the angle of the bell and the height of its rope come out.
 
 const TURN = Math.PI * 2;
-/** The pendulum falls from its balance: its angle is 4 atan(e^u) as u goes from -inf to +inf. */
+/** A pendulum that falls from its balance: its angle is 4 atan(e^u) as u goes from -inf to +inf. */
 const swing = (u) => 4 * Math.atan(Math.exp(u));
-/** The swing is cut where it is almost at rest, and stretched to rest exactly at 0 and one turn. */
-export const REACH = 3;
-const LOW = swing(-REACH);
-const HIGH = swing(REACH);
+/** Where a pull takes the swing up, already moving, and where it is cut, almost at rest. */
+export const PULLED = -2;
+export const REST = 3;
+const LOW = swing(PULLED);
+const HIGH = swing(REST);
 
-/** The angle of a stroke at `u` in -REACH..REACH, from 0 at its balance to a whole turn. */
+/** The angle of a stroke at `u` in PULLED..REST, stretched to go from 0 to a whole turn. */
 export function stretched(u) {
   return ((swing(u) - LOW) / (HIGH - LOW)) * TURN;
 }
@@ -18,17 +19,22 @@ export function stretched(u) {
 export const BLOW_ANGLE = TURN * 0.75;
 
 /** `u` where the stroke is at the blow. */
-export const U_BLOW = (() => {
-  const target = LOW + 0.75 * (HIGH - LOW);
-  return Math.log(Math.tan(target / 4));
-})();
+export const U_BLOW = Math.log(Math.tan((LOW + 0.75 * (HIGH - LOW)) / 4));
 
-/** The part of a stroke's time that comes before the blow. */
-export const BLOW_FRACTION = (U_BLOW + REACH) / (2 * REACH);
+/** The seconds from the pull to the blow, and from the blow until the bell stands at its balance. */
+export const TO_BLOW = 0.7;
+export const TO_REST = (TO_BLOW * (REST - U_BLOW)) / (U_BLOW - PULLED);
+
+/** How far a bell is through its stroke (0 to 1), `s` seconds after the pull. */
+export function through(s) {
+  if (s <= 0) return 0;
+  if (s >= TO_BLOW + TO_REST) return 1;
+  return stretched(PULLED + (s / TO_BLOW) * (U_BLOW - PULLED)) / TURN;
+}
 
 /** The curve of the sally: its scale in metres, where the dip is lowest (radians), and its softness. */
-const R = 0.45;
-const X0 = 1.0;
+const R = 0.4;
+const X0 = 0.7;
 const SOFT = 0.15;
 
 /** The height of the sally, in metres, when the bell is `x` radians round from its handstroke balance. */
@@ -40,8 +46,8 @@ export const LIFT = height(TURN);
 /**
  * The height of the sally, in metres above where it is at the handstroke balance, `a` of the way
  * (0 to 1) through a stroke. The rope comes off the wheel at a point that moves as the bell turns,
- * so at the handstroke the sally dips by about 0.4 while the bell starts to turn and then rises by
- * about 1.9; the backstroke is the same curve run back, past where it started and up to it again.
+ * so at the handstroke the sally dips by about 0.2 while the bell starts to turn and then rises by
+ * about 2; the backstroke is the same curve run back.
  */
 export function ropeHeight(a, hand) {
   return height(TURN * (hand ? a : 1 - a));
@@ -50,42 +56,29 @@ export function ropeHeight(a, hand) {
 /**
  * The state of a bell at `t`, given its blows `{ t, hand }` in order: `a` is how far it is
  * through its stroke (0 to 1), `hand` which stroke, `angle` the angle in radians, and `y` the rope.
- * Before the first blow the bell is at rest, ready to start its stroke; after the last it comes to
- * rest.
+ * Before the first pull the bell stands, ready to start its stroke, and after each stroke it stands
+ * at the other balance until the next pull.
  */
 export function bellAt(blows, t) {
-  const first = blows[0];
-  const last = blows[blows.length - 1];
-  const rest = (hand, a) => ({ a, hand, angle: a * TURN, y: ropeHeight(a, hand) });
-  if (!first) return rest(true, 0);
-  const lead = (blows[1] ? blows[1].t - first.t : 2) * BLOW_FRACTION;
-  if (t <= first.t - lead) return rest(first.hand, 0);
-  if (t <= first.t) return along(first.hand, 1 - (first.t - t) / lead, true);
-  const trail = (blows.length > 1 ? last.t - blows[blows.length - 2].t : 2) * (1 - BLOW_FRACTION);
-  if (t >= last.t + trail) return rest(last.hand, 1);
-  if (t >= last.t) return along(last.hand, (t - last.t) / trail, false);
-  // between two blows
+  // the last stroke that has started
   let lo = 0;
-  let hi = blows.length - 1;
-  while (hi - lo > 1) {
+  let hi = blows.length;
+  while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (blows[mid].t <= t) lo = mid;
+    if (blows[mid].t - TO_BLOW <= t) lo = mid + 1;
     else hi = mid;
   }
-  const gap = blows[hi].t - blows[lo].t;
-  const phase = (t - blows[lo].t) / gap;
-  const tail = 1 - BLOW_FRACTION;
-  if (phase < tail) return along(blows[lo].hand, phase / tail, false);
-  return along(blows[hi].hand, (phase - tail) / BLOW_FRACTION, true);
+  if (!lo) return state(0, blows[0]?.hand ?? true);
+  const blow = blows[lo - 1];
+  const s = t - (blow.t - TO_BLOW);
+  let a = through(s);
+  const before = blows[lo - 2];
+  if (before && s < TO_BLOW) {
+    // pulled before the last stroke was over: it goes on from where the bell was
+    const left = 1 - through(blow.t - before.t);
+    a += left * (1 - s / TO_BLOW) ** 2;
+  }
+  return state(a, blow.hand);
 }
 
-/**
- * `x` of the way through the head (the part up to the blow) or the tail (the part after it) of a
- * stroke.
- */
-function along(hand, x, head) {
-  const u = head ? -REACH + x * (U_BLOW + REACH) : U_BLOW + x * (REACH - U_BLOW);
-  const angle = stretched(u);
-  const a = angle / TURN;
-  return { a, hand, angle, y: ropeHeight(a, hand) };
-}
+const state = (a, hand) => ({ a, hand, angle: a * TURN, y: ropeHeight(a, hand) });

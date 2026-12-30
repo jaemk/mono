@@ -6,8 +6,9 @@ import { clock, hear, isEveDay, join, midnightAfter, plan as evePlan, where } fr
 import { Lines, placeText } from "./lines.js";
 import { EXTENTS, METHODS, find, prepare, rows as methodRows } from "./methods.js";
 import { course, falseText, firstRepeat, parse as parseNotation } from "./notation.js";
-import { Ringing, Sounder, Strikes, warm } from "./player.js";
-import { claim, sentences, summary } from "./striking.js";
+import { AHEAD_HAND, AHEAD_SHOWN, Ringing, Sounder, Strikes, warm } from "./player.js";
+import { Ringer } from "./ringer.js";
+import { sentences, summary } from "./striking.js";
 import { INTRO, Pacer, standard } from "./touch.js";
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +17,7 @@ const els = Object.fromEntries(
     "chamber", "lines", "place", "board-method", "board-detail", "board-change", "board-call", "board-record",
     "ring", "method", "extent", "speed", "speed-out", "follow", "own", "own-bells", "own-notation", "own-note",
     "hand", "sound", "striking", "striking-line", "striking-note", "striking-missed", "announce", "eve-status",
-    "eve-wait", "eve-hear", "eve-top", "pull", "pull-wrap", "controls", "year", "key",
+    "eve-wait", "eve-hear", "eve-top", "pull", "pull-wrap", "pull-say", "pull-how", "pull-bar", "controls", "year", "key",
     "key-followed", "example-rows", "hand-text",
   ].map((id) => [id, $(id)]),
 );
@@ -55,6 +56,9 @@ let lastRun = null;
 let busy = false;
 let waiting = false;
 let wakeLock = null;
+/** A touch that starts when the visitor takes hold of the rope, and what is on the rope. */
+let ready = null;
+let grip = null;
 let lastCall = "";
 
 /* what is chosen */
@@ -183,21 +187,21 @@ function showStanding() {
 
 /* ringing */
 
-const running = () => busy || runs.some((run) => !run.finished);
+const running = () => busy || ready !== null || runs.some((run) => !run.finished);
+/** The run that the visitor rings a bell in, while it goes on. */
+const handRun = () => runs.find((run) => run.ringer && !run.finished);
+/** True while the visitor has a bell to ring, or a rope to take hold of. */
+const handOn = () => ready !== null || Boolean(handRun());
 
 function audioOf(anchor, ms) {
   return anchor.audio + (ms - anchor.wall) / 1000;
 }
 
 function makeRun({ kind, touch, source, intro, from = 0, total = 0, label, detail, hand = null, cover = false }) {
-  const ringing = new Ringing(sounder, source, touch, { hand, muffle: true });
+  const ringing = new Ringing(sounder, source, touch, { hand, muffle: true, ahead: hand ? AHEAD_HAND : AHEAD_SHOWN });
   const run = {
     kind, touch, source, ringing, intro, from, total, label, detail, hand,
-    taken: new Set(),
-    counted: new Set(),
-    offsets: [],
-    missed: 0,
-    press: new Map(),
+    ringer: hand ? new Ringer(() => ringing.byBell.get(hand) ?? [], touch.rows.length) : null,
     finished: false,
     first: kind === "touch" ? source.nextStart : source.times[0],
     cover,
@@ -223,22 +227,13 @@ async function ring() {
     updateButtons();
     await sounder.start();
     await warm(view.n);
-    const start = sounder.now() + LEAD_IN;
-    const touch = view.touch;
-    const pacer = new Pacer(touch, { start, pull: state.pull });
-    const hand = els.hand.checked ? state.bell : null;
-    makeRun({
-      kind: "touch",
-      touch,
-      source: pacer,
-      intro: INTRO.map(({ at, text }) => ({ time: start + at, text })),
-      label: view.method.name,
-      detail: describe(view.method),
-      hand,
-      cover: view.method.n !== view.method.bells,
-    });
+    if (els.hand.checked) {
+      ready = { touch: view.touch, method: view.method, bell: state.bell };
+      announce(`Press and hold the space bar to take the rope of bell ${state.bell}.`);
+    } else {
+      begin(view.touch, view.method);
+    }
     els["board-record"].hidden = true;
-    announce(`Ringing ${view.method.name}.`);
     await keepAwake();
   } finally {
     busy = false;
@@ -246,7 +241,25 @@ async function ring() {
   }
 }
 
+/** Starts the calls and the ringing of a touch, with bell `hand` rung by the visitor if it is given. */
+function begin(touch, method, hand = null) {
+  const start = sounder.now() + LEAD_IN;
+  const run = makeRun({
+    kind: "touch",
+    touch,
+    source: new Pacer(touch, { start, pull: state.pull }),
+    intro: INTRO.map(({ at, text }) => ({ time: start + at, text })),
+    label: method.name,
+    detail: describe(method),
+    hand,
+    cover: method.n !== method.bells,
+  });
+  announce(`Ringing ${method.name}.`);
+  return run;
+}
+
 function stopAll() {
+  ready = null;
   for (const run of runs) run.ringing.stop();
   runs = [];
   programme = null;
@@ -282,9 +295,9 @@ function updateButtons() {
   els.ring.textContent = on ? "Stop" : "Ring";
   els.ring.classList.toggle("on", on);
   els.ring.disabled = !on && !view?.method;
-  const handOn = on && runs.some((run) => run.hand);
-  els["pull-wrap"].hidden = !handOn;
-  document.body.classList.toggle("hand-ringing", handOn);
+  const byHand = handOn();
+  els["pull-wrap"].hidden = !byHand;
+  document.body.classList.toggle("hand-ringing", byHand);
 }
 
 /* what the page shows at a time */
@@ -362,7 +375,12 @@ function frame() {
     els.year.hidden = true;
     const touch = view.touch;
     showKey(follow, Boolean(touch));
-    chamber.draw({ n: view.n, follow, byBell: new Map(), t: 0, reduced, hour });
+    const hand = ready ? { bell: ready.bell, strokes: [], held: false, say: "take", fill: 0 } : null;
+    if (hand) {
+      showPull(hand);
+      setText(els["board-change"], `Take hold of rope ${ready.bell} to start`);
+    }
+    chamber.draw({ n: view.n, follow, byBell: new Map(), t: 0, reduced, hour, hand });
     if (touch) {
       lines.draw({
         rows: touch.rows, marks: touch.marks, n: view.n, follow, pos: 0, place: -1, reduced,
@@ -376,7 +394,13 @@ function frame() {
     requestAnimationFrame(frame);
     return;
   }
-  chamber.draw({ n: run.touch.n, follow, byBell: run.ringing.byBell, t, reduced, hour });
+  let hand = null;
+  if (run.ringer) {
+    const { strokes, held } = run.ringer;
+    hand = { bell: run.hand, strokes, held, ...(run.finished ? { say: "done", fill: 0 } : run.ringer.cue(t)) };
+    showPull(hand);
+  }
+  chamber.draw({ n: run.touch.n, follow, byBell: run.ringing.byBell, t, reduced, hour, hand });
   const { pos, w } = position(run, t);
   const here = Math.floor(pos);
   if (run.kind === "touch") {
@@ -384,7 +408,7 @@ function frame() {
     const place = blow && blow.r === here ? blow.p : -1;
     lines.draw({
       rows: run.touch.rows, marks: run.touch.marks, n: run.touch.n, follow, pos, place, reduced,
-      cover: run.cover, press: run.press,
+      cover: run.cover, press: run.ringer?.press,
     });
     const mark = run.touch.marks[here];
     // the place that the bell strikes in next: once its blow in this row is due, that of the next row
@@ -459,11 +483,11 @@ function housekeeping() {
     spawnDue(audio);
   }
   for (const run of runs) {
-    if (run.hand && run.kind === "touch") countMisses(run, audio);
+    run.ringer?.miss(sounder.heard());
     if (!run.finished && audio >= endOf(run)) finish(run);
   }
-  const handRun = runs.find((run) => run.hand) ?? (lastRun?.hand ? lastRun : null);
-  if (handRun) showStriking(handRun);
+  const byHand = handRun() ?? (lastRun?.ringer ? lastRun : null);
+  if (byHand) showStriking(byHand);
   if (programme && runs.every((run) => run.finished) && programme.next >= programme.plan.parts.length) {
     if (programme.real) showEveRecord(programme.plan);
     programme = null;
@@ -481,18 +505,6 @@ function showEveRecord(planned) {
   els["board-record"].textContent = text;
   els["board-record"].hidden = false;
   announce(text);
-}
-
-function countMisses(run, audio) {
-  const blows = run.ringing.byBell.get(run.hand) ?? [];
-  blows.forEach((blow, i) => {
-    if (run.taken.has(i) || run.counted.has(i)) return;
-    if (blow.t + blow.half < audio) {
-      run.counted.add(i);
-      run.missed += 1;
-      run.press.set(blow.r, null);
-    }
-  });
 }
 
 function finish(run) {
@@ -526,33 +538,67 @@ function finish(run) {
 
 /* ringing a bell yourself */
 
+const HOW = "when the bar is full";
+const DO = {
+  take: ["Press and hold", "here, on the rope, or with the space bar"],
+  go: ["Let go", HOW],
+  pull: ["Pull", HOW],
+};
+
+/** What the button says and how full its bar is. */
+function showPull({ say, fill }) {
+  if (!DO[say]) return;
+  setText(els["pull-say"], DO[say][0]);
+  setText(els["pull-how"], say === "take" && chamber.stackedQuery.matches ? "here or on the rope" : DO[say][1]);
+  els["pull-bar"].style.transform = `scaleX(${fill.toFixed(3)})`;
+  els.pull.classList.toggle("now", fill >= 1);
+}
+
 function strikingText(run) {
-  const s = sentences(summary(run.offsets, run.missed));
+  const s = sentences(summary(run.ringer.offsets, run.ringer.missed));
   return [s.line, s.missed].filter(Boolean).join(" ");
 }
 
 function showStriking(run) {
-  const s = sentences(summary(run.offsets, run.missed));
+  const s = sentences(summary(run.ringer.offsets, run.ringer.missed));
   els.striking.hidden = false;
   setText(els["striking-line"], s.line);
   setText(els["striking-note"], s.note);
   setText(els["striking-missed"], s.missed);
 }
 
-function press(stamp) {
-  const run = runs.find((r) => r.hand && r.kind === "touch" && !r.finished);
+/**
+ * The hand takes the rope or lets go of it. `stamp` is the time of the event, which is set against
+ * what could be heard and seen at that moment.
+ */
+function rope(held, stamp) {
+  els.pull.classList.toggle("down", held);
+  if (ready && held) {
+    const { touch, method, bell } = ready;
+    ready = null;
+    begin(touch, method, bell);
+    updateButtons();
+  }
+  const run = handRun();
   if (!run) return;
-  const blows = run.ringing.byBell.get(run.hand) ?? [];
-  const at = sounder.now() - (performance.now() - stamp) / 1000;
-  const i = claim(blows, run.taken, at);
-  if (i < 0) return;
-  run.taken.add(i);
-  const blow = blows[i];
-  const offset = (at - blow.t) * 1000;
-  run.offsets.push(offset);
-  run.press.set(blow.r, offset);
-  sounder.strike(run.hand, run.touch.n, sounder.now(), { muffled: blow.muffled });
+  const at = sounder.heard() - Math.max(0, performance.now() - stamp) / 1000;
+  const stroke = run.ringer.hand(held, at);
+  if (!stroke) return;
+  sounder.strike(run.hand, run.touch.n, stroke.t);
   showStriking(run);
+}
+
+/** Takes the rope with `by`: a pointer's number or the space bar. One of them has it at a time. */
+function take(by, stamp) {
+  if (grip !== null) return;
+  grip = by;
+  rope(true, stamp);
+}
+
+function letGo(by, stamp) {
+  if (grip !== by) return;
+  grip = null;
+  rope(false, stamp);
 }
 
 /* New Year's Eve */
@@ -702,8 +748,7 @@ function connect() {
     remember();
   });
   els.follow.addEventListener("change", (event) => {
-    const handRun = runs.some((run) => run.hand);
-    if (handRun) stopAll();
+    if (handOn()) stopAll();
     state.bell = Number(event.target.value);
     showFollowed();
     remember();
@@ -752,35 +797,49 @@ function connect() {
     refresh({ fresh: true });
   });
 
-  // pressing the bell yourself
+  // the rope of the bell that the visitor rings
   document.addEventListener("keydown", (event) => {
-    if (event.code !== "Space" || !runs.some((run) => run.hand)) return;
+    if (event.code !== "Space" || !handOn()) return;
     const target = event.target;
     if (target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type !== "checkbox" && target.type !== "range" && target.type !== "radio")) return;
     event.preventDefault();
-    if (!event.repeat) press(event.timeStamp);
+    if (!event.repeat) take("space", event.timeStamp);
   });
   document.addEventListener("keyup", (event) => {
-    if (event.code !== "Space" || !runs.some((run) => run.hand)) return;
-    event.preventDefault();
+    if (event.code !== "Space") return;
+    if (grip === "space" || handOn()) event.preventDefault();
+    letGo("space", event.timeStamp);
   });
-  els.chamber.addEventListener("pointerdown", (event) => {
-    if (!runs.some((run) => run.hand)) return;
-    const box = els.chamber.getBoundingClientRect();
-    const x = event.clientX - box.left;
-    const rope = chamber.ropes[state.bell - 1];
-    if (rope !== undefined && Math.abs(x - rope) < 30) {
+  // a key that comes up while another window has the keyboard is never heard of
+  window.addEventListener("blur", () => {
+    if (grip !== "space") return;
+    grip = null;
+    els.pull.classList.remove("down");
+    handRun()?.ringer.drop();
+  });
+  const onRope = (event) => {
+    const x = event.clientX - els.chamber.getBoundingClientRect().left;
+    return Math.abs(x - chamber.ropes[state.bell - 1]) < 30;
+  };
+  for (const [el, hit] of [[els.pull, () => true], [els.chamber, onRope]]) {
+    el.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !handOn() || !hit(event)) return;
       event.preventDefault();
-      press(event.timeStamp);
+      try {
+        // the hand may move off while it holds
+        el.setPointerCapture(event.pointerId);
+      } catch {
+        // the pointer is gone already
+      }
+      take(event.pointerId, event.timeStamp);
+    });
+    for (const type of ["pointerup", "pointercancel"]) {
+      el.addEventListener(type, (event) => letGo(event.pointerId, event.timeStamp));
     }
-  });
-  els.pull.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    els.pull.classList.add("down");
-    press(event.timeStamp);
-  });
-  for (const type of ["pointerup", "pointercancel", "pointerleave"]) {
-    els.pull.addEventListener(type, () => els.pull.classList.remove("down"));
+    // a long press asks for a menu on a phone
+    el.addEventListener("contextmenu", (event) => {
+      if (handOn()) event.preventDefault();
+    });
   }
 }
 

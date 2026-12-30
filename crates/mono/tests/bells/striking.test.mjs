@@ -53,7 +53,7 @@ test("the numbers, early and late", () => {
   assert.equal(sentences({ mean: 35.4, spread: 48.2, missed: 2 }).line, "Your blows are 35 ms late on average and vary by 48 ms.");
   assert.equal(sentences({ mean: -12.6, spread: 20, missed: 0 }).line, "Your blows are 13 ms early on average and vary by 20 ms.");
   assert.equal(sentences({ mean: 0.2, spread: 20, missed: 0 }).line, "Your blows are on time on average and vary by 20 ms.");
-  assert.match(sentences({ mean: 35, spread: 48, missed: 2 }).note, /^The delay of your device's sound counts toward the average\./);
+  assert.match(sentences({ mean: 35, spread: 48, missed: 2 }).note, /^A delay in your device's sound or keys can shift the average\./);
   assert.equal(sentences({ mean: 35, spread: 48, missed: 2 }).missed, "2 blows missed.");
   assert.equal(sentences({ mean: 35, spread: 48, missed: 1 }).missed, "1 blow missed.");
   assert.equal(sentences({ mean: 35, spread: 48, missed: 0 }).missed, "");

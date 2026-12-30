@@ -1,13 +1,13 @@
-// Ringing a bell by hand: which blow a press belongs to, and how even the blows are
+// Ringing a bell by hand: which blow a pull counts for, and how even the blows are
 // (BELLS-18, BELLS-19).
 
 /** Blows needed before the two numbers are given. */
 export const ENOUGH = 4;
 
 /**
- * The index of the blow that a press at `t` belongs to: the nearest of `blows` (`{ t, half }`
- * in order of time) when it is less than its `half` away and has no press yet (`taken` is the
- * set of indexes with one). Otherwise -1.
+ * The index of the due blow that a blow at `t` counts for: the nearest of `blows` (`{ t, half }`
+ * in order of time) when it is less than its `half` away and has none yet (`taken` is the set of
+ * indexes with one). Otherwise -1.
  */
 export function claim(blows, taken, t) {
   if (!blows.length) return -1;
@@ -28,8 +28,8 @@ export function claim(blows, taken, t) {
 }
 
 /**
- * The numbers of a set of blows: `offsets` are how late each press was in milliseconds (early is
- * negative), `missed` how many blows had none. `mean` and `spread` (the standard deviation) are
+ * The numbers of a set of blows: `offsets` are how late each blow was in milliseconds (early is
+ * negative), `missed` how many had no pull. `mean` and `spread` (the standard deviation) are
  * null until there are `ENOUGH` blows.
  */
 export function summary(offsets, missed) {
@@ -48,7 +48,7 @@ export function sentences({ mean, spread, missed }) {
     const ms = Math.round(Math.abs(mean));
     const how = ms === 0 ? "on time" : `${ms} ms ${mean < 0 ? "early" : "late"}`;
     line = `Your blows are ${how} on average and vary by ${Math.round(spread)} ms.`;
-    note = "The delay of your device's sound counts toward the average. The second number is your striking: below 50 ms sounds even.";
+    note = "A delay in your device's sound or keys can shift the average. The second number is your striking: below 50 ms sounds even.";
   }
   const lost = missed ? `${missed} ${missed === 1 ? "blow" : "blows"} missed.` : "";
   return { line, note, missed: lost };
