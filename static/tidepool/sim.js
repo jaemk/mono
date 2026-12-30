@@ -109,7 +109,7 @@ const FIELDS = [
 const HOW = ["carried", "given", "fresh"];
 
 /** `VERSION` in src/simulation.rs. */
-export const VERSION = 5;
+export const VERSION = 6;
 
 /** What a reading has none of. */
 const NONE = -(2 ** 31);

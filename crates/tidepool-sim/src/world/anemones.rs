@@ -35,6 +35,7 @@ impl World {
             .shrimps
             .iter()
             .map(|i| &self.animals[*i as usize])
+            .filter(|b| b.held == 0 || !weather.logic.eaten_once)
             .find(|b| !b.gone && b.at.dist(a.at) < reach);
         // The large ones reach far, and most of what brushes past them gets away.
         let luck = if kind == Green { 0.04 } else { 0.25 };

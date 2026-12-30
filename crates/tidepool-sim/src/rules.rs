@@ -4,6 +4,7 @@
 
 use crate::animal::{KINDS, Kind};
 use crate::place::{BAR_HARBOR, MONTEREY, OAHU, Place, QUONNIE};
+use crate::simulation::{Logic, Simulation};
 use Kind::*;
 
 /// Numbers of a kind.
@@ -19,9 +20,11 @@ pub enum Trait {
     /// The chance in a minute that one comes when there are none. For horseshoe
     /// crabs, at night.
     Come,
-    /// The days a full stomach lasts, 0 for those that need none, and the days
-    /// it stays before it tires of the pool.
+    /// The days a full stomach lasts, 0 for those that need none.
     Eats,
+    /// The days it stays before it leaves, on average. It waits for the tide, and for water that is
+    /// not too cold for it. 0 for those that stay for good, or that have another way to know. In the
+    /// first two simulations most stay for far longer, see `Logic::stays_in_days`.
     Stays,
     /// How fast it is beside the others of its kind elsewhere, 1 for as fast.
     Speed,
@@ -58,6 +61,21 @@ pub struct Rules {
     pub general: [f64; GENERAL.len()],
     pub kinds: [[f64; TRAITS.len()]; KINDS.len()],
 }
+
+/// How long the kinds stay since that is in days. The others have it from `Rules::first`.
+const STAYS: [(Kind, f64); 11] = [
+    (Whelk, 40.0),
+    (Drupe, 40.0),
+    (Dogwhelk, 40.0),
+    (Crab, 60.0),
+    (ShoreCrab, 50.0),
+    (Striped, 50.0),
+    (Aama, 50.0),
+    (Hermit, 60.0),
+    (Lobster, 20.0),
+    (Blenny, 40.0),
+    (Tang, 25.0),
+];
 
 impl Rules {
     pub fn of(&self, kind: Kind, what: Trait) -> f32 {
@@ -101,7 +119,21 @@ impl Rules {
 }
 
 impl Rules {
-    /// What counts in a place before there are others.
+    /// What counts in a place by a simulation as long as there are no others.
+    pub fn built_in(place: &Place, simulation: Simulation) -> Self {
+        let mut rules = Self::first(place);
+        if simulation.logic().stays_in_days {
+            rules.needs = simulation.logic().needs;
+            for (kind, days) in STAYS {
+                if place.has(kind) {
+                    rules.kinds[kind as usize][Trait::Stays as usize] = days;
+                }
+            }
+        }
+        rules
+    }
+
+    /// Those of the first two simulations.
     #[rustfmt::skip]
     pub fn first(place: &Place) -> Self {
         let mut rules = Self::default();
@@ -227,14 +259,15 @@ impl Default for Rules {
 /// Every set there was, in the order of their times.
 #[derive(Clone, Debug)]
 pub struct Rulebook {
-    first: Rules,
+    /// For the simulations up to the second, and for those after it.
+    built_in: [Rules; 2],
     others: Vec<(i64, Rules)>,
 }
 
 impl Rulebook {
     pub fn new(place: &Place) -> Self {
         Self {
-            first: Rules::first(place),
+            built_in: [Simulation::FIRST, Simulation::LATEST].map(|s| Rules::built_in(place, s)),
             others: Vec::new(),
         }
     }
@@ -249,13 +282,15 @@ impl Rulebook {
         true
     }
 
-    /// The rules of a time. A set counts after its own minute, as a reading does.
-    pub fn at(&self, unix: f64) -> &Rules {
+    /// The rules of a time. A set counts after its own minute, as a reading does. Before there is
+    /// one, those of the simulation count.
+    pub fn at(&self, logic: &Logic, unix: f64) -> &Rules {
         let known = self
             .others
             .partition_point(|(from, _)| (*from as f64) < unix);
-        known
-            .checked_sub(1)
-            .map_or(&self.first, |i| &self.others[i].1)
+        match known.checked_sub(1) {
+            Some(i) => &self.others[i].1,
+            None => &self.built_in[usize::from(logic.stays_in_days)],
+        }
     }
 }

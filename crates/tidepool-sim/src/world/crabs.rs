@@ -37,6 +37,9 @@ impl World {
             return self.leave(a, weather, 170.0, log);
         }
         let brave = self.minute >= a.shy && !weather.too_cold_for(a.id(), self.minute);
+        if weather.logic.rests && brave && a.doing == Rest && self.minute < a.until {
+            return;
+        }
         let wet = weather.level > 0.0;
         let day = wet != striped && !lobster;
         let out = brave && (weather.dark() || day) && a.food < 0.75;
@@ -53,7 +56,8 @@ impl World {
                 // A lobster is after the small ones for another reason, and lets those be that
                 // are on their way already.
                 && b.id() != a.target
-                && !(lobster && self.minute < b.shy)
+                && !((lobster || weather.logic.lets_be) && self.minute < b.shy)
+                && !(weather.logic.lets_be && b.held != 0)
                 && !b.gone
                 && might(b) < might(a)
                 && !matches!(b.doing, Hide | Eat)
@@ -174,6 +178,11 @@ impl World {
                     return;
                 }
                 let new = self.animals[j];
+                if weather.logic.looks_again && new.size <= a.shell {
+                    a.doing = Wander;
+                    a.target = 0;
+                    return;
+                }
                 log.push(event(
                     self.minute,
                     What::Moved,

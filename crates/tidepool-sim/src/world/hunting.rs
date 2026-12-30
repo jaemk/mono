@@ -74,6 +74,10 @@ impl World {
         let prey = self.animals[j];
         self.animals[j].gone = true;
         a.target = 0;
+        if prey.gone && weather.logic.eaten_once {
+            // A gull was faster.
+            return;
+        }
         log.push(event(
             self.minute,
             What::Ate,

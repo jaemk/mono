@@ -54,7 +54,7 @@ enum Command {
     Census,
     /// A number that is the same wherever the pool is
     Fingerprint,
-    /// The numbers the animals live by, as JSON
+    /// The numbers the animals live by when there are no others, as JSON
     Rules,
     /// What is in a state, or in the pool
     State {
@@ -125,7 +125,8 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             }
         }
         Some(Command::Rules) => {
-            println!("{}", Rules::first(cli.place).json(cli.place));
+            let rules = Rules::built_in(cli.place, Simulation::LATEST);
+            println!("{}", rules.json(cli.place));
         }
         Some(Command::Fingerprint) => {
             pool.go(now, u32::MAX);

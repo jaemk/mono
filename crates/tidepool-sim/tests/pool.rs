@@ -424,7 +424,7 @@ fn warm_and_cold_years_differ() {
 
 /// Rules without some kinds in them.
 fn without(kinds: &[Kind]) -> Rules {
-    let mut rules = Rules::default();
+    let mut rules = Rules::built_in(&QUONNIE, Simulation::LATEST);
     for kind in kinds.iter().copied() {
         for what in [Trait::Start, Trait::Come] {
             rules.kinds[kind as usize][what as usize] = 0.0;
@@ -474,10 +474,10 @@ fn a_pool_begins_with_the_rules_of_its_time() {
         pool.go(minute, u32::MAX);
         assert_eq!(pool.world.count(Kind::Crab), 0);
     }
-    // The first set is the one that was built in.
+    // Before there are any, those of the simulation count.
     let mut same = pool_of(&QUONNIE, CHRISTMAS);
     let mut told = pool_of(&QUONNIE, CHRISTMAS);
-    told.rule(told.chapter.start * 60 - 7_200, Rules::default());
+    told.rule(told.chapter.start * 60 - 7_200, without(&[]));
     for pool in [&mut same, &mut told] {
         pool.go(5_000, u32::MAX);
     }

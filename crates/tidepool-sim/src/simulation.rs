@@ -13,7 +13,7 @@
 
 /// What this build can do. It goes up with every simulation, kind, or number that an older one
 /// does not have. Checkpoints, rules, and readings that use one say so in `needs`.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 const DAY: f64 = 86_400.0;
 
@@ -31,9 +31,26 @@ pub struct Logic {
     pub(crate) full_size: Option<(f32, f32)>,
     /// Whether the shell that a crab sheds stays in the pool, also one that was at its edge.
     pub(crate) husks_stay_in: bool,
+    /// Whether nobody eats what another one is eating, or what is gone.
+    pub(crate) eaten_once: bool,
+    /// Whether a hermit crab looks again before it moves, as another one may have been faster.
+    pub(crate) looks_again: bool,
+    /// Whether a crab lets a smaller one be that runs already, or that something eats.
+    pub(crate) lets_be: bool,
+    /// Whether crabs, sculpins, and gunnels rest for a while after a meal.
+    pub(crate) rests: bool,
+    /// Whether an animal flees from the nearest hunter, or else from the one that came first.
+    pub(crate) flees_nearest: bool,
+    /// Whether the cold slows a lumpfish down that flees, as it does all others.
+    pub(crate) slow_flight: bool,
+    /// Whether a sea cucumber looks at each centimeter of its way before it goes, not at 7 spots.
+    pub(crate) looks_ahead: bool,
+    /// Whether `Trait::Stays` is in days. It was how often an animal could leave while it did
+    /// certain things, so most stayed for far longer. The first numbers differ too.
+    pub(crate) stays_in_days: bool,
 }
 
-static LOGIC: [Logic; 2] = [
+static LOGIC: [Logic; 3] = [
     // From 9 December 2026, when each new moon began another pool.
     Logic {
         needs: 1,
@@ -41,6 +58,14 @@ static LOGIC: [Logic; 2] = [
         readings_last: f64::INFINITY,
         full_size: None,
         husks_stay_in: false,
+        eaten_once: false,
+        looks_again: false,
+        lets_be: false,
+        rests: false,
+        flees_nearest: false,
+        slow_flight: false,
+        looks_ahead: false,
+        stays_in_days: false,
     },
     // Since pools go on. With an end to how long readings count, a page needs only those from
     // shortly before the checkpoint it starts at.
@@ -50,6 +75,30 @@ static LOGIC: [Logic; 2] = [
         readings_last: 3.0 * DAY,
         full_size: Some((0.7, 1.1)),
         husks_stay_in: true,
+        eaten_once: false,
+        looks_again: false,
+        lets_be: false,
+        rests: false,
+        flees_nearest: false,
+        slow_flight: false,
+        looks_ahead: false,
+        stays_in_days: false,
+    },
+    // Since animals leave after as long as the rules say, and with some faults less.
+    Logic {
+        needs: 6,
+        names_once: true,
+        readings_last: 3.0 * DAY,
+        full_size: Some((0.7, 1.1)),
+        husks_stay_in: true,
+        eaten_once: true,
+        looks_again: true,
+        lets_be: true,
+        rests: true,
+        flees_nearest: true,
+        slow_flight: true,
+        looks_ahead: true,
+        stays_in_days: true,
     },
 ];
 

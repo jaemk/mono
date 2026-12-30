@@ -5,7 +5,7 @@ use super::{
 };
 use crate::animal::{Animal, Doing, Kind};
 use crate::log::{Event, What};
-use crate::math::{PI, V2, turn};
+use crate::math::{PI, V2, hash, turn, unit};
 use crate::rock::{HEIGHT, WIDTH};
 use crate::rules::Trait;
 
@@ -138,19 +138,57 @@ impl World {
         }
     }
 
-    /// Leaves now and then, and when there is nothing to eat.
+    /// Whether an animal leaves with this tide, whatever it is doing. Each day may be its last, by a
+    /// chance that is the same all day, and it goes with the first tide it can take after that. One
+    /// with nothing to eat goes sooner.
+    pub(super) fn moves_on(&mut self, a: &Animal, weather: &Weather) -> bool {
+        /// After this long it stays after all.
+        const WAITS: u32 = 5 * DAY;
+        let days = weather.rules.of(a.kind(), Trait::Stays);
+        if days <= 0.0
+            || !a.kind().comes_and_goes()
+            || matches!(a.doing, Leave | Eat)
+            || weather.level <= PASSABLE + 25.0
+            || weather.ebbing
+            || self.minute < a.shy
+            || (matches!(a.kind(), Blenny | Tang) && weather.dark())
+            || (a.kind() == Rose && self.minute < a.came + 2 * DAY)
+            || weather.too_cold_for(a.id(), self.minute)
+        {
+            return false;
+        }
+        let last = |ago: u32| {
+            // Not at the same time of day for all.
+            let day = (u64::from(self.minute - ago) + u64::from(a.id()) * 97) / u64::from(DAY);
+            unit(hash(self.seed ^ 41, u64::from(a.id()), day)) * days < 1.0
+        };
+        let since = (self.minute - a.came).min(WAITS - 1);
+        (0..=since).step_by(DAY as usize).any(last)
+            || (a.food < 0.08 && self.rng.chance(80.0 / (days * DAY as f32)))
+    }
+
+    /// Leaves now and then, and when there is nothing to eat. See `moves_on` for what came after it.
     pub(super) fn tires_of_it(&mut self, a: &Animal, weather: &Weather) -> bool {
         let days = weather.rules.of(a.kind(), Trait::Stays);
         let hungry = if a.food < 0.08 { 20.0 } else { 1.0 };
-        weather.level > PASSABLE + 25.0
+        !weather.logic.stays_in_days
+            && weather.level > PASSABLE + 25.0
             && !weather.ebbing
             && days > 0.0
             && self.rng.chance(4.0 * hungry / (days * DAY as f32))
     }
 
-    pub(super) fn threat(&self, a: &Animal, reach: f32, kinds: &[Kind]) -> Option<V2> {
+    /// Where one of those kinds is about that is close enough.
+    pub(super) fn threat(
+        &self,
+        a: &Animal,
+        weather: &Weather,
+        reach: f32,
+        kinds: &[Kind],
+    ) -> Option<V2> {
         debug_assert!(kinds.iter().all(|kind| is_hunter(*kind)));
-        self.hunters
+        let mut near = self
+            .hunters
             .iter()
             .map(|i| &self.animals[*i as usize])
             .filter(|b| {
@@ -159,8 +197,12 @@ impl World {
                     && matches!(b.doing, Seek | Wander)
                     && b.at.dist(a.at) < reach
             })
-            .map(|b| b.at)
-            .next()
+            .map(|b| b.at);
+        if weather.logic.flees_nearest {
+            near.min_by(|p, q| p.dist(a.at).total_cmp(&q.dist(a.at)))
+        } else {
+            near.next()
+        }
     }
 
     /// Back to a nook, where a crab also changes its shell.
@@ -223,5 +265,84 @@ impl World {
                 husk.heading = a.heading;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chapter::Chapter;
+    use crate::place::QUONNIE;
+    use crate::readings::Reading;
+    use crate::simulation::Simulation;
+    use crate::surroundings::Surroundings;
+
+    const HERE: V2 = V2::new(600.0, 400.0);
+
+    /// Just after high water in winter, by each simulation: one of a kind, and two green crabs, the
+    /// first of them farther away.
+    fn between_crabs(kind: Kind, check: impl Fn(&Simulation, &mut World, Animal, &Weather)) {
+        let chapter = Chapter::first(&QUONNIE);
+        let mut around = Surroundings::new(&QUONNIE, 1, chapter.start, &chapter);
+        around.readings.put(Reading {
+            from: chapter.start * 60 - 3600,
+            water: Some(20),
+            wind: None,
+            cloud: None,
+            surge: None,
+            waves: None,
+        });
+        for simulation in Simulation::all() {
+            let weather = around.weather(simulation.logic(), 5, chapter.start + 1);
+            let mut world = World::new(5, chapter.start, 1, &weather);
+            world.animals.clear();
+            for (kind, far) in [(Crab, 55.0), (Crab, 20.0), (kind, 0.0)] {
+                world.add(&weather, kind, HERE + V2::new(far, 0.0));
+            }
+            for a in &mut world.animals {
+                a.doing = Wander;
+            }
+            world.look_around();
+            let last = world.animals[2];
+            check(&simulation, &mut world, last, &weather);
+        }
+    }
+
+    #[test]
+    fn the_nearest_one_is_the_threat() {
+        between_crabs(Periwinkle, |simulation, world, snail, weather| {
+            let from = world.threat(&snail, weather, 60.0, &[Crab]).unwrap();
+            let far = if simulation.number() < 3 { 55.0 } else { 20.0 };
+            assert_eq!(from.dist(HERE), far, "{simulation:?}");
+            assert!(world.threat(&snail, weather, 15.0, &[Crab]).is_none());
+        });
+    }
+
+    #[test]
+    fn cold_water_slows_a_lumpfish_down() {
+        between_crabs(Lumpfish, |simulation, world, mut fish, weather| {
+            world.lumpfish(&mut fish, weather, &mut Vec::new());
+            let fled = fish.at.dist(HERE);
+            let slow = weather.speed(Lumpfish, 110.0);
+            assert!(slow < 60.0, "{slow}");
+            let expected = if simulation.number() < 3 { 110.0 } else { slow };
+            assert!((fled - expected).abs() < 0.1, "{simulation:?}: {fled}");
+        });
+    }
+
+    /// A gull took the snail in the last minute of the meal.
+    #[test]
+    fn there_is_nothing_to_eat_of_what_is_gone() {
+        between_crabs(Periwinkle, |simulation, world, snail, weather| {
+            let mut crab = world.animals[0];
+            crab.target = snail.id();
+            crab.food = 0.2;
+            world.animals[2].gone = true;
+            let mut log = Vec::new();
+            world.finish_eating(&mut crab, weather, &mut log);
+            assert_eq!(crab.target, 0);
+            let fed = simulation.number() < 3;
+            assert_eq!((crab.food > 0.2, log.is_empty()), (fed, !fed));
+        });
     }
 }

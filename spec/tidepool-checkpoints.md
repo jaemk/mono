@@ -53,7 +53,9 @@ field. A large one adds a second module beside the first, and a field to choose 
 
 ### CHK-8
 What a place is made of (its rocks, tide, kinds, and first numbers) does not change once its pool is
-live. A new simulation can go by another list of kinds. Changed numbers are rules.
+live. A new simulation can go by another list of kinds. Changed numbers are rules. When a simulation
+gives a number another meaning, it brings first numbers of its own, which count from its checkpoint on in
+a place without rules.
 
 ### CHK-9
 Simulation 1 is that of the pools before there were checkpoints. It was made to run for a month.
@@ -66,6 +68,22 @@ Simulation 2 differs from it in four things:
   1 crabs, hermit crabs, snails, limpets, and lumpfish grow without end, and the others all grow to the
   same size.
 - The shell that a crab sheds stays inside the pool.
+
+Simulation 3 differs from simulation 2 in these:
+
+- `stays` is the days an animal stays before it leaves, on average. Each day may be its last with a chance
+  of 1 in `stays`, and it leaves with the first tide it can take after that, whatever it is doing. Before,
+  it could only leave while it did certain things, and most stayed for far longer: a hermit crab for 50 to
+  120 days with a `stays` of 2.5. Its first numbers are close to how long they stayed. Shorter are the
+  days of crabs, which hardly ever left, and of lobsters.
+- What one animal is eating is not eaten by another one, and what a gull took feeds nobody.
+- A hermit crab looks at a shell again before it moves in, as another one may have been faster.
+- A crab leaves a smaller one alone that is running already, or being eaten.
+- Crabs, sculpins, and gunnels rest for 10 minutes after a meal, unless they have to go.
+- An animal flees from the nearest hunter, not from the one that has been in the pool the longest.
+- Cold water slows a lumpfish down that flees.
+- A sea cucumber looks at every centimeter of its way, so it doesn't end up on rock that the tide leaves
+  bare.
 
 ### CHK-10
 Each simulation says the lowest version of the page that has it, and a checkpoint `needs` at least that
