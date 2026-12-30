@@ -50,6 +50,10 @@ It goes out at once, or ten minutes after the one before. There are at most 10 i
 which says so: nod sends up to 90 of the 100 that Resend's free plan has a day. One that can't be sent is
 tried again each minute.
 
+It comes from `ALERT_FROM` in `watch/fly.toml`, at `notifications.kominick.com`, which is for what the sites of
+kominick.com send. nod has its own domain, and both count toward the 100. Resend limits the watcher's key to
+the domain, so the address and the key's domain change together.
+
 ### WATCH-5
 When a problem begins, the watcher first starts a Claude scheduled task through its API trigger, and
 puts the session's link in the email. That is at most one session an hour and 5 in 24 hours, and none
