@@ -640,7 +640,8 @@ test("drift has its bottles at sea, and reads only", async (t) => {
   assert.ok(bottles.length >= 100, `${bottles.length} bottles`);
   for (const b of bottles) {
     assert.ok(Math.abs(b.lat) <= 90 && Math.abs(b.lon) <= 180, `bottle ${b.id}`);
-    assert.ok(b.tail.length >= 1);
+    // The tail is of the last 30 days, and many have been ashore for longer.
+    if (b.state === "sea") assert.ok(b.tail.length >= 1, `bottle ${b.id} has no tail`);
   }
   const one = JSON.parse(await expectStatus(await c.get(`/drift/api/bottles/${bottles[0].id}`), 200, "bottle"));
   assert.equal(one.id, bottles[0].id);
