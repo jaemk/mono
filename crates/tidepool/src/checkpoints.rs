@@ -179,7 +179,8 @@ enum Missing {
 
 impl Resources {
     /// The first checkpoint after a unix minute that has no state yet, and that the pool of `now`, in unix
-    /// seconds, or a later one still needs. There always is one: the start of another chapter.
+    /// seconds, or a later one still needs. There always is one: the start of another chapter. In a new
+    /// place that is the first chapter.
     async fn missing(&self, place: &Place, after: i64, now: i64) -> Result<Missing, sqlx::Error> {
         let known: Vec<(i64, bool)> = sqlx::query_as(
             "SELECT extract(epoch FROM starts)::bigint / 60, how <> 'carried' OR state IS NOT NULL
@@ -190,7 +191,7 @@ impl Resources {
         .await?;
         let base = known.iter().rfind(|(at, done)| *done && at * 60 <= now);
         let after = base.map_or(after, |(at, _)| after.max(*at));
-        let mut chapter = Chapter::first(place).next(place);
+        let mut chapter = Chapter::first(place);
         while chapter.start <= after || known.iter().any(|(at, _)| *at == chapter.start) {
             chapter = chapter.next(place);
         }
@@ -282,7 +283,7 @@ impl Resources {
                 }
                 Missing::Row(_) => {
                     "INSERT INTO checkpoints (place, starts, state, simulation, needs, how, note)
-                     VALUES ($1, to_timestamp($2), $3, $4, $5, 'carried', 'new moon')
+                     VALUES ($1, to_timestamp($2), $3, $4, $5, 'carried', $6)
                      ON CONFLICT (place, starts) DO NOTHING"
                 }
             });
@@ -303,7 +304,12 @@ impl Resources {
                         before
                             .as_ref()
                             .map_or(place.needs as i32, |entry| entry.needs),
-                    ),
+                    )
+                    .bind(if minute == Chapter::first(place).start {
+                        "the pool began"
+                    } else {
+                        "new moon"
+                    }),
             };
             let done = query.execute(&self.db).await?;
             tracing::info!("tidepool: worked out {} at minute {minute}", place.key);

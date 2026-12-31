@@ -162,10 +162,13 @@ impl Pool {
         }
     }
 
-    /// A pool that begins in the chapter is the first thing that happens in it.
+    /// A pool that begins in the chapter is the first thing that happens in it, also when its first
+    /// state was saved.
     fn note_beginning(&mut self, checkpoint: usize) {
         let Checkpoint { at, start, .. } = &self.checkpoints[checkpoint];
-        if matches!(start, Start::Fresh { .. }) && *at >= self.chapter.start {
+        let begins =
+            matches!(start, Start::Fresh { .. }) || *at == Chapter::first(self.place).start;
+        if begins && *at >= self.chapter.start {
             self.log.push(Event {
                 minute: *at,
                 what: What::Began,

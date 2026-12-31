@@ -708,8 +708,9 @@ test("each pool of tidepool goes on from the last new moon", async (t) => {
     // Since the fourth, animals get ready for the winter. It is ordered three hours ahead.
     const last = [base, ...checkpoints].filter(Boolean).at(-1);
     assert.ok(last?.simulation >= 4, `${place}: ${JSON.stringify(last)}`);
-    // The state is worked out within the hour.
-    if (number > 1 && now - start > 7200) assert.ok(base?.from >= start, `${place} has no state at ${start}`);
+    // The state is worked out within the hour. The places before Porthleven have none for their first chapter.
+    const saves = number > 1 || place === "porthleven";
+    if (saves && now - start > 7200) assert.ok(base?.from >= start, `${place} has no state at ${start}`);
     if (!base || base.how === "fresh") continue;
     const saved = await c.get(`/tidepool/api/checkpoints/${place}/${base.from}`);
     assert.equal(saved.status, 200, place);
