@@ -1,0 +1,14 @@
+[package]
+name = "places"
+description = "Search for towns in the United States and its territories by name, state, and ZIP code"
+license = "MIT"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fst.workspace = true
+
+[build-dependencies]
+fst.workspace = true

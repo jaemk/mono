@@ -15,7 +15,7 @@ use axum::{
     http::{header, HeaderValue, Uri},
     middleware as axum_middleware,
     response::Redirect,
-    routing::{any, get, post},
+    routing::{any, get},
     Router,
 };
 use startup::{Site, Waiting};
@@ -252,7 +252,10 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
         .route("/status", get(handlers::status_handler))
         .merge(databases)
         .route("/favicon.ico", get(handlers::favicon_handler))
-        .route("/outside/places", post(outside::places::change))
+        .route(
+            "/outside/places",
+            get(outside::search::suggest).post(outside::places::change),
+        )
         .route("/outside/radar", get(outside::radar::index))
         .route(
             "/outside/radar/{frame}/{z}/{x}/{y}",

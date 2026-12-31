@@ -14,16 +14,9 @@ installed page can have no button for that.
 
 ### OUT-3
 `GET /?q=TEXT` lists up to 8 places in the United States and its territories that match a town, a ZIP
-code, or a town and its state (`Denver, CO`, also without the comma: a name that is exactly the text comes
-before one with a state after it). A place is given with its state or territory, and its county. The places are GeoNames', asked of Open-Meteo (`PLACES_API_URL`) by the server
-and kept for a day, so Open-Meteo learns nothing of the visitor. Anything but a browser gets the list as
-text, a `?at=` address with each. When Open-Meteo doesn't answer the page says so, with a 502.
-
-The search is Open-Meteo's free API, whose [terms](https://open-meteo.com/en/terms) are for pages without
-ads or subscriptions, and for less than 600 calls a minute, 5,000 an hour, 10,000 a day, and 300,000 a
-month. Each machine asks at most 60 times at once and then once a minute, 1,500 a day, and nothing for 10
-minutes after Open-Meteo has answered 429. Past that the page says that the search isn't working, with
-a 502. The page links Open-Meteo, GeoNames, and their license.
+code, or a town and its state, also when it is misspelled (`spec/places.md`). A place is given with its state
+or territory, and its county, and one found by its ZIP code with that too (`Charlestown, RI 02813`). Anything but
+a browser gets the list as text, a `?at=` address with each. No other service is asked.
 
 ### OUT-4
 A place chosen from a search, from the saved ones, or by `Use my location` is remembered, and `/` shows
@@ -33,7 +26,8 @@ Weather Service has no forecasts for is not remembered.
 
 ### OUT-5
 Up to 8 places can be saved. They are listed with Charlestown under the page's title, the one shown
-marked, and the one shown can be saved or removed. A place keeps the name it was found by.
+marked, and the one shown can be saved or removed. A place keeps the name it was found by, with its ZIP code, as
+two of them can be in one town. When a name is too long to keep, it is cut before its state.
 
 ### OUT-6
 The saved places and the last one chosen are in the cookie `outside`, and nowhere on the server: base64 of
@@ -46,4 +40,20 @@ another site can't change it.
 ### OUT-7
 While the last place chosen is the browser's location and it is the one shown, the page looks again where
 it is, if the browser allows that without asking. When that is more than 0.02 degrees away (about 1.4 miles;
-a forecast is for a square of 1.5) it goes there.
+a forecast is for a square of 1.5) it goes there, but not while a search is being typed.
+
+### OUT-8
+While a search is typed, the page lists what it would find under the field, from
+`GET /outside/places?q=TEXT`, JSON with up to 8 places. It starts at two characters, or at three when they are
+digits, as fewer say too little of a ZIP code. That includes a word that a keyboard is still composing. A place in
+the list is chosen (OUT-4) by a click or a tap, or with the arrow keys and Enter; Enter without one opens the search
+as before. Only the first click counts, and the list stays until the next page is
+there, so a double click can't press what is under it.
+
+Escape, Tab, and leaving the field close the list, also when an answer is on its way. A click in the field or the
+down arrow brings it back for the text that is there. When no place matches, that is said where the list would be.
+It is a combobox to a screen reader, which is told how many places there are, and only when that changes.
+
+While typing goes on, the answer to an earlier text can be shown, but never after that of a later one. The place that
+is marked with the arrow keys stays marked when it is in the next answer too. Without scripts, or when the list can't
+be fetched, the search works as in OUT-3.
