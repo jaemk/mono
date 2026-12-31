@@ -1,8 +1,8 @@
 # Places
 
 A search for towns in the United States and its territories by name, state, and ZIP code
-(`crates/places`), for any site here to use. It asks nobody, has no database, and never fails. The weather
-page is the first to use it (`spec/outside.md`, OUT-3 and OUT-8).
+(`crates/places`), for any site here to use, and for other services at `/places` (PLACE-9). It asks nobody, has no
+database, and never fails. The weather page is the first to use it (`spec/outside.md`, OUT-3 and OUT-8).
 
 ### PLACE-1
 The places are GeoNames' (CC BY 4.0, so a page that shows them credits it, with a link). The script
@@ -85,3 +85,29 @@ run at every key press on the one shared CPU that the site has. A search looks a
 entries of the data, a little above what the most common single letter needs (`BUDGET`), and begins no other
 reading of the text once that many are spent. What is compiled in is about 4 MB and is searched as it is: nothing is
 unpacked or built at the start or at the first search.
+
+### PLACE-9
+`GET https://kominick.com/places?q=TEXT` is the search for other services (`crates/mono/src/places_api.rs`). It
+takes no key, and pages of any other site can read the answer. `&limit=N` asks for up to that many places, from 1 to
+50, and without it there are up to 8. The answer is JSON:
+
+    {
+      "places": [
+        {
+          "name": "Charlestown", "state": "RI", "county": "Washington County", "zip": "02813",
+          "lat": 41.401, "long": -71.661, "population": 8421
+        }
+      ],
+      "credit": "Place names are from GeoNames (https://www.geonames.org), CC BY 4.0."
+    }
+
+What isn't known is null. `zip` is only there when a ZIP code was searched for, and then `lat` and `long` are where
+that is. A search that finds nothing, or an empty one, has no places. Whoever shows a place has to credit GeoNames,
+with a link.
+
+- An address (an IPv6 /64) has 60 searches at once and gets four more each second. One too many is a 429 with
+  `Retry-After`.
+- An address without `q`, or with a `limit` that is none, is a 400. Both have `{"error": "..."}` that says what to do.
+- An answer can be cached for a day. Only the path is logged, never the search.
+
+The weather page keeps its own list (OUT-8), with names and spots as it stores them.

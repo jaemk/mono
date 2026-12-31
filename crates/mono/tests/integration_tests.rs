@@ -2347,6 +2347,35 @@ async fn test_outside_lists_places_as_json() {
     chosen.assert_header(header::LOCATION, "/?at=41.49,-71.31");
 }
 
+/// PLACE-9
+#[tokio::test]
+async fn test_places_are_found_for_pages_of_any_site() {
+    let server = get_server().await;
+    let answer = server
+        .get("/places?q=Provedence,+RI&limit=1")
+        .add_header(header::HOST, "kominick.com")
+        .add_header(header::ORIGIN, "https://example.com")
+        .await;
+    answer.assert_status_ok();
+    answer.assert_header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+    answer.assert_header(header::CACHE_CONTROL, "public, max-age=86400");
+    let found: serde_json::Value = answer.json();
+    assert_eq!(found["places"].as_array().unwrap().len(), 1);
+    assert_eq!(found["places"][0]["name"], "Providence");
+    assert_eq!(found["places"][0]["state"], "RI");
+
+    // a browser that asks first what a page may do is told that it can only search
+    let first = server
+        .method(axum::http::Method::OPTIONS, "/places")
+        .add_header(header::HOST, "kominick.com")
+        .add_header(header::ORIGIN, "https://example.com")
+        .add_header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .await;
+    first.assert_status_ok();
+    first.assert_header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+    first.assert_header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET");
+}
+
 /// OUT-4, OUT-5, OUT-6, OUT-7
 #[tokio::test]
 async fn test_outside_remembers_places() {
