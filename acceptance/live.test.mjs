@@ -819,7 +819,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   await c.json("GET", "/nod/api/notifications", { headers: { "sec-fetch-site": "cross-site" } }, 403);
   // without a session the first page is the one that says what nod is
   for (const path of ["/nod", "/nod/about"]) assert.match(await nodPage(c, path, "nod public page"), /<h1>Spend less by asking each other first\.<\/h1>/);
-  for (const file of ["about.css", "card.png"]) await expectStatus(await c.get(`/nod/static/${file}`), 200, `nod ${file}`);
+  for (const file of ["about.css", "card.png", "phone.webp", "phone-dark.webp", "fonts/recursive-latin.woff2"]) await expectStatus(await c.get(`/nod/static/${file}`), 200, `nod ${file}`);
   const page = await nodPage(c, "/nod/sign-in", "nod page");
   assert.match(page, /<title>(nod|Need a Nod)<\/title>/);
   assert.match(page, /property="og:title"/, "an invite link says what nod is where it's sent");
@@ -965,7 +965,9 @@ test("nod answers at the root of its own host", { skip: !HOSTS }, async () => {
   const pageResp = await c.get("/sign-in");
   assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
   assert.equal(pageResp.headers.get("x-frame-options"), "DENY");
-  assert.match(pageResp.headers.get("content-security-policy"), /script-src 'self'/);
+  // nothing from other sites, the font included
+  for (const from of [/script-src 'self';/, /style-src 'self';/, /font-src 'self';/]) assert.match(pageResp.headers.get("content-security-policy"), from);
+  assert.match((await c.get("/static/fonts/recursive-latin.woff2")).headers.get("cache-control"), /immutable/);
   assert.equal(pageResp.headers.get("referrer-policy"), "same-origin");
   assert.equal(pageResp.headers.get("x-content-type-options"), "nosniff");
   assert.equal(pageResp.headers.get("strict-transport-security"), "max-age=31536000");

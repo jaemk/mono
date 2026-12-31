@@ -82,10 +82,12 @@ test("anyone can start a household, which sends this device's time zone", async 
     return [200, { ok: true, recovery_code: CODE }];
   } } });
   t.after(page.stop);
-  await page.click("start a household");
+  await page.click("create your account");
   assert.equal(page.path(), "/nod/start");
   assert.equal(page.$("signin-form"), null);
-  assert.match(page.text("#household-form"), /^nod is for two people who check with each other before buying something for themselves. You start a household, then invite your partner to it./);
+  assert.match(page.text(), /^Create your account. nod is for two people who check with each other before buying something for themselves. You get a link to send your partner, and can start asking once they've joined./);
+  assert.match(page.text(), /If your partner sent you a link, open that instead. Have an account already\? sign in$/);
+  assert.equal(page.button("create your account").type, "submit");
   await startHousehold(page);
   const { tz, ...body } = page.last("POST /nod/api/household").body;
   assert.deepEqual(body, { name: "James", username: "james", password: "correct horse" });
@@ -234,11 +236,12 @@ test("what nod is can be read before signing in, starting, or joining", async (t
   const invite = { "GET /nod/api/invite/tok": [200, { from: "Alex" }] };
   // each is the server's page, not one of the app's
   const toAbout = (page) => page.qa('a[href^="/nod/about"]').filter((a) => !a.hasAttribute("data-nav")).map((a) => a.textContent);
-  for (const [path, link] of [["/nod", "See how it works"], ["/nod/sign-in", "See how it works"], ["/nod/start", "See how it works"],
+  // someone who signs up has just come from it
+  for (const [path, ...links] of [["/nod", "See how it works"], ["/nod/sign-in", "See how it works"], ["/nod/start"],
     ["/nod/join/tok", "See how it works and what it keeps"], ["/nod/agents", "what nod is"]]) {
     const page = await boot({ path, me: null, routes: invite });
     t.after(page.stop);
-    assert.deepEqual(toAbout(page), [link], path);
+    assert.deepEqual(toAbout(page), links, path);
     // and so does the app's name, as the server has a page for them there
     assert.equal(page.q(".brand").hasAttribute("data-nav"), false, path);
   }

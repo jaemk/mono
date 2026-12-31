@@ -25,7 +25,8 @@ except sign in, creating a household (NOD-6), the invite and reset links (NOD-7,
 and emailed codes (NOD-75, NOD-82) needs a session (NOD-8) and answers 401 without one; agents have their own endpoints
 (NOD-68, NOD-69), where a session means nothing. Responses are `Cache-Control: private, no-store`
 unless they set their own, and files under `/nod/static/` are `no-cache` (kept, but checked each time,
-so the client is never older than the server). Every response has `X-Robots-Tag: noindex`, except the
+so the client is never older than the server), except the font (`/nod/static/fonts/`), which is kept for a
+year without checking. Every response has `X-Robots-Tag: noindex`, except the
 public page on nod's own host, and the shell has `<meta name="robots" content="noindex">`.
 
 ### NOD-77
@@ -34,17 +35,22 @@ Someone without a session cookie who opens the first page gets a public page tha
 
 - a request to try answering, as it looks on `decide` (NOD-32). It is made up, nothing is sent, and yes, not
   now, and no each show what happens next
-- how a request goes, with the amounts, waits, and days a new household starts with (NOD-10, NOD-11)
-- that each sets the other's rules, and what else nod does
-- what nod keeps and who can read it (`#keeps`), in a few plain words, with the technical details and what
-  deleting an account leaves folded under them
-- links to start a household (NOD-6), to sign in, and to the guide to agents (NOD-70), and what to do with an
+- how a request goes, with the amounts, waits, and days a new household starts with (NOD-10, NOD-11), and that
+  they can be changed
+- that each sets the other's rules, with an example, and that an allowance and a purchase limit block nothing
+- a picture of nod on a phone, in the reader's theme, and what else nod does
+- what someone invited sees (NOD-7), and what there is to do until they join (NOD-6)
+- that it is free and has no bank or card to connect, who runs it, and the address to write to,
+  `help@needanod.com`, in a footer too
+- what nod keeps and who can read it (`#keeps`), the company behind a connected agent (NOD-68) included, in a
+  few plain words, with the technical details and what deleting an account leaves folded under them
+- links to create an account (NOD-6), to sign in, and to the guide to agents (NOD-70), and what to do with an
   invite link instead
 
 On nod's own host (NOD-73) it is for search engines, with `X-Robots-Tag: all` and a canonical address at the
 root. Links to nod, an invite included, are shown with a picture where they are sent. `/nod/sign-in` is the
-page to sign in, and goes to the first page for someone who already is. The pages to sign in, start a
-household, and join (NOD-7), the guide to agents, and the account page lead to the public page, and so does the
+page to sign in, and goes to the first page for someone who already is. The pages to sign in and to
+join (NOD-7), the guide to agents, and the account page lead to the public page, and so does the
 app's name for someone signed out.
 
 ### NOD-73
@@ -938,9 +944,10 @@ back, or a tap on a notification; staying keeps what was typed. `cancel` doesn't
 refresh never redraws the page while an action is being sent.
 
 ### NOD-66
-Signing in, starting a household (NOD-6), joining (NOD-7), setting a new password (NOD-38, NOD-75), and
+Signing in, creating an account, which starts a household (NOD-6), joining (NOD-7), setting a new password (NOD-38, NOD-75), and
 allowing an app (NOD-68) are forms on a hang tag, hung from the app's name. The page to sign in leads to the
-one to start a household and back, and each says what nod is. The tag nods when that lets someone in, and shakes its head
+one to create an account and back, and each says what nod is. The one to create an account says that asking starts
+once the partner has joined, and that someone with an invite opens that instead. The tag nods when that lets someone in, and shakes its head
 when it is refused. It stays still when the device asks for less motion.
 
 ### NOD-34
@@ -1014,9 +1021,8 @@ The server's log leaves out the tokens in invite and reset links.
 ### NOD-80
 What nod's pages may do in a browser is limited, in case something in one is not nod's:
 
-- Each page's `Content-Security-Policy` allows scripts, styles, pictures, and requests from nod itself, and
-  the font from Google, and nothing else: no script or style written into the page, and no frame
-  around it.
+- Each page's `Content-Security-Policy` allows scripts, styles, the font, pictures, and requests from nod
+  itself, and nothing else: no script or style written into the page, and no frame around it.
 - A page's address is not sent to other sites (`Referrer-Policy: same-origin`), as an invite or reset link is
   a secret.
 - What is served is taken for the type it says it is (`X-Content-Type-Options: nosniff`).

@@ -208,10 +208,10 @@ pub async fn index(AxumState(state): AxumState<State>) -> Response {
     document(&state, "index.html").await
 }
 
-/// What a page may load, and from where: nothing but nod's own files and its
-/// font (NOD-80).
+/// What a page may load, and from where: nothing but nod's own files
+/// (NOD-80).
 const POLICY: &str = "default-src 'none'; script-src 'self'; \
-    style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; \
+    style-src 'self'; font-src 'self'; \
     img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; \
     form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 

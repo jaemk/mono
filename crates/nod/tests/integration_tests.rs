@@ -210,6 +210,8 @@ async fn test_pages_are_served_uncached_and_unindexed() {
         for part in [
             "default-src 'none'",
             "script-src 'self'",
+            "style-src 'self'",
+            "font-src 'self'",
             "base-uri 'none'",
             "frame-ancestors 'none'",
         ] {
@@ -9262,7 +9264,11 @@ async fn test_public_page_is_the_first_one_for_someone_signed_out() {
         assert!(!html.contains("noindex"), "{page}");
         assert!(!html.contains("<script"), "{page}");
     }
-    for (file, kind) in [("about.css", "text/css"), ("card.png", "image/png")] {
+    for (file, kind) in [
+        ("about.css", "text/css"),
+        ("card.png", "image/png"),
+        ("phone.webp", "image/webp"),
+    ] {
         let resp = site.get(&format!("/static/{file}")).await;
         resp.assert_status_ok();
         resp.assert_header("content-type", kind);
@@ -9281,6 +9287,26 @@ async fn test_public_page_is_the_first_one_for_someone_signed_out() {
     let html = shared.text();
     assert!(html.contains(public));
     assert!(html.contains("href=\"/nod/start\""));
+}
+
+#[tokio::test]
+async fn test_font_is_kept_and_what_changes_is_checked() {
+    let state = get_state_with_own_host().await;
+    let font = "/static/fonts/recursive-latin.woff2";
+    let old = site(&state).get(&format!("/nod{font}")).await;
+    for resp in [own(&state).get(font).await, old] {
+        resp.assert_status_ok();
+        resp.assert_header("content-type", "font/woff2");
+        resp.assert_header("cache-control", "public, max-age=31536000, immutable");
+        resp.assert_header("x-content-type-options", "nosniff");
+    }
+    // a machine that a deploy hasn't reached yet may not have it
+    let none = own(&state).get("/static/fonts/none.woff2").await;
+    none.assert_status(StatusCode::NOT_FOUND);
+    none.assert_header("cache-control", "no-cache");
+    let styles = own(&state).get("/static/app.css").await;
+    styles.assert_status_ok();
+    styles.assert_header("cache-control", "no-cache");
 }
 
 #[tokio::test]
