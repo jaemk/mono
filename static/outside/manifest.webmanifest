@@ -1,0 +1,16 @@
+{
+  "name": "outside",
+  "short_name": "outside",
+  "description": "The National Weather Service's forecast, alerts, and radar.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f1d27",
+  "theme_color": "#0f1d27",
+  "icons": [
+    { "src": "/static/outside/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/outside/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/outside/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

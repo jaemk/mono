@@ -242,6 +242,35 @@ test("outside says when there is no radar", async (t) => {
   assert.equal(await controls(), true);
 });
 
+test("outside loads again when it is installed and come back to after an hour", async (t) => {
+  /** Whether coming back `minutes` later loads the page again. */
+  const loadsAgain = async (minutes, installed) => {
+    const page = await open(t, {});
+    await page.evaluate(
+      (minutes, installed) => {
+        const { matchMedia } = window;
+        window.matchMedia = (query) => (query.includes("display-mode") ? { matches: installed } : matchMedia(query));
+        const later = Date.now() + minutes * 60 * 1000;
+        Date.now = () => later;
+        window.before = true;
+        setTimeout(() => document.dispatchEvent(new Event("visibilitychange")));
+      },
+      minutes,
+      installed,
+    );
+    return page.waitForFunction(() => !window.before && document.readyState === "complete", { timeout: 5000 }).then(
+      () => true,
+      (e) => {
+        if (e.name !== "TimeoutError") throw e;
+        return false;
+      },
+    );
+  };
+  assert.equal(await loadsAgain(61, true), true);
+  assert.equal(await loadsAgain(59, true), false, "it is not an hour old");
+  assert.equal(await loadsAgain(61, false), false, "a browser has its own button");
+});
+
 test("outside doesn't offer what the browser can't do", async (t) => {
   const page = await open(t, {});
   assert.equal(await shown(page), false);

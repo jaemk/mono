@@ -161,3 +161,9 @@ What the numbers are from:
 None of the studies on rock gunnels, lobsters, and sand shrimp counted them in a tide pool by the
 temperature of its water. The kinds of Monterey and Oahu have no such numbers, as the water there never
 gets cold enough.
+
+### SIDE-12
+The page of every pool links one web app manifest (`/tidepool/manifest.webmanifest`: name `Tide pool`,
+start url and scope `/tidepool/`, standalone display) with 192px, 512px, and maskable 512px icons, so the
+pools can be installed to a home screen or desktop as one app. It opens at Quonnie's, which leads to the
+others. There is no service worker.
