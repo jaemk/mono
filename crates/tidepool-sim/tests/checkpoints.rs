@@ -278,6 +278,28 @@ fn the_first_chapter_is_that_of_the_new_moon() {
     }
 }
 
+/// The state that a pool began with is saved too, for a place that is new. Pages that start there show
+/// what those before it did, with the log's first line.
+#[test]
+fn a_pool_can_start_at_the_state_it_began_with() {
+    for place in PLACES {
+        let chapter = Chapter::first(place);
+        let mut without = from_the_start(place, chapter);
+        let state = saved(&without);
+        let first = Checkpoint::carried(chapter.start, place.began_by, Some(state));
+        let mut with = from_there(place, chapter, first);
+        same(&without, &with);
+        assert_eq!(with.log[0].what, What::Began);
+        for minute in [1, 12_345, 700, 0, 20_000] {
+            without.go(minute, u32::MAX);
+            with.go(minute, u32::MAX);
+            same(&without, &with);
+        }
+        let began = with.log.iter().filter(|e| e.what == What::Began).count();
+        assert_eq!(began, 1, "{}", place.key);
+    }
+}
+
 #[test]
 fn a_pool_needs_a_state_to_start_from() {
     let first = Chapter::at(&QUONNIE, CHRISTMAS);

@@ -873,7 +873,9 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
     let change = CHANGE / 60;
     let early = state.settle(monterey, due(change) - 1).await.unwrap();
     assert_eq!(early, due(change));
-    assert!(states(&state, monterey).await.is_empty());
+    let began = Chapter::first(monterey).start;
+    let beginning = (began * 60, by_hand(monterey, began, &[], &[]));
+    assert!(states(&state, monterey).await == [beginning.clone()]);
 
     assert_eq!(
         state.settle(monterey, due(change)).await.unwrap(),
@@ -881,7 +883,7 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
     );
     let switch = Checkpoint::carried(change, NOW, None);
     let first = by_hand(monterey, change, &[], &readings);
-    assert!(states(&state, monterey).await == [(CHANGE, first)]);
+    assert!(states(&state, monterey).await == [beginning, (CHANGE, first)]);
 
     // After it was down for a month, it makes up for all of it.
     let next = state
@@ -891,8 +893,9 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
     assert_eq!(next, due(third.next(monterey).start));
     let all = states(&state, monterey).await;
     let times: Vec<i64> = all.iter().map(|(from, _)| *from).collect();
-    assert_eq!(times, [CHANGE, second.start * 60, third.start * 60]);
-    for (from, bytes) in &all[1..] {
+    let starts = [began, change, second.start, third.start];
+    assert_eq!(times, starts.map(|minute| minute * 60));
+    for (from, bytes) in &all[2..] {
         let expected = by_hand(
             monterey,
             from / 60,
@@ -929,18 +932,36 @@ async fn a_pool_goes_on_by_the_simulation_it_began_by() {
     for (key, simulation, needs) in [("monterey", 1, 2), ("porthleven", 4, 8)] {
         let place = place(key);
         let [second, _] = chapters(place);
+        let began = Chapter::first(place).start;
+        // A new place has a state as soon as the server runs, long before the next new moon.
+        let next = state.settle(place, due(began) + 86_400).await.unwrap();
+        assert_eq!(next, due(second.start));
+        let beginning = (began * 60, by_hand(place, began, &[], &[]));
+        assert!(states(&state, place).await == [beginning.clone()]);
         state.settle(place, due(second.start)).await.unwrap();
-        let row: (i64, i32, i32, String) = sqlx::query_as(
-            "SELECT extract(epoch FROM starts)::bigint / 60, simulation, needs, how
-             FROM checkpoints WHERE place = $1",
+        let rows: Vec<(i64, i32, i32, String, String)> = sqlx::query_as(
+            "SELECT extract(epoch FROM starts)::bigint / 60, simulation, needs, how, note
+             FROM checkpoints WHERE place = $1 ORDER BY starts",
         )
         .bind(key)
-        .fetch_one(&state.db)
+        .fetch_all(&state.db)
         .await
         .unwrap();
-        assert_eq!(row, (second.start, simulation, needs, "carried".into()));
+        let row = |minute: i64, note: &str| {
+            (
+                minute,
+                simulation,
+                needs,
+                "carried".to_string(),
+                note.to_string(),
+            )
+        };
+        assert_eq!(
+            rows,
+            [row(began, "the pool began"), row(second.start, "new moon")]
+        );
         let expected = by_hand(place, second.start, &[], &[]);
-        assert!(states(&state, place).await == [(second.start * 60, expected)]);
+        assert!(states(&state, place).await == [beginning, (second.start * 60, expected)]);
     }
 }
 
@@ -971,7 +992,8 @@ async fn a_page_can_start_at_the_latest_state() {
     assert_eq!(missing.header("cache-control"), "no-store");
 
     state.settle(oahu, due(second.start)).await.unwrap();
-    let earlier = states(&state, oahu).await[0].1.clone();
+    let (at, earlier) = states(&state, oahu).await.swap_remove(1);
+    assert_eq!(at, CHANGE);
     // That it was not there a moment ago is not remembered.
     let there = server.get(&of_the_state(CHANGE)).await;
     assert!(there.as_bytes()[..] == earlier);
@@ -1075,7 +1097,7 @@ async fn a_state_that_no_pool_can_have_is_not_saved() {
     }
     order(&state, oahu, CHANGE, "carried", None).await.unwrap();
     let next = state.settle(oahu, due(CHANGE / 60)).await;
-    let none = states(&state, oahu).await;
+    let before = states(&state, oahu).await;
     order(&state, oahu, next_day, "fresh", None).await.unwrap();
     let later = state.settle(oahu, due(second.start)).await;
     sqlx::query("DELETE FROM rules WHERE place = 'oahu'")
@@ -1084,12 +1106,14 @@ async fn a_state_that_no_pool_can_have_is_not_saved() {
         .unwrap();
 
     assert_eq!(next.unwrap(), due(second.start));
-    assert!(none.is_empty());
+    let began = Chapter::first(oahu).start * 60;
+    let times =
+        |all: &[(i64, Vec<u8>)]| -> Vec<i64> { all.iter().map(|(from, _)| *from).collect() };
+    assert_eq!(times(&before), [began]);
     assert!(later.unwrap() > due(second.start));
     let all = states(&state, oahu).await;
-    let times: Vec<i64> = all.iter().map(|(from, _)| *from).collect();
-    assert_eq!(times, [second.start * 60]);
-    World::load(oahu, &all[0].1).unwrap();
+    assert_eq!(times(&all), [began, second.start * 60]);
+    World::load(oahu, &all[1].1).unwrap();
 }
 
 /// Everyone has to hear of a change before it counts.
