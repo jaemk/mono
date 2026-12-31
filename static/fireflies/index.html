@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Fireflies</title>
+  <meta name="description" content="A summer evening in a Rhode Island meadow. Follow a firefly, find out which kind it is, and answer it with a light.">
+  <meta property="og:title" content="Fireflies">
+  <meta property="og:description" content="A summer evening in a Rhode Island meadow. Follow a firefly, find out which kind it is, and answer it with a light.">
+  <meta name="theme-color" content="#131D3A">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23131D3A'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23FFD75E' fill-opacity='.25'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23FFD75E'/%3E%3C/svg%3E">
+  <link rel="preload" href="rosario.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <canvas id="meadow" aria-hidden="true"></canvas>
+  <h1 class="sr">Fireflies</h1>
+
+  <header class="top" id="top">
+    <button type="button" id="evening" class="evening" aria-expanded="false" aria-controls="settings">
+      <span id="evening-text" class="when"><span id="evening-date">June 28, 72 F</span><span id="evening-time">15 minutes after sunset</span></span>
+      <svg class="chev" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+    <div class="top-buttons">
+      <button type="button" id="notes-open" class="plain icon-button" aria-label="Field notes">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 3h10a1 1 0 0 1 1 1v11H7a2 2 0 0 0-2 2V3zM7 15h9v2H7a2 2 0 0 1 0-2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        <span class="label">Field notes</span>
+      </button>
+      <button type="button" id="sound" class="plain icon-button" aria-label="Sound" aria-pressed="false">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3 8h3l4-3v10l-4-3H3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path class="waves" d="M13 7.5a3.5 3.5 0 0 1 0 5M15.5 5a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="slash" d="M13 7l5 6M18 7l-5 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <span class="label">Sound</span>
+      </button>
+    </div>
+  </header>
+
+  <section id="settings" class="panel settings" aria-label="The evening" hidden>
+    <h2 class="where">A meadow in southern Rhode Island</h2>
+    <div class="field">
+      <label for="day">Date</label>
+      <output id="day-out" for="day">June 28</output>
+      <canvas id="season" aria-hidden="true"></canvas>
+      <input type="range" id="day" min="1" max="365" value="179">
+      <p class="legend" id="flying"></p>
+    </div>
+    <div class="field">
+      <label for="minutes">Time</label>
+      <output id="minutes-out" for="minutes">15 minutes after sunset</output>
+      <input type="range" id="minutes" min="-20" max="180" step="1" value="15">
+      <p class="legend" id="clock-note"></p>
+    </div>
+    <div class="field">
+      <label for="temp">Temperature</label>
+      <output id="temp-out" for="temp">72 F</output>
+      <input type="range" id="temp" min="45" max="90" step="1" value="72">
+    </div>
+    <div class="pair">
+      <button type="button" id="later" class="plain later"><span>Later</span><small id="later-text"></small></button>
+      <button type="button" id="tonight" class="plain later"><span>Tonight</span><small id="tonight-text">Today's date, with the weather in Westerly</small></button>
+    </div>
+    <p class="legend" id="tonight-note" role="status"></p>
+  </section>
+
+  <section id="tray" class="panel tray" aria-label="What to do">
+    <div class="line-row">
+      <p id="line" class="line"></p>
+      <button type="button" id="dontknow" class="quiet" hidden>I don't know</button>
+    </div>
+    <div id="fliers" class="fliers" role="group" aria-label="Fireflies out now, by kind"></div>
+    <div id="next-row" class="row" hidden>
+      <button type="button" id="next" class="solid"></button>
+    </div>
+    <p id="result" class="result" role="status" hidden></p>
+    <div id="strip-wrap" class="strip-wrap" hidden>
+      <canvas id="strip" aria-hidden="true"></canvas>
+    </div>
+    <ul id="choices" class="choices" hidden></ul>
+    <div id="answer-row" class="answer-row" hidden>
+      <button type="button" id="answer" class="solid answer">Answer</button>
+      <p id="feedback" class="feedback" role="status"></p>
+    </div>
+    <div id="landed-row" class="row" hidden>
+      <button type="button" id="another" class="solid">Follow another one</button>
+      <button type="button" id="keep" class="plain">Keep this picture</button>
+    </div>
+  </section>
+
+  <section id="notes" class="panel notes" role="dialog" aria-modal="true" aria-labelledby="notes-title" hidden>
+    <header>
+      <h2 id="notes-title">Field notes</h2>
+      <button type="button" id="notes-close" class="plain">Close</button>
+    </header>
+    <div id="notes-body"></div>
+  </section>
+
+  <div id="announce" class="sr" role="status" aria-live="polite"></div>
+</body>
+</html>

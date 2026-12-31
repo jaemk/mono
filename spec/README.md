@@ -32,6 +32,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Tidepool | done | [side-projects.md](side-projects.md) |
 | Tidepool checkpoints | done | [tidepool-checkpoints.md](tidepool-checkpoints.md) |
 | Bells | done | [bells.md](bells.md) |
+| Fireflies | done | [fireflies.md](fireflies.md) |
 | Unplugged | done | [unplugged.md](unplugged.md) |
 | Herring | done | [herring.md](herring.md) |
 | Outside: installing it, places | done | [outside.md](outside.md) |

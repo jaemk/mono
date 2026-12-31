@@ -1048,6 +1048,7 @@ async fn test_homepage_host() {
         "https://kominick.com/strata/",
         "https://kominick.com/tidepool/",
         "https://kominick.com/herring/",
+        "https://kominick.com/fireflies/",
         "https://kominick.com/bells/",
         "https://kominick.com/unplugged/",
         "https://kominick.com/threeway/",
@@ -1305,6 +1306,8 @@ async fn test_sites_of_files_serve() {
         ),
         ("bells", "Bells", "app.js", "text/javascript"),
         ("bells", "Bells", "cabin.woff2", "font/woff2"),
+        ("fireflies", "Fireflies", "app.js", "text/javascript"),
+        ("fireflies", "Fireflies", "rosario.woff2", "font/woff2"),
         ("strata", "strata", "strata.wasm", "application/wasm"),
         ("strata", "strata", "data/cached.json", "application/json"),
         (

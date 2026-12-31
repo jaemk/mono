@@ -10,6 +10,7 @@
 - `static/threeway` is a copy of a page built and tested in its own repository; change it there, then run `bin/side-projects.sh`
 - `static/tidepool` is the source of tidepool's page, but for `tidepool.wasm`, which is built from `crates/tidepool-sim`: run `make tidepool-wasm` after a change to the simulation, or CI fails. What an earlier simulation comes to may never change: a change is a new simulation, with a checkpoint that it starts at (`crates/tidepool-sim/README.md`, `spec/tidepool-checkpoints.md`)
 - `static/bells` is the source of the bells page (no build step, no server code): ES modules for the ringing, tested by `make test-bells` and `bin/bells-e2e.sh` (`crates/mono/tests/bells`). The spec is `spec/bells.md`. The page is served by `crates/mono` as `/bells/`
+- `static/fireflies` is the source of the fireflies page (no build step, no server code): ES modules for the kinds, flights, evening, and answers, tested by `make test-fireflies` and `bin/fireflies-e2e.sh` (`crates/mono/tests/fireflies`). The spec is `spec/fireflies.md`; the numbers about a kind are only in `species.js`. The page is served by `crates/mono` as `/fireflies/`; it asks `/tidepool/api/inputs` for `Tonight`. Rosario (`rosario.woff2`, `rosario-italic.woff2`) is under the SIL OFL (`OFL.txt`)
 - `crates/unplugged` (no dependencies, no database) is the engine and checker of `/unplugged/`; `static/unplugged` is its page, but for `unplugged.wasm`: run `make unplugged-wasm` after a change to the crate, or CI fails. `make test-unplugged` runs its Rust and wasm tests, `bin/unplugged-e2e.sh` its page in a browser (`crates/unplugged/e2e`; `spec/unplugged.md`)
 - threeway's puzzles are in its database. Never commit one here whose day has not started: this repository is public, and a puzzle has its answer in it. They are written, checked, and added from threeway's own repository (`node refill.mjs`)
 - What tidepool's animals go by is in its database, table `rules`, by place. Change it with a migration that adds a row (`spec/side-projects.md`, SIDE-5), never by updating one: everyone's pool is worked out from them again on each visit
@@ -42,9 +43,9 @@ make test
 reachable without a password (as in CI) or starts a throwaway `postgres:18` container, and
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH, and
-`make test-bells` the modules of the bells page, `make test-unplugged` the engine and the wasm of unplugged,
+`make test-bells` the modules of the bells page, `make test-fireflies` those of the fireflies page, `make test-unplugged` the engine and the wasm of unplugged,
 `make test-herring` herring's model, fish, and seasons (`crates/herring/tests/*.test.mjs`), and
-`make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The seven can be run apart.
+`make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The eight can be run apart.
 
 Rust tests run side by side. One that uses a database gets its URL from `common::test_utils::own_database`: a copy
 made by `bin/test-db.sh` that no other test uses until it ends. It has what tests before left in it, so a
@@ -60,6 +61,7 @@ run it after changing one.
 `bin/threeway-e2e.sh` for threeway (`crates/threeway/e2e`), on a throwaway database.
 `bin/tidepool-e2e.sh` uses tidepool's page in a browser (`crates/tidepool/e2e`), with made up answers and no server.
 `bin/bells-e2e.sh` does the same for the bells page (`crates/mono/tests/bells/page.cjs`), at a set time.
+`bin/fireflies-e2e.sh` does the same for the fireflies page (`crates/mono/tests/fireflies/page.cjs`), with the world stepped by hand and a fixed seed, and writes screenshots to `local/shots/`.
 `bin/herring-e2e.sh` does the same for herring's page (`crates/herring/e2e`); it needs `CHROME` and runs with `TZ=UTC` as well.
 `bin/outside-e2e.sh` runs `acceptance/outside.test.mjs` (the weather page) against the real server, on a throwaway database and
 with stand-ins for weather.gov and the radar (`bin/outside-e2e.mjs`); it needs `CHROME`. Those checks must not depend on the stand-ins' numbers, as `make acceptance` runs them against the live site.
@@ -69,7 +71,7 @@ with stand-ins for weather.gov and the radar (`bin/outside-e2e.mjs`); it needs `
 --deny warnings` (ignores in `.cargo/audit.toml`), the `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), in one job for nod and one for the other
 crates but `tidepool-sim` and `unplugged`, which have no database and jobs of their own, the client tests
-with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/outside-e2e.sh`, `bin/tidepool-e2e.sh`, the `bells` job (`make test-bells` and `bin/bells-e2e.sh`), the `unplugged` job (`make test-unplugged`, and that its wasm is built from the source), `bin/unplugged-e2e.sh`, `make test-herring`, `bin/herring-e2e.sh`, and a
+with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/outside-e2e.sh`, `bin/tidepool-e2e.sh`, the `bells` job (`make test-bells` and `bin/bells-e2e.sh`), the `fireflies` job (`make test-fireflies` and `bin/fireflies-e2e.sh`), the `unplugged` job (`make test-unplugged`, and that its wasm is built from the source), `bin/unplugged-e2e.sh`, `make test-herring`, `bin/herring-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
 14 days of threeway's puzzles are left. `.github/workflows/watch-check.yml` does the same when
 the watcher is gone.
