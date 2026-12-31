@@ -7,6 +7,7 @@ pub mod holidays;
 pub mod homepage;
 pub mod middleware;
 pub mod outside;
+pub mod places_api;
 pub mod startup;
 pub mod ugh;
 
@@ -270,6 +271,7 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
         .route("/status", get(handlers::status_handler))
         .merge(databases)
         .route("/favicon.ico", get(handlers::favicon_handler))
+        .merge(places_api::router())
         .route(
             "/outside/places",
             get(outside::search::suggest).post(outside::places::change),

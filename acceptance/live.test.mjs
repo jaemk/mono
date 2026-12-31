@@ -132,6 +132,21 @@ test("the homepage's files load, and a browser checks its copies", async () => {
   }
 });
 
+test("places are found for other services, from pages of any site too", async () => {
+  const c = new Client();
+  const headers = { origin: "https://example.com" };
+  const answer = await c.get("/places?q=Provedence,+RI&limit=3", { headers });
+  assert.equal(answer.headers.get("access-control-allow-origin"), "*");
+  const { places, credit } = JSON.parse(await expectStatus(answer, 200, "places"));
+  assert.ok(places.length >= 1 && places.length <= 3, `${places.length} places`);
+  const [{ name, state, county, zip, lat, long }] = places;
+  assert.deepEqual([name, state, county, zip], ["Providence", "RI", "Providence County", null]);
+  assert.ok(Math.abs(lat - 41.82) < 0.05 && Math.abs(long + 71.41) < 0.05, `${lat},${long}`);
+  assert.match(credit, /GeoNames/);
+  const { error } = await c.json("GET", "/places", {}, 400);
+  assert.match(error, /\?q=TEXT/);
+});
+
 const hostTest = HOSTS ? test : test.skip;
 
 const SITES = [
