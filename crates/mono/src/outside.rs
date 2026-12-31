@@ -6,28 +6,36 @@
 
 mod alerts;
 mod hourly;
+mod kept;
 pub mod places;
 pub mod radar;
 pub mod search;
 mod spot;
 
 use crate::{handlers::wants_html, TERA};
+use alerts::ALERTS;
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::CookieJar;
-use cached::proc_macro::cached;
 use common::trace;
-use hourly::{Hour, HourRow};
+use futures_util::future::{select_ok, FutureExt};
+use hourly::{Hour, HourRow, HOURS};
 use jiff::tz::TimeZone;
+use kept::Kept;
 use places::Places;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use spot::{get_point_cached, Spot, Trouble};
+use spot::{Spot, Trouble, POINTS};
+use std::{future::Future, pin::pin, sync::LazyLock, time::Duration};
 use tera::Context;
+use tokio::time::{sleep, timeout};
+
+/// How long an answer can take. After the hour, good ones have taken 12 seconds.
+const LONGEST: Duration = Duration::from_secs(15);
 
 lazy_static::lazy_static! {
     static ref CLIENT: reqwest::Client = reqwest::Client::builder()
         .user_agent("https://outside.kominick.com")
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(LONGEST)
         .build()
         .expect("failed to build reqwest client");
 }
@@ -38,20 +46,30 @@ fn api_url() -> String {
     common::utils::env_or("WEATHER_API_URL", "https://api.weather.gov")
 }
 
-/// What weather.gov answers at `url`. The error leaves the url out, which can
-/// say where a visitor is, and errors are logged. So is a slow answer, by its
-/// host alone.
+/// How long to wait before the same is asked once more. Most answers take a
+/// quarter of a second.
+const SECOND_TRY: Duration = Duration::from_millis(1500);
+
+/// What weather.gov answers at `url`. When that takes long, a second request is
+/// now and then seconds faster, and the first good answer counts. The error
+/// leaves the url out, which can say where a visitor is, and errors are logged.
+/// So is a slow answer, by its host alone.
 async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, reqwest::Error> {
-    let get = async {
-        CLIENT
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await
+    let get = || async {
+        let answer = CLIENT.get(url).send().await?;
+        answer.error_for_status()?.json().await
     };
-    let got = trace::upstream(&trace::host(url), get).await;
+    let either = async {
+        let mut first = pin!(get());
+        match timeout(SECOND_TRY, &mut first).await {
+            Ok(got) => got,
+            Err(_) => {
+                let second = pin!(get());
+                select_ok([first, second]).await.map(|(got, _)| got)
+            }
+        }
+    };
+    let got = trace::upstream(&trace::host(url), either).await;
     got.map_err(reqwest::Error::without_url)
 }
 
@@ -125,16 +143,15 @@ impl Forecast {
     }
 }
 
-/// The last forecast that worked, when the next one can't be fetched.
-#[cached(
-    ttl_secs = 3600,
-    max_size = 200,
-    result_fallback = true,
-    key = "String",
-    convert = r#"{ url.to_string() }"#
-)]
-pub async fn get_forecast_cached(url: &str) -> Result<Forecast, String> {
-    let found: ForecastResponse = fetch(url).await.map_err(|e| {
+/// How long the forecast and its hours are new, and good to show (OUT-9).
+const NEW_FOR: Duration = Duration::from_secs(60 * 60);
+const GOOD_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+
+static FORECASTS: LazyLock<Kept<Forecast, String>> =
+    LazyLock::new(|| Kept::new(NEW_FOR, GOOD_FOR, |url| get_forecast(url).boxed()));
+
+async fn get_forecast(url: String) -> Result<Forecast, String> {
+    let found: ForecastResponse = fetch(&url).await.map_err(|e| {
         let e = anyhow::Error::from(e);
         tracing::error!("failed to get weather: {e:#}");
         e.to_string()
@@ -143,6 +160,26 @@ pub async fn get_forecast_cached(url: &str) -> Result<Forecast, String> {
         updated: found.properties.update_time,
         periods: found.properties.periods,
     })
+}
+
+/// Renews what the page for Quonnie, in Charlestown, needs before it is old, for
+/// as long as the server runs. So that page waits for nothing, also soon after
+/// a start. No other spot is polled (OUT-9).
+pub async fn keep_home() {
+    let mut every_minute = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        every_minute.tick().await;
+        let (api, home) = (api_url(), Spot::home());
+        // the next minute tries again what fails
+        let forecast = async {
+            let point = POINTS.renew(&home.lookup(&api)).await.ok()?;
+            let hours = async { HOURS.renew(point.grid.as_ref()?).await.ok() };
+            let _ = tokio::join!(FORECASTS.renew(&point.forecast), hours);
+            Some(())
+        };
+        let alerts = alerts::address(&api, &home);
+        let _ = tokio::join!(forecast, ALERTS.renew(&alerts));
+    }
 }
 
 /// The forecast as plain text, one paragraph per period.
@@ -363,6 +400,31 @@ fn found(places: Option<&Places>, text: &str) -> Response {
     render(&context)
 }
 
+/// How long the hours and the alerts are waited for once the forecast is there.
+const EXTRA: Duration = Duration::from_secs(2);
+
+/// What `kept` gets at `url`. When that takes much longer than `forecast`, it
+/// is what it had, however old.
+async fn soon_after<T, E>(
+    forecast: impl Future,
+    kept: &'static Kept<T, E>,
+    url: Option<&str>,
+) -> Option<T>
+where
+    T: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + 'static,
+{
+    let url = url?;
+    let late = async {
+        forecast.await;
+        sleep(EXTRA).await;
+    };
+    tokio::select! {
+        found = kept.get(url) => found.ok(),
+        () = late => kept.had(url),
+    }
+}
+
 pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
     let html = wants_html(&headers);
     let places = html.then(|| Places::from_jar(&CookieJar::from_headers(&headers)));
@@ -380,7 +442,7 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
     let last = places.as_ref().and_then(Places::last);
     let spot = last.filter(|_| opened).unwrap_or(asked);
     let api = api_url();
-    let point = match get_point_cached(&api, &spot.lat, &spot.long).await {
+    let point = match POINTS.get(&spot.lookup(&api)).await {
         Err(Trouble::Uncovered) if !spot.home => {
             return no_forecast(
                 places.as_ref(),
@@ -396,19 +458,15 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         .as_ref()
         .map(|p| p.zone.clone())
         .or_else(|| spot.zone());
+    let forecast = async { FORECASTS.get(&point.as_ref()?.forecast).await.ok() }.shared();
+    // plain text leaves the hours out
+    let hours = point.as_ref().and_then(|p| p.grid.as_deref());
+    let hours = hours.filter(|_| html);
+    let alerts = zone.as_ref().map(|_| alerts::address(&api, &spot));
     let (forecast, hours, alerts) = tokio::join!(
-        async { get_forecast_cached(&point.as_ref()?.forecast).await.ok() },
-        async {
-            // plain text leaves the hours out
-            let grid = point.as_ref()?.grid.as_ref().filter(|_| html)?;
-            hourly::get_hours_cached(grid).await.ok()
-        },
-        async {
-            zone.as_ref()?;
-            alerts::get_alerts_cached(&api, &spot.lat, &spot.long)
-                .await
-                .ok()
-        }
+        forecast.clone(),
+        soon_after(forecast.clone(), &HOURS, hours),
+        soon_after(forecast, &ALERTS, alerts.as_deref()),
     );
     let zone = zone.unwrap_or(TimeZone::UTC);
     let now = jiff::Timestamp::now();
@@ -549,6 +607,31 @@ mod tests {
         p.start_time = Some(start);
         p.end_time = Some(start + jiff::SignedDuration::from_hours(12));
         p
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_a_part_that_takes_long_is_the_one_from_before() {
+        static KEPT: LazyLock<Kept<&str, ()>> = LazyLock::new(|| {
+            // answers once, which is old at once
+            Kept::new(Duration::ZERO, Duration::ZERO, |url| {
+                let answers = url == "known" && KEPT.had(&url).is_none();
+                let answer = async move {
+                    sleep(Duration::from_secs(if answers { 3 } else { 60 })).await;
+                    Ok("found")
+                };
+                answer.boxed()
+            })
+        });
+        let part = |url| async move {
+            let began = tokio::time::Instant::now();
+            let forecast = sleep(Duration::from_millis(1500));
+            let found = soon_after(forecast, &KEPT, url).await;
+            (found, began.elapsed().as_millis())
+        };
+        assert_eq!(part(Some("known")).await, (Some("found"), 3000));
+        assert_eq!(part(Some("known")).await, (Some("found"), 3500));
+        assert_eq!(part(Some("unknown")).await, (None, 3500));
+        assert_eq!(part(None).await, (None, 0));
     }
 
     #[test]

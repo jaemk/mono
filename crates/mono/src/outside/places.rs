@@ -3,7 +3,7 @@
 
 use super::{
     api_url,
-    spot::{get_point_cached, Spot, Trouble},
+    spot::{Spot, Trouble, POINTS},
 };
 use axum::{
     http::{HeaderMap, StatusCode},
@@ -172,7 +172,7 @@ async fn uncovered(place: &Place) -> bool {
     let Some(spot) = Spot::parse(&place.at) else {
         return true;
     };
-    let point = get_point_cached(&api_url(), &spot.lat, &spot.long).await;
+    let point = POINTS.get(&spot.lookup(&api_url())).await;
     point.is_err_and(|trouble| trouble == Trouble::Uncovered)
 }
 

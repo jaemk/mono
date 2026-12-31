@@ -1,9 +1,10 @@
 //! The watches, warnings, and advisories in effect for the forecast's spot.
 
-use super::{fetch, local};
-use cached::proc_macro::cached;
+use super::{fetch, kept::Kept, local, spot::Spot};
+use futures_util::FutureExt;
 use jiff::{tz::TimeZone, SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use std::{sync::LazyLock, time::Duration};
 
 #[derive(Deserialize)]
 struct Response {
@@ -174,16 +175,18 @@ pub struct Alerts {
     pub alerts: Vec<Alert>,
 }
 
-/// The alerts found last, when they can't be checked again.
-#[cached(
-    ttl_secs = 300,
-    max_size = 200,
-    result_fallback = true,
-    key = "String",
-    convert = r#"{ format!("{api}/{lat},{long}") }"#
-)]
-pub async fn get_alerts_cached(api: &str, lat: &str, long: &str) -> Result<Alerts, String> {
-    let url = format!("{api}/alerts/active?point={lat},{long}");
+/// How long a check is new.
+const NEW_FOR: Duration = Duration::from_secs(5 * 60);
+
+pub static ALERTS: LazyLock<Kept<Alerts, String>> =
+    LazyLock::new(|| Kept::new(NEW_FOR, STALE.unsigned_abs(), |url| get(url).boxed()));
+
+/// Where the alerts for `spot` are.
+pub fn address(api: &str, spot: &Spot) -> String {
+    format!("{api}/alerts/active?point={}", spot.at())
+}
+
+async fn get(url: String) -> Result<Alerts, String> {
     let found: Response = fetch(&url).await.map_err(|e| {
         let e = anyhow::Error::from(e);
         tracing::error!("failed to get weather alerts: {e:#}");
@@ -227,8 +230,8 @@ pub struct AlertsView {
     pub unchecked: Option<String>,
 }
 
-/// How old a check can be before the page says so. While the service answers,
-/// one is at most five minutes old.
+/// How old a check can be before the page says so, and before a visitor waits
+/// for the next one however long it takes.
 const STALE: SignedDuration = SignedDuration::from_mins(15);
 
 /// The alerts that aren't over, from the ones found last.

@@ -37,7 +37,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Split brain | done | [split-brain.md](split-brain.md) |
 | Herring | done | [herring.md](herring.md) |
 | Drift | done | [drift.md](drift.md) |
-| Outside: installing it, places | done | [outside.md](outside.md) |
+| Outside: installing it, places, a slow weather.gov | done | [outside.md](outside.md) |
 | Places: a search for towns and ZIP codes | done | [places.md](places.md) |
 | Database: connections, starting without it, backups | done | [database.md](database.md) |
 | Watch | done | [watch.md](watch.md) |

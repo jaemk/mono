@@ -94,6 +94,9 @@ which requests were slow, then what else was at that time.
 - Another service: `slow call to NAME: `. NAME is a host (`api.weather.gov` and others for the weather, the
   pools, and the stream), or `GitHub`, `GitHub for a sign in` (threeway's, three calls together), `Spotify`,
   `the email service`, `a push service`, or `paste's storage`.
+  - `api.weather.gov` is often slow in the first minutes after the hour and the half hour. The weather page then
+    shows an old answer if it has one (`spec/outside.md`, OUT-9), so the slow requests are for spots that nobody
+    asked for since mono started, or not for hours. A release empties all of it.
 - None of mono's: "answers that took over a second in ten minutes" has clearly more than there are slow requests
   in the log for that time and region. mono had its answer ready in time, and what took long was sending it,
   Fly's proxy (which also waits for a machine that starts), or the visitor's connection. The log doesn't say

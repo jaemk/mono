@@ -1,10 +1,11 @@
 //! The forecast hour by hour, from the grid weather.gov writes its forecasts
 //! from. The hourly forecast it offers leaves out the clouds.
 
-use super::{band, fetch, local};
-use cached::proc_macro::cached;
+use super::{band, fetch, kept::Kept, local, GOOD_FOR, NEW_FOR};
+use futures_util::FutureExt;
 use jiff::{tz::TimeZone, SignedDuration, Span, SpanRelativeTo, Timestamp};
 use serde::{de::Error, Deserialize, Deserializer, Serialize};
+use std::sync::LazyLock;
 
 const HOUR: SignedDuration = SignedDuration::from_hours(1);
 /// The grid goes on for about eight days.
@@ -122,16 +123,11 @@ fn hours(layers: &Layers) -> Vec<Hour> {
         .collect()
 }
 
-/// The last ones that worked, when the next can't be fetched.
-#[cached(
-    ttl_secs = 3600,
-    max_size = 200,
-    result_fallback = true,
-    key = "String",
-    convert = r#"{ url.to_string() }"#
-)]
-pub async fn get_hours_cached(url: &str) -> Result<Vec<Hour>, String> {
-    let found: Response = fetch(url).await.map_err(|e| {
+pub static HOURS: LazyLock<Kept<Vec<Hour>, String>> =
+    LazyLock::new(|| Kept::new(NEW_FOR, GOOD_FOR, |url| get_hours(url).boxed()));
+
+async fn get_hours(url: String) -> Result<Vec<Hour>, String> {
+    let found: Response = fetch(&url).await.map_err(|e| {
         let e = anyhow::Error::from(e);
         tracing::error!("failed to get the hourly weather: {e:#}");
         e.to_string()
