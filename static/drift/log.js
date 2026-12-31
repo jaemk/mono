@@ -13,6 +13,8 @@ const SEA_MEMORY = 60 * DAY_HOURS;
 const DWELL = 3;
 /** A sea that it left only for a while is told when the bottle has been back in it for this long, in hours. */
 const BACK = 30 * DAY_HOURS;
+/** A line is crossed when the bottle stays on its other side for this long, in hours, or is there now. */
+const STAY = 30 * DAY_HOURS;
 /** Fast currents that are less than this many days apart are told as one. */
 const MERGE_DAYS = 5;
 /** One that lasts for fewer days is not told. */
@@ -23,8 +25,8 @@ const MILEPOSTS = [1000, 5000, 10000];
 const KM_PER_MILE = 1.609344;
 /** What is told first when two things happen on a day. */
 const ORDER = ["end", "start", "sea", "cross", "distance", "wave", "town", "fast"];
-/** Kinds of which no three come in a row. */
-const SPARE = new Set(["sea", "cross", "wave", "town", "fast"]);
+/** Kinds of which no three come in a row. Crossings are not among them: each goes the other way than the one before. */
+const SPARE = new Set(["sea", "wave", "town", "fast"]);
 
 /** One place for each day of a track [[hour, lat, lon], ...], and its last. */
 export function daily(track) {
@@ -56,17 +58,11 @@ function smallestFirst(seas) {
 /** The smallest sea that holds a place, or null. */
 export function seaAt(seas, lat, lon) {
   const [x, y] = [worldX(lon), worldY(lat)];
-  for (const sea of smallestFirst(seas)) {
-    const [x0, x1, y0, y1] = sea.box;
-    const px = x - Math.floor(x);
-    if (px < x0 || px > x1 || y < y0 || y > y1) continue;
-    if (inSea(sea, x, y)) return sea;
-  }
-  return null;
+  return smallestFirst(seas).find((sea) => inSea(sea, x, y)) ?? null;
 }
 
 /** Whether one sea lies around another: leaving a small sea for the one that holds it is not news. */
-const encloses = (big, small) => big.box[0] <= small.box[0] && big.box[1] >= small.box[1] && big.box[2] <= small.box[2] && big.box[3] >= small.box[3];
+const encloses = (big, { box: s }) => big.parts.some(({ box: b }) => b[0] <= s[0] && b[1] >= s[1] && b[2] <= s[2] && b[3] >= s[3]);
 
 /** The towns of `passed` ([[hour, km, name]]) that are told: the closest of those within 60 days of each other. */
 export function townsTold(passed) {
@@ -98,6 +94,29 @@ function placeAt(track, hour) {
   let best = track[0];
   for (const p of track) if (Math.abs(p[0] - hour) < Math.abs(best[0] - hour)) best = p;
   return best ? [best[1], best[2]] : [0, 0];
+}
+
+/**
+ * The samples with which a track comes to the other side of a line for good: [{ at, up }], where `side` of each sample is a whole
+ * number, or null on the line, and `up` says that it grew. Going back and forth over the line is one crossing, or none.
+ */
+function crossings(samples, side) {
+  const turns = [];
+  let [was, told] = [null, null];
+  samples.forEach((at, i) => {
+    const now = side[i];
+    if (now === null) return;
+    if (was !== null && now !== was) turns.push({ at, now });
+    told ??= now;
+    was = now;
+  });
+  const out = [];
+  turns.forEach(({ at, now }, k) => {
+    if (now === told || (k + 1 < turns.length && turns[k + 1].at[0] - at[0] < STAY)) return;
+    out.push({ at, up: now > told });
+    told = now;
+  });
+  return out;
 }
 
 /**
@@ -176,18 +195,13 @@ export function logOf(bottle, seas, units) {
     i = j + 1;
   }
 
-  let [equator, line] = [-Infinity, -Infinity];
-  for (let i = 1; i < samples.length; i++) {
-    const [a, b] = [samples[i - 1], samples[i]];
-    if (Math.sign(a[1]) !== Math.sign(b[1]) && a[1] !== 0 && b[0] - equator > SEA_MEMORY) {
-      equator = b[0];
-      add(b[0], b[1], b[2], "cross", `Crossed the equator, going ${a[1] > 0 ? "south" : "north"}.`);
-    }
-    if (Math.abs(b[2] - a[2]) > 180 && b[0] - line > SEA_MEMORY) {
-      line = b[0];
-      add(b[0], b[1], b[2], "cross", `Crossed the date line, going ${a[2] < 0 ? "west" : "east"}.`);
-    }
+  for (const { at, up } of crossings(samples, samples.map((s) => Math.sign(s[1]) || null))) {
+    add(...at, "cross", `Crossed the equator, going ${up ? "north" : "south"}.`);
   }
+  // how many times it has gone around over the date line, to the east
+  let around = 0;
+  const rounds = samples.map((s, i) => (around += i && Math.abs(s[2] - samples[i - 1][2]) > 180 ? Math.sign(samples[i - 1][2] - s[2]) : 0));
+  for (const { at, up } of crossings(samples, rounds)) add(...at, "cross", `Crossed the date line, going ${up ? "east" : "west"}.`);
 
   const unit = units.imperial ? KM_PER_MILE : 1;
   const scale = path > 0 && bottle.km > 0 ? bottle.km / path : 1;

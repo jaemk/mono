@@ -14,7 +14,7 @@ pub struct Rates {
 }
 
 /// What the server stops at, which is well under what the terms allow (600, 5,000, 10,000, and
-/// 300,000), as `outside` asks Open-Meteo from the same servers as well.
+/// 300,000). Nothing else on these servers asks Open-Meteo.
 pub const ALL_MAX: Rates = Rates {
     minute: 200,
     hour: 2_000,
@@ -198,9 +198,6 @@ mod tests {
         // the terms: 600, 5,000, 10,000, and 300,000
         const { assert!(ALL_MAX.minute < 600 && ALL_MAX.hour < 5_000) };
         const { assert!(ALL_MAX.day < 10_000 && ALL_MAX.month < 300_000) };
-        // `outside` takes 3,000 a day at the most: 8,500 a day and 273,000 a month together
-        assert_eq!(ALL_MAX.day + 3_000, 8_500);
-        assert_eq!(ALL_MAX.month + 3_000 * 31, 273_000);
         for (f, a) in [
             (FORECASTS_MAX.minute, ALL_MAX.minute),
             (FORECASTS_MAX.hour, ALL_MAX.hour),

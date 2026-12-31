@@ -97,6 +97,9 @@ export function weekSentence(bottle, units) {
   return `In a week it should be about ${units.distance(km, step)} to the ${compass(bearingTo(here, end))}.`;
 }
 
+/** A text about a place without the island, when a distance to a town comes after it: `on Crete, 3 km from Rethymno, Greece`. */
+export const withoutIsland = (text) => text.replace(/\bon [^,\d]+, (?=\d)/, "");
+
 /** The first sentences of a card: how long and how far, or how it ended. */
 export function leadSentence(bottle, units, now) {
   const days = span(Math.max((bottle.ended ?? bottle.hour * 3600) - bottle.dropped, 0));
@@ -186,8 +189,7 @@ export function nextHourText(seconds, { locale, timeZone } = {}) {
 
 /** The first sentences of the card of a bottle that was just dropped. */
 export function freshSentence(bottle, units, now, options) {
-  let place = bottle.from_place ? units.place(bottle.from_place) : null;
-  if (place) place = place.replace(/^on [^,]+, /, "");
+  let place = bottle.from_place ? withoutIsland(units.place(bottle.from_place)) : null;
   if (place?.startsWith("on ")) place = null;
   const at = `It is at sea${place ? `, ${place}` : ""}.`;
   return `${at} The currents move it once an hour, for the first time at about ${nextHourText(now, options)}. Come back tomorrow and see how far it got.`;

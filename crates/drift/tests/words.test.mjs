@@ -3,7 +3,7 @@ import test from "node:test";
 import { createUnits } from "../../../static/drift/units.js";
 import {
   STILL_MS, bearingOfCurrent, bearingTo, compass, count, dayOfYear, distanceKm, freshSentence, headSentences, isoDate, leadSentence,
-  longDate, nextHourText, nowSentence, refusedSentence, rowLine, shortDate, span, waterSentence, weekSentence, withThe, yoursLine,
+  longDate, nextHourText, nowSentence, refusedSentence, rowLine, shortDate, span, waterSentence, weekSentence, withThe, withoutIsland, yoursLine,
 } from "../../../static/drift/words.js";
 
 const mi = createUnits({ language: "en-US" });
@@ -165,6 +165,9 @@ test("the card of a bottle that was just dropped says where it is, when the curr
   assert.match(freshSentence({}, mi, at, options), /^It is at sea\. The currents/);
   assert.match(freshSentence({ from_place: "on Crete, 3 km from Rethymno, Greece" }, km, at, options), /^It is at sea, 3 km from Rethymno, Greece\. /);
   assert.match(freshSentence({ from_place: "on Crete" }, km, at, options), /^It is at sea\. /);
+  assert.equal(withoutIsland("on the North Island, 6 km from Whangamata, New Zealand"), "6 km from Whangamata, New Zealand");
+  assert.equal(withoutIsland("Washed ashore on Nias, 1.9 miles from Gunungsitoli, Indonesia."), "Washed ashore 1.9 miles from Gunungsitoli, Indonesia.");
+  for (const as of ["on Kerguelen", "3 km from Tulum, Mexico", "Came into the Sargasso Sea."]) assert.equal(withoutIsland(as), as);
 });
 
 test("a bottle that is a few hours old reads well", () => {

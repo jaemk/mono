@@ -1,6 +1,7 @@
 // Makes the files of drift that come from Natural Earth and GeoNames, from downloads in a folder.
 //
-//   node bin/drift-maps.mjs DOWNLOADS
+//   node bin/drift-maps.mjs DOWNLOADS          all of them
+//   node bin/drift-maps.mjs DOWNLOADS names    the towns and islands only, on the land.bin that is there
 //
 // DOWNLOADS holds (nothing of it is committed):
 //   ne_10m_land.geojson, ne_10m_minor_islands.geojson, ne_50m_land.geojson, ne_110m_land.geojson,
@@ -19,6 +20,7 @@ import {
   buildIndex,
   encodeLand,
   nearestLand,
+  parseLand,
   sweep,
   u32bytes,
   writeVarint,
@@ -377,14 +379,38 @@ function unzip(path) {
   return inflateRawSync(zip.subarray(at, at + size)).toString("utf8");
 }
 
+/** Names of GeoNames for countries, in the form that a sentence needs. */
+const COUNTRIES = {
+  "Aland Islands": "Åland",
+  "Bonaire, Saint Eustatius and Saba": "Caribbean Netherlands",
+  Curacao: "Curaçao",
+  Reunion: "Réunion",
+  "Saint Barthelemy": "Saint Barthélemy",
+  "Sao Tome and Principe": "São Tomé and Príncipe",
+  "The Netherlands": "Netherlands",
+  "Timor Leste": "Timor-Leste",
+};
+
 function countries(dir) {
   const names = new Map();
   for (const line of readFileSync(join(dir, "countryInfo.txt"), "utf8").split("\n")) {
     if (line.startsWith("#") || !line) continue;
     const cols = line.split("\t");
-    names.set(cols[0], cols[4]);
+    const name = cols[4].trim();
+    names.set(cols[0], COUNTRIES[name] ?? name);
   }
   return names;
+}
+
+/** The kinds of places of GeoNames that are no towns: parts of a town, farms, and what is abandoned or gone. */
+const NO_TOWNS = new Set(["PPLX", "PPLF", "PPLQ", "PPLH", "PPLCH", "PPLW"]);
+/** Housing estates that are listed as towns. */
+const ESTATE = /^(urbanizaci|fraccionamiento|unidad habitacional|residencial|conjunto habitacional)|\[fraccionamiento\]|https?:/i;
+
+/** The name of a town as a sentence needs it, without what stands in brackets after it, or null for what is no town. */
+function townName(name, kind) {
+  if (NO_TOWNS.has(kind) || ESTATE.test(name)) return null;
+  return name.replace(/(\s*(\([^()]*\)|\[[^[\]]*\]))+$/, "").trim() || null;
 }
 
 function makeTowns(dir, index, stamp) {
@@ -414,10 +440,11 @@ function makeTowns(dir, index, stamp) {
     if (!line) continue;
     const c = line.split("\t");
     const [lat, lon, population] = [Number(c[4]), Number(c[5]), Number(c[14])];
-    if (c[6] !== "P" || !(population > 0)) continue;
+    const name = c[6] === "P" && population > 0 ? townName(c[1], c[7]) : null;
+    if (!name) continue;
     if (!cellHasEdges(lat, lon) || !nearestLand(index, lat, lon, 30)) continue;
     const region = c[8] === "US" && US_STATES[c[10]] ? US_STATES[c[10]] : countryName.get(c[8]) ?? c[8];
-    towns.push({ lat: Math.round(lat * 1e4), lon: Math.round(lon * 1e4), label: labelNumber(region), population, name: c[1] });
+    towns.push({ lat: Math.round(lat * 1e4), lon: Math.round(lon * 1e4), label: labelNumber(region), population, name });
   }
   towns.sort((a, b) => a.lat - b.lat || a.lon - b.lon);
   const header = `GeoNames cities500 (CC BY 4.0, https://www.geonames.org), the places within 30 km of the coast of Natural Earth 5.1.2, made ${stamp}`;
@@ -446,6 +473,60 @@ function makeTowns(dir, index, stamp) {
   return towns.length;
 }
 
+/** Areas that Natural Earth has among its islands, but nobody is "on" them: parts of a mainland and groups. */
+const NO_ISLANDS = new Set(["Darien Gap", "LABRADOR", "Lofoten", "Nova Scotia", "Pelopónnisos", "Pribilof Islands", "Vesterålen"]);
+/** The English names of islands that the file has in another language, abbreviated, or misspelled. */
+const ISLANDS = {
+  "Aldabra Island": "Aldabra",
+  "Bol’shevik Island": "Bolshevik Island",
+  "Bol’shoy Begichev Island": "Bolshoy Begichev Island",
+  Ceram: "Seram",
+  "Cheju Island": "Jeju",
+  Corse: "Corsica",
+  "Gardner Pinnacles": "the Gardner Pinnacles",
+  "Greem Bell Island": "Graham Bell Island",
+  Hierro: "El Hierro",
+  "HOKKAIDÖ": "Hokkaido",
+  "HONSHÜ": "Honshu",
+  "I. Clarión": "Clarión Island",
+  "I. Guadalupe": "Guadalupe Island",
+  "I. Sala y Gómez": "Sala y Gómez",
+  "I. San Félix": "San Félix Island",
+  "ISLAND OF NEWFOUNDLAND": "Newfoundland",
+  "Ilha de Marajó": "Marajó",
+  "Isla Wellington": "Wellington Island",
+  "Isla de Chiloé": "Chiloé Island",
+  "KYÜSHÜ": "Kyushu",
+  "Kotel’nyy Island": "Kotelny Island",
+  "Läna‘i": "Lāna‘i",
+  "Mahé Island": "Mahé",
+  "N. Andaman": "North Andaman",
+  "NORTH ISLAND": "the North Island",
+  "Natuna Basar": "Natuna Besar",
+  "Novaya Sibir’ Island": "New Siberia Island",
+  "Phuket Island": "Phuket",
+  Reunion: "Réunion",
+  "Rowley Shoals": "the Rowley Shoals",
+  "S. Andaman": "South Andaman",
+  "SOUTH ISLAND": "the South Island",
+  Sardegna: "Sardinia",
+  Sicilia: "Sicily",
+  "TIERRA DEL FUEGO": "Tierra del Fuego",
+  "Tubuaï": "Tubuai",
+  "Zemlya Georga Island": "Zemlya Georga",
+  "Île Futuna": "Futuna",
+  "Île de Pins": "the Isle of Pines",
+  "î. d’Anticosti": "Anticosti Island",
+};
+
+/** The name of an island as a sentence needs it, or null for what is no island. The file has the large ones in capitals. */
+function islandName(given) {
+  const name = given.replace(/\s+/g, " ").replace(/\bI\.$/, "Island").replace(/\bIs\.$/, "Islands");
+  if (NO_ISLANDS.has(name)) return null;
+  if (ISLANDS[name]) return ISLANDS[name];
+  return name === name.toUpperCase() ? name.toLowerCase().replace(/(^|[ -])\p{L}/gu, (c) => c.toUpperCase()) : name;
+}
+
 function makeIslands(dir, stamp) {
   const json = readJson(dir, "ne_10m_geography_regions_polys.geojson");
   const labels = [];
@@ -453,8 +534,8 @@ function makeIslands(dir, stamp) {
   for (const feature of json.features) {
     const p = feature.properties;
     const given = p.name ?? p.NAME;
-    if ((p.featurecla ?? p.FEATURECLA) !== "Island" || !given) continue;
-    const name = given.replace(/\bI\.$/, "Island").replace(/\bIs\.$/, "Islands");
+    const name = (p.featurecla ?? p.FEATURECLA) === "Island" && given ? islandName(given) : null;
+    if (!name) continue;
     const mine = [];
     for (const { ring } of ringsOf({ features: [feature] })) {
       const q = quantize(ring, TILE_UNITS);
@@ -470,17 +551,21 @@ function makeIslands(dir, stamp) {
 
 // ---- main ----
 
-const dir = process.argv[2];
-if (!dir) {
-  console.error("usage: node bin/drift-maps.mjs DOWNLOADS");
+const [dir, only] = process.argv.slice(2);
+if (!dir || (only && only !== "names")) {
+  console.error("usage: node bin/drift-maps.mjs DOWNLOADS [names]");
   process.exit(2);
 }
 const stamp = new Date().toISOString().slice(0, 10);
-const index = makeLand(dir, stamp);
-makeCoarse(dir, "ne_110m_land.geojson", "land110.bin", 100, 0, stamp);
-makeCoarse(dir, "ne_50m_land.geojson", "land50.bin", 100, 1, stamp);
-makeSeas(dir, stamp);
-makeTiles(dir, stamp);
+let index;
+if (only) index = buildIndex(parseLand(new Uint8Array(readFileSync(join(DATA, "land.bin")))));
+else {
+  index = makeLand(dir, stamp);
+  makeCoarse(dir, "ne_110m_land.geojson", "land110.bin", 100, 0, stamp);
+  makeCoarse(dir, "ne_50m_land.geojson", "land50.bin", 100, 1, stamp);
+  makeSeas(dir, stamp);
+  makeTiles(dir, stamp);
+}
 const towns = makeTowns(dir, index, stamp);
 makeIslands(dir, stamp);
 console.log(`${towns} towns`);

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { prepareSeas } from "../../../static/drift/land.js";
+import { parseMap } from "../../../static/drift/map.js";
 import { daily, logOf, seaAt, townsTold } from "../../../static/drift/log.js";
 import { createUnits } from "../../../static/drift/units.js";
 import { distanceKm } from "../../../static/drift/words.js";
@@ -52,7 +54,7 @@ test("a bottle that ended has its end on top, a bottle at sea has none", () => {
   assert.ok(!logOf(bottle(t), null, km).some((e) => e.kind === "end"));
 });
 
-test("the equator and the date line are told when they are crossed, once in 60 days", () => {
+test("the equator and the date line are told when they are crossed", () => {
   const south = trackOf(10, (i) => [3 - 0.7 * i, -30]);
   assert.ok(texts(bottle(south)).includes("Crossed the equator, going south."));
   const north = trackOf(10, (i) => [-3 + 0.7 * i, -30]);
@@ -62,8 +64,21 @@ test("the equator and the date line are told when they are crossed, once in 60 d
   assert.ok(texts(bottle(eastLon)).includes("Crossed the date line, going east."));
   const west = eastLon.map((p) => [p[0], p[1], -p[2]]);
   assert.ok(texts(bottle(west)).includes("Crossed the date line, going west."));
-  const back = trackOf(8, (i) => [i % 2 ? 1 : -1, -30]);
-  assert.equal(texts(bottle(back)).filter((x) => x.startsWith("Crossed the equator")).length, 1);
+});
+
+test("a line is crossed when the bottle stays on the other side, so the directions alternate", () => {
+  const crossed = (track) => logOf(bottle(track), null, km).filter((e) => e.kind === "cross").map((e) => [(e.hour - H0) / 24, e.text.match(/\w+(?=\.$)/)[0]]).reverse();
+  // back and forth for a week and then where it was
+  assert.deepEqual(crossed(trackOf(60, (i) => [i < 8 && i % 2 ? 1 : -1, -30])), []);
+  // back and forth for a week and then on the other side
+  assert.deepEqual(crossed(trackOf(60, (i) => [i < 8 && i % 2 ? -1 : i ? 1 : -1, -30])), [[8, "north"]]);
+  // west, a short way back, west, and east 100 days later
+  const lon = (i) => (i < 5 ? -179 : i < 40 ? 179 : i < 45 ? -179 : i < 150 ? 179 : -179);
+  assert.deepEqual(crossed(trackOf(200, (i) => [10, lon(i)])), [[5, "west"], [150, "east"]]);
+  // the last crossing is told at once
+  assert.deepEqual(crossed(trackOf(41, (i) => [i < 40 ? 1 : -1, -30])), [[40, "south"]]);
+  // on the line itself it is on neither side
+  assert.deepEqual(crossed(trackOf(80, (i) => [i < 5 ? 1 : i < 9 ? 0 : -1, -30])), [[9, "south"]]);
 });
 
 /** Two oceans side by side with their border at 20 degrees west, and a small sea inside the western one. */
@@ -76,6 +91,8 @@ const seas = (() => {
     rings: [box(1, -60, -20, -20, 20), box(2, -20, 40, -20, 20), box(3, -50, -40, 5, 15)],
   });
 })();
+/** The seas that the page has. */
+const real = prepareSeas(parseMap(readFileSync(new URL("../../../static/drift/map/seas.bin", import.meta.url))));
 const WEST = [10, -30];
 const EAST = [10, -10];
 const WEED = [10, -45];
@@ -93,6 +110,26 @@ test("the smallest sea around a place is the one that is named", () => {
   assert.equal(seaAt(seas, ...WEED).name, "Weed Sea");
   assert.equal(seaAt(seas, ...WEST).name, "West Ocean");
   assert.equal(seaAt(seas, 60, 0), null);
+});
+
+test("an ocean that the date line cuts is one on both of its sides", () => {
+  const places = Array.from({ length: 140 }, (_, i) => [30, 150 + i / 2 > 180 ? i / 2 - 210 : 150 + i / 2]);
+  for (const place of places) assert.equal(seaAt(real, ...place)?.name, "North Pacific Ocean", place.join(" "));
+  const track = trackOf(places.length - 1, (i) => places[i]);
+  const told = logOf(bottle(track), real, km).filter((e) => e.kind !== "distance").map((e) => e.text).reverse();
+  assert.deepEqual(told, ["Dropped in the North Pacific Ocean.", "Crossed the date line, going east."]);
+  // out of a small sea in the smaller part of an ocean into the water around it is no news
+  const box = (label, west, east) => ({ label, xs: [west, east, east, west], ys: [-20, -20, 20, 20] });
+  const label = (name) => ({ name, kind: "ocean", lat: 0, lon: 0 });
+  const two = prepareSeas({ scale: 1, labels: [label("Wide Ocean"), label("Weed Sea")], rings: [box(1, -180, -80), box(1, 130, 180), box(2, 140, 150)] });
+  const out = logOf(bottle(trackOf(40, (i) => [10, 145 + i / 2])), two, km).filter((e) => e.kind === "start" || e.kind === "sea").map((e) => e.text);
+  assert.deepEqual(out, ["Dropped in the Weed Sea."]);
+});
+
+test("the open water of the world has the name of a sea", () => {
+  for (const [lat, lon] of [[35, 145], [0, 160], [-40, 170], [-30, 178], [20, 135], [55, 170], [35, -45], [-30, -20], [-20, 80], [-65, 100], [80, 0]]) {
+    assert.ok(seaAt(real, lat, lon), `${lat} ${lon}`);
+  }
 });
 
 test("a sea is told when the bottle has been in it for three days", () => {

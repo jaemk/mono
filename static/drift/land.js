@@ -100,6 +100,7 @@ function dropSpikes(map, out) {
 }
 
 /** The sea names of seas.bin, each with its rings (`parts`) and the box of the biggest, in world units. */
+/** `box` of a sea is that of its largest part, the first one: an ocean that the date line cuts has two large ones. */
 export function prepareSeas(map) {
   const seas = map.labels.map((l) => ({ name: l.name, kind: l.kind, lat: l.lat, lon: l.lon, box: null, parts: [] }));
   for (const ring of map.rings) {

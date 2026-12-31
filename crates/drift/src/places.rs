@@ -1,6 +1,7 @@
 //! The names of places for a bottle that has washed ashore: the towns of GeoNames (places of more
 //! than 500 people within 30 km of the coast, CC BY 4.0) and the named islands of Natural Earth,
-//! from `data/towns.bin` and `data/islands.bin`, which `bin/drift-maps.mjs` writes.
+//! from `data/towns.bin` and `data/islands.bin`, which `bin/drift-maps.mjs` writes, with the names as
+//! a sentence needs them.
 
 use crate::{
     geo::{distance_km, rad, KM_PER_DEGREE},
@@ -235,11 +236,23 @@ fn ring_km(ring: &[(f64, f64)], lat: f64, lon: f64, cos: f64) -> f64 {
     }
 }
 
-/// Where a bottle that ended at (lat, lon) is, in words: `on Crete, 3 km from Rethymno, Greece`. None
-/// when there is neither a named island nor a town within 300 km.
+/// Whether the town says already which island it is on: `Nuevitas, Cuba`, and `Padstow, United Kingdom`
+/// too.
+fn says_island(town: &Town, island: &str) -> bool {
+    let bare = island.trim_end_matches(" Island");
+    town.name == island
+        || town.region.starts_with(bare)
+        || (island == "Great Britain" && town.region == "United Kingdom")
+}
+
+/// Where a bottle that ended at (lat, lon) is, in words: `on Crete, 3 km from Rethymno, Greece`. An
+/// island that has the name of its country is left out: `27 km from Nuevitas, Cuba`. None when there is
+/// neither a named island nor a town within 300 km.
 pub fn describe(lat: f64, lon: f64) -> Option<String> {
-    let island = Islands::bundled().named(lat, lon);
     let town = Towns::bundled().nearest(lat, lon, 300.0);
+    let island = Islands::bundled()
+        .named(lat, lon)
+        .filter(|island| town.is_none_or(|(town, _)| !says_island(town, island)));
     let near = town.map(|(town, km)| {
         let km = km.round().max(1.0) as u64;
         format!("{km} km from {}, {}", town.name, town.region)
@@ -371,6 +384,18 @@ mod tests {
             text.ends_with("Hawaii") && !text.starts_with("on "),
             "{text}"
         );
+        // Cuba, Great Britain, and Pitcairn are said by the town's country
+        for (lat, lon, end) in [
+            (21.6, -77.1, ", Cuba"),
+            (50.6, -2.0, ", United Kingdom"),
+            (-25.07, -130.1, ", Pitcairn"),
+        ] {
+            let text = describe(lat, lon).expect(end);
+            assert!(text.ends_with(end) && !text.starts_with("on "), "{text}");
+        }
+        let text = describe(-37.2, 175.88).expect("Whangamata");
+        assert!(text.starts_with("on the North Island, "), "{text}");
+        assert!(text.ends_with(", New Zealand"), "{text}");
         let text = describe(41.33, -71.66).expect("near Charlestown");
         assert!(text.contains("Rhode Island"), "{text}");
         assert!(describe(35.0, -45.0).is_none());

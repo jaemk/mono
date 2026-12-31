@@ -147,4 +147,21 @@ test("the towns are within 30 km of the coast, with a state or a country", () =>
   assert.equal(bytes.subarray(0, 4).toString(), "DTWN");
   assert.ok(bytes.length > 1_000_000);
   assert.match(bytes.toString("utf8", 12, 200), /GeoNames cities500 \(CC BY 4\.0/);
+  const text = bytes.toString("utf8");
+  for (const name of ["Rethymno", "Westerly", "Netherlands", "Curaçao", "São Tomé and Príncipe"]) assert.ok(text.includes(name), name);
+  // housing estates are not towns, and what the source notes about an entry is not part of its name
+  for (const wrong of ["Urbanización", "Fraccionamiento", "The Netherlands", "https:"]) {
+    assert.equal(text.indexOf(wrong, 200), -1, wrong);
+  }
+});
+
+test("the names of islands are ready for a sentence", () => {
+  const names = parseMap(read("crates/drift/data/islands.bin")).labels.map((l) => l.name);
+  for (const name of ["Great Britain", "Honshu", "Sicily", "Newfoundland", "the North Island", "Tierra del Fuego", "Crete"]) {
+    assert.ok(names.includes(name), name);
+  }
+  for (const name of names) {
+    assert.notEqual(name, name.toUpperCase(), name);
+    assert.doesNotMatch(name, /\b[A-Z]\.|  |Labrador|Darien/, name);
+  }
 });
