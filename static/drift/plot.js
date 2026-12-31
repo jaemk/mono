@@ -194,10 +194,27 @@ export function thinTicks(ticks, size, textWidth, line = null, gap = 10) {
 
 const ease = (t) => 1 - (1 - t) ** 3;
 
+/** The length of the line up to an hour: `cum` is the length up to each point, at `hours`. */
+export function lengthAt(hours, cum, hour) {
+  const n = hours.length;
+  if (n === 0 || hour <= hours[0]) return 0;
+  if (hour >= hours[n - 1]) return cum[n - 1];
+  let [lo, hi] = [0, n - 1];
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (hours[mid] <= hour) lo = mid;
+    else hi = mid;
+  }
+  const span = hours[hi] - hours[lo];
+  return cum[lo] + (cum[hi] - cum[lo]) * (span > 0 ? (hour - hours[lo]) / span : 0);
+}
+
 export function createPlot({ reduced = false } = {}) {
   let data = null;
   let started = 0;
   let thin = false;
+  /** The hour that the line is drawn up to, or null for the whole of it, drawn as it was begun. */
+  let until = null;
   let measure = null;
   /** The ticks that have their date, with the side of the line it is on, for a size of the world. */
   const cache = { size: 0, kept: new Map() };
@@ -237,6 +254,14 @@ export function createPlot({ reduced = false } = {}) {
     },
     clear() {
       data = null;
+      until = null;
+    },
+    /** Draws the line only up to an hour (null for the whole line, as `start` draws it). The week ahead comes with the last hour. */
+    setUntil(hour) {
+      until = hour === null ? null : Number(hour);
+    },
+    get until() {
+      return until;
     },
     /** Draws the line again from its start at the time. With reduced motion it is there at once. */
     start(ms = Date.now()) {
@@ -247,7 +272,7 @@ export function createPlot({ reduced = false } = {}) {
       return reduced ? 1 : ease(clamp((ms - started) / DRAW_MS, 0, 1));
     },
     isDrawing(ms = Date.now()) {
-      return data !== null && !reduced && ms - started < DRAW_MS;
+      return data !== null && until === null && !reduced && ms - started < DRAW_MS;
     },
     /** A thin line without ticks (the plot of the first visit), or the bold one with ticks. */
     setThin(on) {
@@ -275,9 +300,10 @@ export function createPlot({ reduced = false } = {}) {
       const { width: w, height: h, view } = chart;
       const size = sizeAt(view.zoom);
       const n = data.wx.length;
-      const p = plot.progress(ms);
       const total = data.cum[n - 1];
-      const target = total * p;
+      const timed = until !== null;
+      const p = timed ? (until >= data.hours[n - 1] ? 1 : 0) : plot.progress(ms);
+      const target = timed ? lengthAt(data.hours, data.cum, until) : total * p;
       const copies = copiesFor(view, w, data.xr[0], data.xr[1], 40);
       const bold = !thin;
       // the dates are placed again once the zoom has settled
@@ -386,7 +412,7 @@ export function createPlot({ reduced = false } = {}) {
         ctx.strokeStyle = MAGENTA;
         ctx.stroke();
       }
-      return p < 1;
+      return !timed && p < 1;
     },
   };
   return plot;

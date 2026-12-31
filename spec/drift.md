@@ -43,8 +43,8 @@ to them with room to spare:
 | day | 10,000 | 5,500 | 3,000 |
 | month | 300,000 | 180,000 | 90,000 |
 
-- The search of `outside` ([OUT-3](outside.md#out-3)) asks Open-Meteo from the same servers, at most 3,000
-  times a day, which fits in what is left: 8,500 a day and 273,000 a month together at the very most.
+- The limits are for all that comes from the same servers. Drift is the only page that asks Open-Meteo; another
+  one would have to fit in what is left.
 - It is for sites that are not commercial: no ads and no subscriptions. The page stays free of both. If
   that ever changes, or this page becomes part of something that is sold, it moves to a paid plan first.
 - A request is one call as long as it has one place, at most 10 variables, and at most 14 days; more of
@@ -77,7 +77,8 @@ hour. After three months the hours of a bottle are thinned to one in six.
 A bottle that comes onto land has washed ashore: its trip ends there, with the time and the name of the
 nearest town (GeoNames, places with more than 500 people, CC BY 4.0), and of the island if it is one of the
 large ones that Natural Earth has a name for: `on Crete, 3 km from Rethymno, Greece`, `4 km from New
-Shoreham, Rhode Island`. Land is Natural Earth's 1:10m land with the minor islands (public domain). A
+Shoreham, Rhode Island`. The names are in English where there is one, an island is left out when the country
+says it (`27 km from Nuevitas, Cuba`), and parts of a town and housing estates are no towns. Land is Natural Earth's 1:10m land with the minor islands (public domain). A
 bottle that has no current within 15 km for a week has got stuck in ice or in a harbor and ends there too.
 
 ### DRIFT-7
@@ -147,15 +148,27 @@ The log is written by the page from the positions: when and where it was dropped
 (Natural Earth's marine areas; a sea that it left for less than 60 days is told only when it has been back for 30
 days, as `Came back into the Indian Ocean.`), fast currents (a day's way at 1 m/s or more for 3 days or longer, with
 days that are less than 5 apart told as one), waves of 6 m or more, towns it came near to (the closest for each
-within 60 days), crossing the equator or the date line, distances traveled (1,000, 5,000, 10,000 km, and each 10,000
+within 60 days), crossing the equator or the date line (told when it stays on the other side for 30
+days or is there now), distances traveled (1,000, 5,000, 10,000 km, and each 10,000
 after that, or the same numbers of miles), and how it ended. There is one entry a day at most, the most notable one,
-no three of one kind come in a row, and the newest is on top. Pressing an entry shows its place on the chart.
+no three seas, waves, towns, or fast currents come in a row, and the newest is on top. Pressing an entry shows its place on the chart.
 
 ### DRIFT-15
 `Play its trip` draws a trip from its start again, with the date and the log as it goes, a month in a second and
 never less than 8 seconds in all. `Play all trips` does it for the whole fleet from January 1, 2022, on the whole
 chart, with the number that are still at sea. Both can be paused, moved, and closed. With reduced motion they
 start paused and are moved by hand.
+
+While a trip plays, a bar at the bottom (a sheet over the whole width on a phone) has the date, which is `Today` at
+the end of whatever is still at sea, the count of bottles still at sea (or the name of the bottle and the distance it
+has gone), a slider of whole days, and a sentence that stays at least 1.5 seconds: how a bottle ended (`washed ashore
+...`, `got stuck ...`), or the entries of the log of one trip with their dates, without the distances. The town is said
+without its island there, so that the sentence fits. A
+trip that goes on ends with the week ahead. The bar keeps its size; the button is `Pause`, `Play`, `Play again`, or
+`Try again` when the trips can't be loaded. Only what moves is drawn again in a frame. The bottles of the sea and the moving water are off, the first panel
+and the cards give way to the bar, and a press on a bottle opens its card when playing is paused or ended and
+does nothing while it plays. The addresses are `#play` and `#b/ID/play`; Back, `Escape`, and the x close.
+All trips are read from `api/tracks` (a place a day, 100 bottles), and one trip from `api/bottles/ID`.
 
 ## Using it
 

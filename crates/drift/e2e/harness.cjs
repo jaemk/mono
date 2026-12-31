@@ -45,6 +45,10 @@ const state = {
   /** The words of /api/words in place of the made up sea's, and whether it fails. */
   words: null,
   failWords: false,
+  /** The number of an error that /api/tracks answers with (or 0), how long it takes (ms), and bytes to answer with instead. */
+  failTracks: 0,
+  tracksDelay: 0,
+  tracksBytes: null,
   /** The places that were asked for a preview, as [lat, lon], and the bodies of the POSTs. */
   previews: [],
   posts: [],
@@ -150,6 +154,12 @@ async function start() {
       response.writeHead(200, { "content-type": "application/octet-stream", "x-flow-date": "2026-12-31" });
       return response.end(state.flow);
     }
+    if (path === "/api/tracks") {
+      if (state.tracksDelay) await sleep(state.tracksDelay);
+      if (state.failTracks) return json(state.failTracks, { error: "No trips right now." });
+      response.writeHead(200, { "content-type": "application/octet-stream" });
+      return response.end(state.tracksBytes ?? state.sea.tracks());
+    }
     const asked = /^\/api\/bottles\/(\d+)(\/forecast)?$/.exec(path);
     if (asked) {
       const id = Number(asked[1]);
@@ -228,6 +238,9 @@ async function visit([width, height], use, { reduced = true, shot = "", failing 
   state.failForecast = false;
   state.previewHook = state.dropHook = state.words = null;
   state.failWords = false;
+  state.failTracks = 0;
+  state.tracksDelay = 0;
+  state.tracksBytes = null;
   state.previews = [];
   state.posts = [];
   state.dropped = [];

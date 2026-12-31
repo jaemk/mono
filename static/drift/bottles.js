@@ -191,16 +191,17 @@ function strokeRing(ctx, radius) {
 
 /**
  * One bottle in its glass at a point of the window, for what is not one of the sea's bottles: `height`
- * in pixels, `angle` in radians, with a ring around it or not. Leaves the context as the chart has it.
+ * in pixels, `angle` in radians, with a ring around it or not, as one that is ashore (no shine) or not. Leaves the
+ * context as the chart has it.
  */
-export function drawBottleAt(ctx, x, y, glass, { height, dpr, angle = 0, ring = false, alpha = 1 }) {
+export function drawBottleAt(ctx, x, y, glass, { height, dpr, angle = 0, ring = false, alpha = 1, ashore = false }) {
   if (ring) {
     ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
     strokeRing(ctx, height * RING);
   }
   const scale = height / 20;
   const step = Math.max(Math.round(scale * dpr * 4) / 4, 0.25);
-  const picture = spriteFor(glass, false, step);
+  const picture = spriteFor(glass, ashore, step);
   const r = (scale * dpr) / step;
   const [c, s] = [Math.cos(angle), Math.sin(angle)];
   ctx.setTransform(c * r, s * r, -s * r, c * r, x * dpr, y * dpr);
@@ -218,6 +219,7 @@ export function createBottles({ reduced = false } = {}) {
   let marked = null;
   let items = [];
   let still = reduced;
+  let hidden = false;
 
   /** Seconds since 1970 by the server's clock. */
   const clock = (ms) => ms / 1000 + skew;
@@ -271,6 +273,14 @@ export function createBottles({ reduced = false } = {}) {
     set still(value) {
       still = Boolean(value);
     },
+    /** While hidden the bottles and their tails are not drawn and have no places in the window (the page draws its own). */
+    setHidden(on) {
+      hidden = Boolean(on);
+      if (hidden) items = [];
+    },
+    get hidden() {
+      return hidden;
+    },
     /** Takes the answer of /api/sea. A bottle that was shown somewhere else moves to its new place slowly. */
     update(sea, ms = Date.now()) {
       skew = sea.now - ms / 1000;
@@ -323,6 +333,7 @@ export function createBottles({ reduced = false } = {}) {
       const { width: w, height: h, view } = chart;
       const size = sizeAt(view.zoom);
       items = [];
+      if (hidden) return items;
       for (const b of byId.values()) {
         const [lat, lon] = shown(b, ms);
         const y = h / 2 + (worldY(lat) - view.cy) * size;
@@ -343,6 +354,7 @@ export function createBottles({ reduced = false } = {}) {
     crowdAt: (x, y, radius = PICK_RADIUS, gap = 16) => crowdAt(items, x, y, radius, gap),
     /** The tails of 30 days, all of them in one stroke. The bottle that is selected has its plot instead. */
     drawTails(ctx, chart) {
+      if (hidden) return;
       const size = sizeAt(chart.view.zoom);
       const { width: w, height: h } = chart;
       ctx.beginPath();
@@ -375,6 +387,7 @@ export function createBottles({ reduced = false } = {}) {
     },
     /** The bottles themselves, the one that is selected or marked last. The others are faint while one is selected. */
     draw(ctx, chart, ms = Date.now(), dpr = chart.dpr) {
+      if (hidden) return;
       const height = bottleHeight(chart.view.zoom);
       const s = height / 20;
       const t = ms / 1000;

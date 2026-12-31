@@ -2,7 +2,7 @@
 // random walks of 5 years from a fixed seed, in the currents of a few gyres and a jet off Cape Cod, and
 // two of a visitor's (1001, 1002). 26 of the fleet are at sea now and 74 are ashore, as the real one
 // is after five years. It answers like the server does: `sea()` is /api/sea,
-// `detail(id)` is /api/bottles/ID, `flow()` is /api/flow, and `words()` is /api/words.
+// `detail(id)` is /api/bottles/ID, `flow()` is /api/flow, `tracks()` is /api/tracks, and `words()` is /api/words.
 //
 // Usage: const sea = madeUpSea({ now: 1798700000 }); sea.sea(); sea.detail(7);
 
@@ -65,6 +65,30 @@ export function encodeTail(places) {
     [la, lo] = [a, o];
   }
   return out;
+}
+
+/**
+ * The bytes of /api/tracks for `today` (days since 1970) and bottles `{ id, first, places: [[lat, lon], ...] }`,
+ * one place for each day from the day `first`. Longitudes go on past 180 where a trip crosses it.
+ */
+export function encodeTracks(today, list) {
+  const parts = [Buffer.alloc(16)];
+  parts[0].write("DTRK", 0, "latin1");
+  [1, today, list.length].forEach((x, i) => parts[0].writeUInt32LE(x, 4 + i * 4));
+  for (const { id, first, places } of list) {
+    const head = Buffer.alloc(20);
+    [id, first, places.length].forEach((x, i) => head.writeUInt32LE(x, i * 4));
+    const milli = places.map(([lat, lon]) => [Math.round(lat * 1000), Math.round(lon * 1000)]);
+    head.writeInt32LE(milli[0][0], 12);
+    head.writeInt32LE(milli[0][1], 16);
+    const steps = Buffer.alloc((places.length - 1) * 4);
+    for (let i = 1; i < milli.length; i++) {
+      steps.writeInt16LE(Math.max(-32768, Math.min(32767, milli[i][0] - milli[i - 1][0])), (i - 1) * 4);
+      steps.writeInt16LE(Math.max(-32768, Math.min(32767, wrapMilli(milli[i][1] - milli[i - 1][1]))), (i - 1) * 4 + 2);
+    }
+    parts.push(head, steps);
+  }
+  return Buffer.concat(parts);
 }
 
 const FIRST = ["Patient", "Quiet", "Bright", "Slow", "Lucky", "Brave", "Calm", "Gentle", "Steady", "Plain"];
@@ -337,6 +361,18 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
         }
       }
       return out;
+    },
+    /** The bytes of /api/tracks: a place a day for each bottle up to yesterday, and the end of those that are ashore. */
+    tracks() {
+      const today = Math.floor(now / 86400);
+      const list = [...byId.values()]
+        .sort((a, b) => a.id - b.id)
+        .map((b) => {
+          const first = Math.floor(b.firstHour / 24);
+          const last = b.state === "sea" ? Math.min(b.places.length - 1, today - 1 - first) : b.places.length - 1;
+          return { id: b.id, first, places: b.places.slice(0, last + 1) };
+        });
+      return encodeTracks(today, list);
     },
     /** The answer of /api/words. */
     words: () => ({ first: FIRST, second: SECOND }),

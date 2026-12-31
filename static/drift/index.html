@@ -14,6 +14,7 @@
 <link rel="preload" href="alegreya-sans-italic.woff2" as="font" type="font/woff2" crossorigin>
 <script type="module" src="app.js"></script>
 <script type="module" src="drop.js"></script>
+<script type="module" src="play.js"></script>
 </head>
 <body>
 <div id="chart" tabindex="0" role="group" aria-label="Chart of the oceans. Drag to move it, scroll or pinch to zoom. The arrow keys move it, plus and minus zoom."></div>
@@ -50,6 +51,26 @@
   </div>
   <div id="panel-body"></div>
 </aside>
+
+<section id="play-bar" class="panel" aria-label="Playing trips" hidden>
+  <span id="play-who" class="pb-who" hidden></span>
+  <span id="play-date" class="pb-date"><span class="now"></span></span>
+  <span id="play-count" class="pb-count"></span>
+  <div class="pb-controls">
+    <button id="play-toggle" class="pb-toggle" type="button" data-state="play">
+      <span class="pb-stack pb-icons" aria-hidden="true">
+        <svg class="s-pause" viewBox="0 0 20 20"><path d="M5 3h3.500v14H5zM11.500 3H15v14h-3.500z"/></svg>
+        <svg class="s-play" viewBox="0 0 20 20"><path d="M6 3.500v13l11-6.500z"/></svg>
+        <svg class="s-again" viewBox="0 0 20 20"><path d="M16.200 10a6.200 6.200 0 1 1-1.900-4.400M15 2.500v3.600h-3.600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg class="s-retry" viewBox="0 0 20 20"><path d="M16.200 10a6.200 6.200 0 1 1-1.900-4.400M15 2.500v3.600h-3.600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <span class="pb-stack pb-words"><span class="w-pause">Pause</span><span class="w-play">Play</span><span class="w-again">Play again</span><span class="w-retry">Try again</span></span>
+    </button>
+    <input id="play-slider" type="range" min="0" max="1" step="1" value="0" aria-label="Date">
+  </div>
+  <p id="play-line" class="pb-line"></p>
+  <button id="play-close" class="pb-close" type="button" aria-label="Close"></button>
+</section>
 
 <div id="zoom" role="group" aria-label="Zoom">
   <button id="zoom-in" type="button" aria-label="Zoom in"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>

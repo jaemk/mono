@@ -29,10 +29,10 @@ test("the first panel says what this is: the long sentence on a wide window, the
   });
 });
 
-test("Drop a bottle is there once the page that drops is loaded, and Play all is not there until something provides it", async () => {
+test("Drop a bottle and Play all trips are there once the pages that drop and play are loaded, and their buttons call what is provided", async () => {
   await visit(desktop, async (page) => {
     assert.equal(await page.locator("#drop").isVisible(), true);
-    assert.equal(await page.locator("#play-all").isVisible(), false);
+    assert.equal(await page.locator("#play-all").isVisible(), true);
     assert.equal(await page.locator("#open-list").isVisible(), true);
     assert.equal(await page.locator("#open-about").isVisible(), true);
     await provide(page);
@@ -53,7 +53,7 @@ test("the number at sea follows the sea when it is read again", async () => {
 /** The boxes of what stands over the chart: [[name, { x, y, w, h }]], those that are shown. */
 const boxes = (page) =>
   page.evaluate(() => {
-    const names = ["#head h1", "#sentence", "#buttons", "#yours", "#zoom", "#km", "#credit", "#panel"];
+    const names = ["#head h1", "#sentence", "#buttons", "#yours", "#zoom", "#km", "#credit", "#panel", "#play-bar"];
     const out = [];
     for (const name of names) {
       const node = document.querySelector(name);
@@ -92,6 +92,37 @@ test("at six sizes, the panel, buttons, zoom, scale, and credit stand apart and 
       await page.evaluate(() => window.drift.openAbout());
       await page.waitForTimeout(300);
       await nothingOverlaps(page, size, "with the notes");
+    });
+  }
+});
+
+const readyToPlay = (page) => page.waitForFunction(() => ["paused", "playing", "ended"].includes(window.drift.play.state?.phase));
+
+test("at six sizes, the bar of playing all trips and of one trip stands apart from the rest, at the first day and at the end", async () => {
+  for (const size of SIX) {
+    await visit(size, async (page) => {
+      await page.locator("#play-all").click();
+      await readyToPlay(page);
+      await page.waitForTimeout(400);
+      await nothingOverlaps(page, size, "playing all trips, at the first day");
+      await page.locator("#play-slider").focus();
+      await page.keyboard.press("End");
+      await page.waitForFunction(() => window.drift.play.state.phase === "ended");
+      await page.waitForTimeout(400);
+      await nothingOverlaps(page, size, "playing all trips, at the end");
+      await page.locator("#play-close").click();
+      await page.locator("#play-bar").waitFor({ state: "hidden" });
+      await page.evaluate(() => window.drift.openBottle(1));
+      await page.locator("#panel .log li").first().waitFor();
+      await page.locator("#panel .play").click();
+      await readyToPlay(page);
+      await page.waitForTimeout(400);
+      await nothingOverlaps(page, size, "playing one trip, at its start");
+      await page.locator("#play-slider").focus();
+      await page.keyboard.press("End");
+      await page.waitForFunction(() => window.drift.play.state.phase === "ended");
+      await page.waitForTimeout(400);
+      await nothingOverlaps(page, size, "playing one trip, at its end");
     });
   }
 });

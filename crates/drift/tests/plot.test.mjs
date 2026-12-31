@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { controls, crosses, forecastWorld, labelBox, lengths, monthTicks, shade, thinTicks, trackWorld } from "../../../static/drift/plot.js";
+import { controls, crosses, forecastWorld, labelBox, lengthAt, lengths, monthTicks, shade, thinTicks, trackWorld } from "../../../static/drift/plot.js";
 import { worldX } from "../../../static/drift/projection.js";
 
 const hours = (iso) => Date.parse(iso) / 3_600_000;
@@ -179,4 +179,16 @@ test("the smooth line is straight between points in a row and does not go far pa
   }
   // a point that is there twice makes no hole
   assert.ok(controls([5, 5, 5], [1, 1, 1], 3, 1).every(Number.isFinite));
+});
+
+test("lengthAt is the length of the line up to an hour", () => {
+  const [hours, cum] = [[10, 20, 40], [0, 100, 300]];
+  assert.equal(lengthAt(hours, cum, 0), 0);
+  assert.equal(lengthAt(hours, cum, 10), 0);
+  assert.equal(lengthAt(hours, cum, 15), 50);
+  assert.equal(lengthAt(hours, cum, 30), 200);
+  assert.equal(lengthAt(hours, cum, 40), 300);
+  assert.equal(lengthAt(hours, cum, 99), 300);
+  assert.equal(lengthAt([], [], 5), 0);
+  assert.equal(lengthAt([5, 5], [0, 7], 5), 0);
 });

@@ -72,6 +72,9 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
   let dirty = true;
   let lastMove = 0;
   let settled = true;
+  let frozen = false;
+  /** What the next frame draws again although the view is still: 1 the layer on top, 2 the trail as well. */
+  let ticked = 0;
   let shown = null;
   let raf = 0;
   const hooks = { frame: [], water: [], trail: [], top: [] };
@@ -182,6 +185,19 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
     /** Draws the land and the names again, after a panel has come or gone. */
     refresh() {
       landDirty = true;
+      wake();
+    },
+    /**
+     * While frozen the chart draws only when something has changed or been asked for, as with reduced motion: no
+     * frames at all go by while nothing moves.
+     */
+    freeze(on) {
+      frozen = Boolean(on);
+      wake();
+    },
+    /** Asks for the next frame of something that moves: only the layer on top is drawn again, and the trail with `trail`. */
+    tick({ trail = false } = {}) {
+      ticked = Math.max(ticked, trail ? 2 : 1);
       wake();
     },
     /** Makes the names of seas fainter, while something else on the chart is to be read. */
@@ -382,7 +398,9 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
       settled = false;
       emit("move", view);
     }
-    if (!moved && !busy && !dirty && !trailBusy && settled && !landDirty && ms - lastFrame < CALM_MS && ms >= lastFrame) return wake();
+    const live = ticked;
+    ticked = 0;
+    if (!moved && !busy && !dirty && !live && !trailBusy && settled && !landDirty && ms - lastFrame < CALM_MS && ms >= lastFrame) return wake();
     lastFrame = ms;
     const holding = pointers.size > 0 || busy;
     const quiet = !holding && ms - lastMove > SETTLE_MS;
@@ -405,18 +423,19 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
       drawDegreeScale(ctx.scale, view, w, h);
     }
     for (const fn of hooks.frame) fn(null, chart, ms);
-    if (!reduced || moved || dirty) {
+    const idle = reduced || frozen;
+    if (!idle || moved || dirty) {
       ctx.water.clearRect(0, 0, w, h);
       for (const fn of hooks.water) fn(ctx.water, chart, ms);
     }
     // the trail (tails, plot) is drawn again only when something in it can have changed
-    if (moved || dirty || trailBusy || ms - lastTrail > TRAIL_MS) {
+    if (moved || dirty || trailBusy || live > 1 || (!frozen && ms - lastTrail > TRAIL_MS)) {
       lastTrail = ms;
       ctx.trail.clearRect(0, 0, w, h);
       trailBusy = false;
       for (const fn of hooks.trail) trailBusy = fn(ctx.trail, chart, ms) === true || trailBusy;
     }
-    if (!reduced || moved || dirty) {
+    if (!idle || moved || dirty || live) {
       ctx.top.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.top.clearRect(0, 0, w, h);
       for (const fn of hooks.top) fn(ctx.top, chart, ms);
@@ -429,7 +448,7 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
       emit("moveend", view);
     }
     const waiting = !settled || landDirty || (drawn && (drawn.fast || !same(drawn.view, view)));
-    if (!reduced || dirty || busy || moved || waiting || pointers.size) wake();
+    if (!idle || dirty || busy || moved || waiting || pointers.size) wake();
   }
 
   const observer = new ResizeObserver(resize);

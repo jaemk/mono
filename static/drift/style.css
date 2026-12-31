@@ -1006,3 +1006,320 @@ p.own {
     --bottom: 28px;
   }
 }
+
+/* ---- playing trips ---- */
+
+/* the first panel and what is opened give way to the bar */
+html[data-play] #top,
+html[data-play] #panel {
+  display: none;
+}
+
+#play-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--edge);
+  width: min(640px, calc(100% - 2 * var(--edge)));
+  margin: 0 auto;
+  z-index: 6;
+  padding: 8px 14px;
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  grid-template-areas:
+    "who date count close"
+    "controls controls controls controls"
+    "line line line line";
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 2px;
+}
+#play-bar[hidden] {
+  display: none;
+}
+/* all trips have no name, so the date starts at the edge */
+#play-bar:has(.pb-who[hidden]) {
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas:
+    "date count close"
+    "controls controls controls"
+    "line line line";
+}
+/* the first row stands on one line of text, the bottle of the icon too */
+.pb-who,
+.pb-date,
+.pb-count {
+  align-self: baseline;
+}
+.pb-who {
+  grid-area: who;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 190px;
+  font-weight: 500;
+}
+.pb-who[hidden] {
+  display: none;
+}
+.pb-who .bottle {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.pb-who .bottle svg {
+  display: block;
+}
+.pb-who .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* the sizers are as wide as the longest date, so that the bar keeps its size */
+.pb-date {
+  grid-area: date;
+  display: grid;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 30px;
+  white-space: nowrap;
+}
+.pb-date > * {
+  grid-area: 1 / 1;
+}
+.pb-date .sizer {
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+}
+.pb-count {
+  grid-area: count;
+  justify-self: end;
+  min-width: 0;
+  white-space: nowrap;
+  text-align: right;
+}
+.pb-close {
+  grid-area: close;
+  width: 44px;
+  height: 44px;
+  min-height: 0;
+  margin: -6px -8px -6px 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-color: transparent;
+}
+.pb-controls {
+  grid-area: controls;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pb-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 14px;
+}
+.pb-toggle[hidden] {
+  display: none;
+}
+.pb-stack {
+  display: grid;
+  justify-items: start;
+}
+.pb-stack > * {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+.pb-icons svg {
+  width: 20px;
+  height: 20px;
+  align-self: center;
+  fill: currentColor;
+}
+.pb-toggle[data-state="pause"] :is(.s-pause, .w-pause),
+.pb-toggle[data-state="play"] :is(.s-play, .w-play),
+.pb-toggle[data-state="again"] :is(.s-again, .w-again),
+.pb-toggle[data-state="retry"] :is(.s-retry, .w-retry) {
+  visibility: visible;
+}
+.pb-line {
+  grid-area: line;
+  margin: 0;
+  height: 21px;
+  font-size: 16px;
+  line-height: 21px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  text-wrap: pretty;
+}
+.pb-line .when {
+  margin-right: 4px;
+  font-size: 14px;
+  color: var(--ink2);
+}
+
+#play-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  --fill: 0%;
+}
+#play-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--magenta) var(--fill), rgba(35, 48, 59, 0.28) var(--fill));
+}
+#play-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -9px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  background: var(--magenta);
+  box-shadow: 0 0 0 1px rgba(35, 48, 59, 0.5);
+}
+#play-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(35, 48, 59, 0.28);
+}
+#play-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--magenta);
+}
+#play-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  background: var(--magenta);
+  box-shadow: 0 0 0 1px rgba(35, 48, 59, 0.5);
+}
+#play-slider:focus-visible {
+  outline: none;
+}
+#play-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+#play-slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+#play-slider:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* a narrow window: a sheet like that of a card, with the count (or the name and the distance) under the date */
+@media (max-width: 719px) {
+  #play-bar {
+    bottom: 0;
+    width: auto;
+    margin: 0;
+    padding: 8px 16px calc(12px + env(safe-area-inset-bottom));
+    border-radius: 10px 10px 0 0;
+    border-bottom: 0;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "date date close"
+      "who count close"
+      "controls controls controls"
+      "line line line";
+  }
+  #play-bar:has(.pb-who[hidden]) {
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "date date close"
+      "count count close"
+      "controls controls controls"
+      "line line line";
+  }
+  .pb-count {
+    justify-self: start;
+    text-align: left;
+  }
+  .pb-who {
+    max-width: 150px;
+  }
+  .pb-line {
+    height: 42px;
+    -webkit-line-clamp: 2;
+  }
+  .pb-close {
+    margin: 0 -8px 0 0;
+  }
+}
+
+/* the button is the icon alone, with its word read out */
+@media (max-width: 359px) {
+  .pb-toggle {
+    padding: 0 12px;
+    gap: 0;
+  }
+  .pb-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+
+/* a window that is low: one row with name, date, button, slider, and count, and the sentence under it */
+@media (min-width: 720px) and (max-height: 499px) {
+  #play-bar {
+    width: min(860px, calc(100% - 2 * var(--edge)));
+    padding: 5px 12px 6px;
+    grid-template-columns: auto auto 1fr auto auto;
+    grid-template-areas:
+      "who date controls count close"
+      "line line line line line";
+    column-gap: 10px;
+    row-gap: 0;
+  }
+  #play-bar:has(.pb-who[hidden]) {
+    grid-template-columns: auto 1fr auto auto;
+    grid-template-areas:
+      "date controls count close"
+      "line line line line";
+  }
+  .pb-who {
+    max-width: 152px;
+  }
+  /* in the middle of the row, which is as high as the button; the name and the count stand on its line */
+  .pb-date {
+    margin-top: 7px;
+    font-size: 22px;
+  }
+  .pb-toggle {
+    padding: 0 12px;
+    gap: 0;
+  }
+  .pb-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .pb-close {
+    margin: 0 -6px 0 0;
+  }
+}

@@ -73,6 +73,10 @@ export const app = {
   addYours: (id, km = 0) => addYours(id, km),
   provide: (hooks) => provide(hooks),
   say: (text) => say(text),
+  layout: () => layout(),
+  fitTrip: (bottle, maxZoom) => fitTrip(bottle, maxZoom),
+  /** Whether the page says nothing about the chart by itself, while a trip is played. */
+  quiet: false,
 };
 // the browser tests reach the page through this
 window.drift = app;
@@ -97,7 +101,7 @@ const visible = (node) => {
 /** The parts of the window that panels cover, with a little room around them. */
 function covered() {
   const out = [];
-  for (const panel of document.querySelectorAll("#head, #actions, #problem, #panel, #zoom, #km, #credit")) {
+  for (const panel of document.querySelectorAll("#head, #actions, #problem, #panel, #play-bar, #zoom, #km, #credit")) {
     const r = visible(panel);
     if (r) out.push({ x0: r.left - 6, y0: r.top - 6, x1: r.right + 6, y1: r.bottom + 6 });
   }
@@ -111,6 +115,14 @@ function freeInsets() {
   const out = { top: 0, right: 0, bottom: 0, left: 0 };
   const panel = visible($("panel"));
   const head = visible($("head"));
+  // the bar of a trip that plays stands at the bottom, over the middle of a wide window
+  const bar = visible($("play-bar"));
+  if (bar) {
+    out.bottom = h - bar.top + gap;
+    // on a narrow window it is a sheet, with the chart at its round corners
+    out.sheet = Math.max(h - bar.top - (NARROW.matches ? 12 : 0), 0);
+    return out;
+  }
   if (NARROW.matches) {
     if (panel) {
       out.bottom = h - panel.top + gap;
@@ -182,7 +194,13 @@ function keepRing() {
 function layout() {
   const root = document.documentElement;
   let lift = 0;
-  if (NARROW.matches) {
+  const bar = visible($("play-bar"));
+  if (bar) {
+    // on a wide window the zoom buttons and the scale stay where they are when there is room beside the bar, or stand 14 px above it
+    const [zoom, corner] = [visible($("zoom")), visible($("corner"))];
+    const beside = !NARROW.matches && zoom && corner && zoom.right + 14 <= bar.left && corner.left - 14 >= bar.right;
+    if (!beside) lift = innerHeight - bar.top - (NARROW.matches ? 0 : 16);
+  } else if (NARROW.matches) {
     const panel = visible($("panel"));
     const stack = visible($("actions"));
     lift = panel ? innerHeight - panel.top : stack ? innerHeight - stack.top : 0;
@@ -199,6 +217,7 @@ chart.setCovered(covered);
 NARROW.addEventListener("change", layout);
 new ResizeObserver(layout).observe($("actions"));
 new ResizeObserver(layout).observe($("head"));
+new ResizeObserver(layout).observe($("play-bar"));
 addEventListener("resize", layout);
 
 // ---- the sea ----
@@ -333,7 +352,13 @@ function endCard() {
   chart.invalidate();
 }
 
-const bottleAddress = () => /^#b\/(.*)$/.exec(location.hash);
+/** The address of a card, `#b/1042`. */
+const bottleAddress = () => /^#b\/([^/]*)$/.exec(location.hash);
+/** The address of playing: `#play` for all trips, `#b/1042/play` for one. Answers { id } or null. */
+function playAddress() {
+  const m = /^#(?:b\/(\d+)\/)?play$/.exec(location.hash);
+  return m ? { id: m[1] ? Number(m[1]) : null } : null;
+}
 
 /** Sets the address of a card. One card does not stack on another: Back leaves the cards, not goes through them. */
 function setAddress(id) {
@@ -361,14 +386,21 @@ async function copy(text) {
 /** The closest the chart goes to a bottle that has just been dropped, with its week ahead. */
 const FRESH_ZOOM = 8;
 
-const hooks = { openDrop: null, playAll: null, playTrip: null };
+const hooks = { openDrop: null, playAll: null, playTrip: null, routePlay: null, playHit: null };
+let started = false;
 
-/** Part B puts its functions in: `{ openDrop, playAll, playTrip }`. A button that has its function is shown. */
+/**
+ * The other pages put their functions in: `{ openDrop, playAll, playTrip, routePlay, playHit }`. A button that has its function is
+ * shown. `routePlay({ id })` plays what an address names (`id` null for all trips) and `routePlay(null)` stops playing, both
+ * without touching the address; `playHit(hits)` takes a press on a bottle while it plays and answers whether it did.
+ */
 function provide(next) {
   Object.assign(hooks, next);
   $("drop").hidden = !hooks.openDrop;
   $("play-all").hidden = !hooks.playAll;
   layout();
+  // the page was opened with an address that plays, before the page that plays was there
+  if (started && next.routePlay && playAddress()) route();
 }
 
 function wait(text) {
@@ -502,6 +534,7 @@ function showCrowd(group, x, y) {
 }
 
 chart.on("bottle", ({ hits, x, y }) => {
+  if (hooks.playHit?.(hits)) return;
   // the name beside a ring is that of one bottle, whatever is near it
   if (hits[0].tag) return showCard(hits[0].bottle.id);
   const seen = new Set();
@@ -592,6 +625,7 @@ chart.on("moveend", () => {
   }
   clearTimeout(announce);
   announce = setTimeout(() => {
+    if (app.quiet) return;
     const seen = new Set(bottles.items.filter((i) => i.x > 0 && i.y > 0 && i.x < chart.width && i.y < chart.height).map((i) => i.bottle.id));
     const where = chart.names[0]?.text;
     const text = `${where ? `Showing the ${where}. ` : ""}${seen.size === 1 ? "1 bottle" : `${seen.size} bottles`} in view.`;
@@ -625,6 +659,9 @@ document.addEventListener("visibilitychange", () => {
 // the address of a bottle opens its card, and Back closes it
 history.replaceState({ base: true }, "");
 function route() {
+  const play = playAddress();
+  hooks.routePlay?.(play);
+  if (play) return;
   const m = bottleAddress();
   if (!m) {
     if (panels.name === "card") panels.close("route");
@@ -661,7 +698,8 @@ Promise.all([store.start(), loadSea(), loadFlow()]).then(async () => {
       chart.setView(centerView(mineFirst.lat, mineFirst.lon, chart.view.zoom, chart.width, chart.height, free));
     }
   }
-  if (bottleAddress()) route();
+  started = true;
+  if (bottleAddress() || playAddress()) route();
   const check = setInterval(() => {
     if (!chart.drawn) return;
     clearInterval(check);

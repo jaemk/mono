@@ -33,7 +33,8 @@ test("a bottle at sea: how long and how far, the current, the week ahead, and it
       assert.ok(log.length >= 2);
       const dates = await page.locator("#panel .log .when").allInnerTexts();
       assert.match(dates[0], /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/);
-      assert.equal(await page.locator("#panel .play").isVisible(), false);
+      // the page that plays is loaded now, so the card has its button
+      assert.equal(await page.locator("#panel .play").isVisible(), true);
     });
   }
 });
