@@ -305,7 +305,7 @@ export function createBottles({ reduced = false } = {}) {
       const hits = pickAt(items, x, y, radius);
       const b = marked?.box;
       if (!b || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) return hits;
-      return [...items.filter((i) => i.bottle.id === marked.id).map((i) => ({ ...i, dist: 0 })), ...hits.filter((h) => h.bottle.id !== marked.id)];
+      return [...items.filter((i) => i.bottle.id === marked.id).map((i) => ({ ...i, dist: 0, tag: true })), ...hits.filter((h) => h.bottle.id !== marked.id)];
     },
     crowdAt: (x, y, radius = PICK_RADIUS, gap = 16) => crowdAt(items, x, y, radius, gap),
     /** The tails of 30 days, all of them in one stroke. The bottle that is selected has its plot instead. */

@@ -3,7 +3,8 @@
 Bottles at sea, at `/drift/`. Anyone can drop one into the ocean on a chart of the world, and the real
 currents carry it from then on, hour by hour, for as long as it floats. Each has its own page with where
 it has been, a log of the trip, and where it is expected to go in the next week. They join a fleet of
-about a hundred that has been at sea since January 1, 2022.
+a hundred that was dropped on January 1, 2022. Most of those have washed ashore since, and the chart shows
+where.
 
 The bottles are imaginary, the water is not: every step is taken with the current that the ocean model of
 Météo-France has for that place and hour, with tides and waves.
@@ -121,9 +122,11 @@ Both have the currents in steps of 0.05 m/s.
 
 ### DRIFT-11
 The page is a chart of the world in the colors of nautical charts: buff land, white and pale blue water,
-magenta for what is added to it, names of seas in italics. It can be moved, zoomed with the wheel, two
-fingers, and buttons, and goes around the world without an edge. Coasts get finer as it is zoomed, from
-Natural Earth at 1:110m, 1:50m, and 1:10m, the last in tiles that are loaded when they are needed.
+magenta for what is added to it, names of seas in italics, and a scale of degrees around the edge. It can be
+moved, zoomed with the wheel, two fingers, two presses, buttons, and keys, and goes around the world without
+an edge. Coasts get finer as it is zoomed, from Natural Earth at 1:110m, 1:50m, and 1:10m, the last in tiles
+that are loaded when they are needed. The name of a sea is written whole, inside that sea, and never under a
+panel or across the edge of the window.
 
 ### DRIFT-12
 Fine moving streaks show how the water flows today: NOAA CoastWatch's daily surface currents from
@@ -132,41 +135,59 @@ somebody visits, takes at every fourth cell, and serves. The key says that they 
 only, without tides. They can be turned off, and are still with reduced motion.
 
 ### DRIFT-13
-Every bottle is a small bottle of its glass on the chart, those ashore pale. Pressing one opens its
-card: name, days at sea, how far it has come and how far it is from where it started, how fast it is now,
-the nearest land, the height of the waves, its trail on the chart, darker toward today, the week ahead as
-a dotted line, and its log.
+Every bottle is a small bottle of its glass on the chart, those ashore pale and lying down. Pressing one
+opens its card: name, days at sea, how far it has come and how far it is from where it was dropped, how fast
+it is now and which way, the height of the waves, the nearest land, and its log. Its trip is a magenta line
+on the chart, paler where it is older, with a tick at each first of the month, dates beside those that have
+room for one, and the week ahead as dots. The other bottles are faint until the card is closed. Where
+several bottles are under one press, a short list asks which one.
 
 ### DRIFT-14
 The log is written by the page from the positions: when and where it was dropped, each sea it came into
-(Natural Earth's marine areas), when it got into a fast current (over 1 m/s for 6 hours) and out of it, waves
-over 6 m, the closest it came to a town, crossing the equator or the date line, each 1000 km, and where it
-washed ashore. No more than one entry a day, and the most notable one first.
+(Natural Earth's marine areas; a sea that it left for less than 60 days is told only when it has been back for 30
+days, as `Came back into the Indian Ocean.`), fast currents (a day's way at 1 m/s or more for 3 days or longer, with
+days that are less than 5 apart told as one), waves of 6 m or more, towns it came near to (the closest for each
+within 60 days), crossing the equator or the date line, distances traveled (1,000, 5,000, 10,000 km, and each 10,000
+after that, or the same numbers of miles), and how it ended. There is one entry a day at most, the most notable one,
+no three of one kind come in a row, and the newest is on top. Pressing an entry shows its place on the chart.
 
 ### DRIFT-15
-`Play` shows the trip from its start at up to a month a second, on the chart, with the date and the log
-as it goes. For the whole fleet it starts on January 1, 2022. It can be paused and moved.
+`Play its trip` draws a trip from its start again, with the date and the log as it goes, a month in a second and
+never less than 8 seconds in all. `Play all trips` does it for the whole fleet from January 1, 2022, on the whole
+chart, with the number that are still at sea. Both can be paused, moved, and closed. With reduced motion they
+start paused and are moved by hand.
 
 ## Using it
 
 ### DRIFT-16
-The page has to be clear at once. It opens on the whole Atlantic with the fleet and one sentence that
-says what this is. The first thing to press is `Drop a bottle`. Then the page asks for a place (`Press the
-sea where you want to drop it`), shows the current there now in words and as an arrow (`The water here goes
-northeast at 1.2 km/h`), lets the visitor try other places, and has `Drop it here`. This preview is one
-call, or a few next to a coast, and a visitor gets 30 an hour; past that, or when there are no calls left,
-the place can still be used without it. After dropping, the page draws where the week ahead is expected to take the
-bottle and says what happens next: `It moves once an hour. Come back tomorrow and see how far it got.` A
-place on land or too near to it says so and offers the nearest one that works.
+The page has to be clear at once. It opens on the North Atlantic, where a bottle that went far has a ring, its
+name, and its trip. A panel at the left says what this is: `On January 1, 2022, 100 imaginary bottles were
+dropped into the oceans. The real currents have carried them since, hour by hour, and 26 are still at sea.`
+Under it are `Drop a bottle`, which is the main button, `Play all trips`, `All bottles`, and `About this`.
+Everything that is opened comes up in one place, at the right, or from the bottom on a phone, one at a time.
+
+`Drop a bottle` asks for one thing first: `Press the sea where you want to drop it.` Then the card shows the
+current there in words (`The water here goes northeast at 1.2 km/h now.`) and as an arrow on the chart, a
+glass and a name that can be changed, and `Drop it here`. Pressing another place tries that one. This preview
+is one call, or a few next to a coast, and a visitor gets 30 an hour; past that, or when there are no calls
+left, the place can still be used without it. A place on land or too near to it says so and offers the
+nearest one that works. After dropping, the page draws where the week ahead is expected to take the bottle
+and says what happens next: `It moves once an hour. Come back tomorrow and see how far it got.`
+
+Somebody who comes back finds their own bottles in the first panel, with how far each one went since their last
+visit, and the ring is around the last one that they dropped.
 
 ### DRIFT-17
-A list has all bottles, those at sea first, by distance traveled, days at sea, or nearness to a place, with
-`Yours` on top. It is the way for keyboards and screen readers, and everything on the chart can be done
-from it. A bottle can be dropped by coordinates or from a list of coasts too.
+A list has all bottles, `Yours` first, then those at sea, then those ashore, by distance traveled, days at sea, or
+nearness to the middle of the chart. It is the way for keyboards and screen readers, and everything on the
+chart can be done from it. A bottle can be dropped by coordinates or from a list of coasts too.
 
 ### DRIFT-18
 It works from 320 px wide, and on a phone the card is a sheet at the bottom that leaves the chart in
-view. Text is at 4.5:1 or better.
+view and can be pulled up. The bottle that is shown and the place where it was dropped are never under a panel,
+the buttons, or the scale. Text is at 4.5:1 or better. Distances, speeds, and waves are in miles and feet where the browser's
+language is American English and in kilometers and meters elsewhere. A switch in the notes changes it, and
+the browser remembers that.
 
 ## Tests
 

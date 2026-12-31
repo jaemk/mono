@@ -1,8 +1,8 @@
-// What the page takes from the sea: when to ask again, the sentence, the bottle to show, the api calls.
+// What the page takes from the sea: when to ask again, the bottle to show, the api calls.
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FIVE_MINUTES, OPENING, api, bestTraveled, nextRefresh, openingFor, seaSentence } from "../../../static/drift/sea.js";
+import { FIVE_MINUTES, OPENING, api, bestTraveled, nextRefresh, openingFor } from "../../../static/drift/sea.js";
 
 test("the sea is asked again in 5 minutes, or at five past the hour when that comes first", () => {
   const hour = Date.UTC(2026, 11, 31, 10);
@@ -12,13 +12,6 @@ test("the sea is asked again in 5 minutes, or at five past the hour when that co
   assert.equal(nextRefresh(hour + 1 * 60_000), hour + 5 * 60_000);
   assert.equal(nextRefresh(hour + 5 * 60_000), hour + 10 * 60_000);
   assert.equal(FIVE_MINUTES, 300_000);
-});
-
-test("the sentence has the number, with a comma over a thousand, and one or none", () => {
-  assert.equal(seaSentence(70), "70 bottles are at sea now.");
-  assert.equal(seaSentence(1), "1 bottle is at sea now.");
-  assert.equal(seaSentence(0), "No bottles are at sea now.");
-  assert.equal(seaSentence(1234), "1,234 bottles are at sea now.");
 });
 
 test("the bottle to show is the one at sea that went furthest in the box, else anywhere", () => {

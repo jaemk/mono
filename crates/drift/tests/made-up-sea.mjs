@@ -1,6 +1,7 @@
 // A made up sea for the browser tests of the page: 100 bottles (ids 1 to 100, those of the fleet) with
-// random walks of 5 years from a fixed seed, in the currents of a few gyres and a jet off Cape Cod.
-// 70 are at sea now and 30 are ashore. It answers like the server does: `sea()` is /api/sea,
+// random walks of 5 years from a fixed seed, in the currents of a few gyres and a jet off Cape Cod, and
+// two of a visitor's (1001, 1002). 26 of the fleet are at sea now and 74 are ashore, as the real one
+// is after five years. It answers like the server does: `sea()` is /api/sea,
 // `detail(id)` is /api/bottles/ID, `flow()` is /api/flow, and `words()` is /api/words.
 //
 // Usage: const sea = madeUpSea({ now: 1798700000 }); sea.sea(); sea.detail(7);
@@ -109,7 +110,16 @@ const distanceKm = (a, b) => {
   return Math.hypot(dlon * Math.cos((a[0] * Math.PI) / 180), b[0] - a[0]) * KM_PER_DEGREE;
 };
 
-/** 100 bottles, 70 at sea and 30 ashore, at `now` (seconds since 1970). */
+/** The hour of January 1, 2022 at 00:00 UTC, when the fleet was dropped. */
+export const FLEET_HOUR = 455_832;
+/** The visitors' bottles that the made up sea has besides the fleet. */
+export const VISITORS = [1001, 1002];
+
+/**
+ * 100 bottles dropped on January 1, 2022, of which 26 are at sea at `now` (seconds since 1970) and 74
+ * ashore, the last of them ended some time since. Two of a visitor's: 1001 at sea, dropped 20 days ago,
+ * and 1002, ashore for 4 days.
+ */
 export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
   const land = loadLand();
   const rng = mulberry(seed);
@@ -118,28 +128,40 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
   const random = (lo, hi) => lo + rng() * (hi - lo);
 
   for (let id = 1; id <= 100; id++) {
-    const wantAshore = id % 10 >= 7; // 3 of each 10
-    for (let tries = 0; tries < 4000; tries++) {
+    const atSea = id === 1 || id % 4 === 2; // 26 of 100
+    for (let tries = 0; tries < 6000; tries++) {
       // a third of them start in the North Atlantic, where the page opens
-      const atlantic = id % 3 === 0;
+      const atlantic = id % 3 === 0 || (atSea && id % 8 === 2);
       const [lat, lon] = atlantic ? [random(27, 48), random(-70, -15)] : [random(-55, 62), random(-180, 180)];
       if (isLand(land, lat, lon) || nearestLand(land, lat, lon, 150)) continue;
-      const days = wantAshore ? Math.floor(random(40, DAYS)) : Math.floor(random(30, DAYS));
+      const days = atSea ? DAYS : Math.floor(random(40, DAYS));
       const { places, ashore } = walk(land, rng, lat, lon, days);
-      if (ashore !== wantAshore) continue;
-      byId.set(id, bottleFrom(id, places, ashore));
+      if (ashore === atSea) continue;
+      const firstHour = FLEET_HOUR;
+      byId.set(id, bottleFrom(id, places, ashore, firstHour, ashore ? firstHour + (places.length - 1) * 24 : hourNow));
       break;
     }
     if (!byId.has(id)) throw new Error(`no walk for bottle ${id}`);
   }
 
-  /** Where a bottle came to, with the hour of each place; ashore ones ended some days before now. */
-  function bottleFrom(id, places, ashore) {
-    const days = places.length - 1;
-    // a bottle that came ashore did so some days before now, at least 3
-    const endedDaysAgo = ashore ? Math.floor(random(3, Math.max(4, DAYS - days))) : 0;
-    const lastHour = hourNow - endedDaysAgo * 24;
-    const firstHour = lastHour - days * 24;
+  // a visitor's bottles: one at sea since 20 days, one that came ashore 4 days ago after 30
+  for (const [id, atSea] of [[1001, true], [1002, false]]) {
+    for (let tries = 0; tries < 6000; tries++) {
+      const [lat, lon] = atSea ? [random(30, 45), random(-68, -40)] : [random(36, 42), random(-74, -66)];
+      if (isLand(land, lat, lon) || nearestLand(land, lat, lon, atSea ? 150 : 5)) continue;
+      const { places, ashore } = walk(land, rng, lat, lon, atSea ? 20 : 60);
+      if (ashore === atSea || (!atSea && places.length < 12)) continue;
+      const lastHour = atSea ? hourNow : hourNow - 4 * 24;
+      const b = bottleFrom(id, places, ashore, lastHour - (places.length - 1) * 24, lastHour);
+      b.fromPlace = "8 km from Charlestown, Rhode Island";
+      byId.set(id, b);
+      break;
+    }
+    if (!byId.has(id)) throw new Error(`no walk for bottle ${id}`);
+  }
+
+  /** A bottle from the places of its walk, one for each day from `firstHour` to `lastHour`. */
+  function bottleFrom(id, places, ashore, firstHour, lastHour) {
     let km = 0;
     for (let i = 1; i < places.length; i++) km += distanceKm(places[i - 1], places[i]);
     const [lat, lon] = places[places.length - 1];
@@ -156,6 +178,7 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
       lon: Math.round(lon * 1e4) / 1e4,
       crest: rng() < 0.4 ? Math.round(random(6, 9) * 10) / 10 : null,
       town: TOWNS[Math.floor(rng() * TOWNS.length)],
+      fromPlace: null,
     };
   }
 
@@ -230,6 +253,11 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
         })),
       };
     },
+    /** The answer of /api/bottles/ID/forecast: a new forecast, made at `now`. */
+    forecast(id) {
+      const f = byId.has(id) ? forecastOf(byId.get(id)) : null;
+      return f && { ...f, made: now };
+    },
     /** The answer of /api/bottles/ID, or null for a number that nobody has. */
     detail(id) {
       const b = byId.get(id);
@@ -243,7 +271,7 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
         state: b.state,
         dropped: b.firstHour * HOUR,
         from: b.places[0],
-        from_place: null,
+        from_place: b.fromPlace,
         lat: b.lat,
         lon: b.lon,
         hour: b.lastHour,
@@ -253,7 +281,8 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
         place: b.state === "sea" ? `Near ${b.town}` : `4 km from ${b.town}`,
         current: c ? { u: c[0], v: c[1], wave: 1.8 } : null,
         track: trackOf(b),
-        passed: [],
+        // two passes of one town 20 days apart (one of them the closer), and one of another, each in the last 120 days
+        passed: b.places.length > 150 ? [[b.lastHour - 24 * 100, 31, b.town], [b.lastHour - 24 * 80, 18, b.town], [b.lastHour - 24 * 50, 44, "Horta, Portugal"]] : [],
         waves: b.crest ? [[b.firstHour + 24 * 40, b.crest]] : [],
         forecast: forecastOf(b),
         land: near ? { km: Math.round(near.km * 10) / 10, bearing: 90 } : null,

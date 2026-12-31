@@ -27,6 +27,14 @@ const state = {
   failing: 0,
   /** The paths that the page asked for since it was opened. */
   asked: [],
+  /** Numbers of bottles whose page answers 500. */
+  failingBottles: new Set(),
+  /** Parts of an answer to change, for a bottle: { 7: { state: "stuck" } }, in /api/sea and /api/bottles/ID. */
+  patch: {},
+  /** Whether /api/bottles/ID answers without its forecast, how long the forecast takes (ms), and whether it fails. */
+  noForecast: false,
+  forecastDelay: 0,
+  failForecast: false,
 };
 
 async function start() {
@@ -41,16 +49,27 @@ async function start() {
       response.end(JSON.stringify(body));
     };
     if (path === "/api/sea") {
-      return state.failing ? json(state.failing, { error: "The sea is being read." }) : json(200, state.sea.sea());
+      if (state.failing) return json(state.failing, { error: "The sea is being read." });
+      const answer = state.sea.sea();
+      answer.bottles = answer.bottles.map((b) => ({ ...b, ...state.patch[b.id] }));
+      return json(200, answer);
     }
     if (path === "/api/flow") {
       response.writeHead(200, { "content-type": "application/octet-stream", "x-flow-date": "2026-12-31" });
       return response.end(state.flow);
     }
-    const id = /^\/api\/bottles\/(\d+)$/.exec(path)?.[1];
-    if (id) {
-      const detail = state.sea.detail(Number(id));
-      return detail ? json(200, detail) : json(404, { error: "Nobody has that bottle." });
+    const asked = /^\/api\/bottles\/(\d+)(\/forecast)?$/.exec(path);
+    if (asked) {
+      const id = Number(asked[1]);
+      if (state.failingBottles.has(id)) return json(500, { error: "That bottle can't be read right now." });
+      const detail = state.sea.detail(id);
+      if (!detail) return json(404, { error: "There is no bottle with that number." });
+      if (asked[2]) {
+        if (state.forecastDelay) await new Promise((done) => setTimeout(done, state.forecastDelay));
+        if (state.failForecast) return json(503, { error: "No forecast right now." });
+        return json(200, { forecast: state.sea.forecast?.(id) ?? detail.forecast });
+      }
+      return json(200, { ...detail, ...state.patch[id], forecast: state.noForecast ? null : detail.forecast });
     }
     if (path === "/api/words") return json(200, state.sea.words());
     const file = join(WEB, path === "/" ? "index.html" : path);
@@ -107,6 +126,11 @@ async function visit([width, height], use, { reduced = true, shot = "", failing 
     { ms: state.sea.now * 1000, slow },
   );
   state.failing = failing;
+  state.failingBottles = new Set();
+  state.patch = {};
+  state.noForecast = false;
+  state.forecastDelay = 0;
+  state.failForecast = false;
   state.asked = [];
   await before?.(page);
   try {
@@ -124,15 +148,19 @@ async function visit([width, height], use, { reduced = true, shot = "", failing 
   }
 }
 
-/** The bottles that are in view and not near the edge, from the page: [{ id, x, y }]. */
+/** The bottles that are in view, not near the edge and not under a panel or button, from the page: [{ id, x, y }]. */
 const inView = (page, margin = 60) =>
   page.evaluate((m) => {
     const d = window.drift;
+    const open = (i) => document.elementFromPoint(i.x, i.y)?.closest("#chart");
     return d.bottles.items
-      .filter((i) => i.x > m && i.y > m && i.x < d.chart.width - m && i.y < d.chart.height - m)
+      .filter((i) => i.x > m && i.y > m && i.x < d.chart.width - m && i.y < d.chart.height - m && open(i))
       .map((i) => ({ id: i.bottle.id, x: i.x, y: i.y, state: i.bottle.state }));
   }, margin);
 
+/** The text of an element, with common spaces: the page keeps a number and its unit together with other ones. */
+const said = async (locator) => (await locator.innerText()).replaceAll("\u00a0", " ");
+
 const SIZES = { desktop: [1280, 800], phone: [390, 844], landscape: [844, 390], small: [320, 600] };
 
-module.exports = { SIZES, WEB, inView, start, state, stop, visit };
+module.exports = { SIZES, WEB, inView, said, start, state, stop, visit };

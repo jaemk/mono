@@ -14,12 +14,6 @@ export function nextRefresh(nowMs) {
   return Math.min(nowMs + FIVE_MINUTES, past);
 }
 
-/** `71 bottles are at sea now.` */
-export function seaSentence(count) {
-  if (count === 0) return "No bottles are at sea now.";
-  return count === 1 ? "1 bottle is at sea now." : `${count.toLocaleString("en-US")} bottles are at sea now.`;
-}
-
 /** The bottle that went furthest among those at sea in a box, or among all of them when none is in it. */
 export function bestTraveled(list, box = OPENING) {
   const inside = (b) => b.lat >= box.south && b.lat <= box.north && b.lon >= box.west && b.lon <= box.east;

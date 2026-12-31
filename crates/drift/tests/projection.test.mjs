@@ -9,6 +9,7 @@ import {
   centerView,
   chooseSteps,
   clampView,
+  clearView,
   copiesFor,
   fitView,
   formatDegrees,
@@ -84,6 +85,54 @@ test("the view cannot leave 72 S to 78 N, and keeps its longitude in [0, 1)", ()
   const west = clampView({ cx: -0.25, cy: 0.5, zoom: 4 }, W, H);
   near(west.cx, 0.75);
   assert.ok(clampView({ cx: 0, cy: 0.5, zoom: 40 }, W, H).zoom <= 13);
+});
+
+test("under a sheet at the bottom the chart goes on, so that its southern end comes up to the sheet's top", () => {
+  const sheet = 270;
+  const south = clampView(viewAt(-84, 0, 3), 390, 600, sheet);
+  near(fromScreen(south, 390, 600, 195, 600 - sheet).lat, MIN_LAT, 1e-6);
+  // a trip far in the south is shown whole above the sheet
+  const box = { south: -58, north: -40, west: 30, east: 120 };
+  const view = fitView(box, 390, 600, { bottom: sheet + 8, sheet }, { padding: 30 });
+  const [, y] = toScreen(view, 390, 600, box.south, 75);
+  assert.ok(y <= 600 - sheet - 8 - 30 + 1e-6, `${y}`);
+  const [, center] = toScreen(centerView(-55, 75, 3, 390, 600, { bottom: sheet, sheet }), 390, 600, -55, 75);
+  near(center, (600 - sheet) / 2, 1e-6);
+  // the smallest zoom shows all latitudes above the sheet
+  const whole = clampView({ cx: 0.5, cy: 0.5, zoom: 0 }, 390, 600, sheet);
+  near(fromScreen(whole, 390, 600, 195, 0).lat, MAX_LAT, 1e-6);
+  near(fromScreen(whole, 390, 600, 195, 600 - sheet).lat, MIN_LAT, 1e-6);
+  // without a sheet the chart ends at the lower edge
+  assert.ok(toScreen(fitView(box, 390, 600, { bottom: sheet + 8 }, { padding: 30 }), 390, 600, box.south, 75)[1] > 600 - sheet);
+});
+
+test("a fitted trip has its bottle out from under the buttons", () => {
+  const zoom = { x0: 30, y0: 260, x1: 72, y1: 344 };
+  const corner = { x0: 640, y0: 300, x1: 770, y1: 370 };
+  const box = { south: 20, north: 40, west: -75, east: -45 };
+  const free = { right: 0 };
+  const hidden = ([x, y], c) => x > c.x0 - 25 && x < c.x1 + 25 && y > c.y0 - 25 && y < c.y1 + 25;
+  // the plain view has the lower corners of the box near the buttons
+  for (const place of [[20, -75], [20, -45], [30, -60]]) {
+    const view = clearView(box, [place], [zoom, corner], 800, 390, free, { padding: 20 });
+    const at = toScreen(view, 800, 390, ...place);
+    assert.ok(![zoom, corner].some((c) => hidden(at, c)), `${place}: ${at}`);
+    assert.ok(at[0] > 0 && at[0] < 800 && at[1] > 0 && at[1] < 390);
+  }
+  // a trip that is too wide for the window has its bottle in view, at either end
+  const wide = { south: -40, north: 10, west: -100, east: 160 };
+  for (const place of [[-40, 160], [10, -100]]) {
+    const [x] = toScreen(clearView(wide, [place], [], 390, 600), 390, 600, ...place);
+    assert.ok(x >= 28 - 1e-6 && x <= 390 - 28 + 1e-6, `${place}: ${x}`);
+  }
+  // near the southern end the only way out is to the side, up to the very edge of the buttons
+  const antarctic = { south: -65.6, north: -43.6, west: -170.1, east: -63.7 };
+  const scale = { x0: 208, y0: 394, x1: 378, y1: 446 };
+  const [px] = toScreen(clearView(antarctic, [[-65.3, -63.7]], [scale], 390, 844, { bottom: 388, sheet: 368 }, { padding: 48 }), 390, 844, -65.3, -63.7);
+  assert.ok(px > 28 && px <= scale.x0 - 28, `${px}`);
+  // it is the plain view when nothing is in the way
+  assert.deepEqual(clearView(box, [[40, -60]], [zoom, corner], 800, 390, free, { padding: 20 }), fitView(box, 800, 390, free, { padding: 20 }));
+  assert.deepEqual(clearView(box, [[20, -75]], [], 800, 390, free, { padding: 20 }), fitView(box, 800, 390, free, { padding: 20 }));
 });
 
 test("zooming keeps the place under the pointer where it is", () => {

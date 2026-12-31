@@ -19,6 +19,7 @@ import {
   centerView,
   clamp,
   clampView,
+  clearView,
   fitView,
   fromScreen,
   kmPerPixel,
@@ -60,7 +61,7 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
 
   let [w, h, dpr, mx, my] = [0, 0, 1, 0, 0];
   let view = { cx: 0.37, cy: 0.35, zoom: 2 };
-  let insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  let insets = { top: 0, right: 0, bottom: 0, left: 0, sheet: 0 };
   let picker = null;
   let drawn = null;
   let names = [];
@@ -125,7 +126,7 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
     store,
     toScreen: (lat, lon) => toScreen(view, w, h, lat, lon),
     fromScreen: (x, y) => fromScreen(view, w, h, x, y),
-    minZoom: () => minZoomFor(h),
+    minZoom: () => minZoomFor(h - insets.sheet),
     maxZoom: MAX_ZOOM,
     /**
      * Calls `fn(ctx, chart, ms)` in each frame on the layer "water" (under the land), "trail"
@@ -150,9 +151,19 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
       dirty = true;
       wake();
     },
-    /** The part of the window that panels cover: where the chart does not put what it shows. */
+    /**
+     * The part of the window that panels cover: where the chart does not put what it shows. `sheet` is
+     * the height of a panel that covers the bottom from side to side, which the chart may go on under.
+     */
     setInsets(next) {
-      insets = { top: 0, right: 0, bottom: 0, left: 0, ...next };
+      const before = insets;
+      insets = { top: 0, right: 0, bottom: 0, left: 0, sheet: 0, ...next };
+      if (glide || pointers.size > 0) return;
+      const kept = clampView(view, w, h, insets.sheet);
+      if (Math.abs(kept.cy - view.cy) + Math.abs(kept.zoom - view.zoom) < 1e-9) return;
+      // a sheet has gone that the chart went on under: what was in the middle above it stays in the middle
+      const place = fromScreen(view, w, h, (before.left + w - before.right) / 2, (before.top + h - before.bottom) / 2);
+      chart.glideTo(centerView(place.lat, place.lon, kept.zoom, w, h, insets), 260);
     },
     /** The parts of the window that panels cover, as they were when the land was last drawn. */
     get covered() {
@@ -179,12 +190,12 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
     },
     setView(next) {
       glide = zoomAnim = inertia = null;
-      view = clampView(next, w, h);
+      view = clampView(next, w, h, insets.sheet);
       wake();
     },
     /** Moves to a view, with a glide of `ms` (none when the motion is reduced). */
     glideTo(next, ms = 800) {
-      const to = clampView(next, w, h);
+      const to = clampView(next, w, h, insets.sheet);
       zoomAnim = inertia = null;
       if (reduced || ms <= 0) return chart.setView(to);
       const from = { ...view };
@@ -207,17 +218,21 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
     show(lat, lon, { zoom = view.zoom, insets: use = insets, ms = 700 } = {}) {
       chart.glideTo(centerView(lat, lon, zoom, w, h, use), ms);
     },
+    /** Shows a box like `fitBox`, with some places in it clear of the buttons that stand on the chart (see `clearView`). */
+    fitClear(box, places, controls, { insets: use = insets, padding = 32, maxZoom = 9, ms = 800 } = {}) {
+      chart.glideTo(clearView(box, places, controls, w, h, use, { padding, maxZoom }), ms);
+    },
     zoomBy(dz, x = w / 2, y = h / 2) {
       const from = zoomAnim ? zoomAnim.to : view.zoom;
-      const to = clamp(from + dz, minZoomFor(h), MAX_ZOOM);
+      const to = clamp(from + dz, chart.minZoom(), MAX_ZOOM);
       glide = inertia = null;
-      if (reduced) return chart.setView(zoomAbout(view, w, h, x, y, to));
+      if (reduced) return chart.setView(zoomAbout(view, w, h, x, y, to, insets.sheet));
       zoomAnim = { from: view.zoom, to, t0: Date.now(), ms: 240, x, y };
       wake();
     },
     /** Moves the view by pixels: positive dx looks further east, positive dy further south. */
     panBy(dx, dy) {
-      const to = panPixels(view, w, h, -dx, -dy);
+      const to = panPixels(view, w, h, -dx, -dy, insets.sheet);
       chart.glideTo(to, 220);
     },
     /** The scale of kilometers at the middle of the window: { km, px, text }. */
@@ -259,7 +274,7 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
     ctx.trail.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.top.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.scale.setTransform(dpr, 0, 0, dpr, 0, 0);
-    view = clampView(view, w, h);
+    view = clampView(view, w, h, insets.sheet);
     drawn = null;
     landDirty = true;
     shown = null;
@@ -286,18 +301,19 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
         { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, zoom: from.zoom + (to.zoom - from.zoom) * e - glide.arc * 4 * t * (1 - t) },
         w,
         h,
+        insets.sheet,
       );
       if (t >= 1) glide = null;
       busy = true;
     }
     if (zoomAnim) {
       const t = clamp((ms - zoomAnim.t0) / zoomAnim.ms, 0, 1);
-      view = zoomAbout(view, w, h, zoomAnim.x, zoomAnim.y, zoomAnim.from + (zoomAnim.to - zoomAnim.from) * easeOut(t));
+      view = zoomAbout(view, w, h, zoomAnim.x, zoomAnim.y, zoomAnim.from + (zoomAnim.to - zoomAnim.from) * easeOut(t), insets.sheet);
       if (t >= 1) zoomAnim = null;
       busy = true;
     }
     if (inertia) {
-      view = panPixels(view, w, h, inertia.vx * dt, inertia.vy * dt);
+      view = panPixels(view, w, h, inertia.vx * dt, inertia.vy * dt, insets.sheet);
       const keep = Math.exp(-dt / 320);
       inertia.vx *= keep;
       inertia.vy *= keep;
@@ -475,7 +491,7 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
       const slop = p.type === "mouse" ? 4 : 8;
       if (!drag.moved && Math.hypot(x - p.x0, y - p.y0) < slop) return;
       drag.moved = true;
-      view = panPixels(view, w, h, x - p.x, y - p.y);
+      view = panPixels(view, w, h, x - p.x, y - p.y, insets.sheet);
       drag.samples.push({ x, y, t: e.timeStamp });
       if (drag.samples.length > 8) drag.samples.shift();
     } else if (pointers.size === 2) {
@@ -485,8 +501,8 @@ export function createChart(root, { store = new LandStore(), reduced = false, wa
       p.y = y;
       const after = { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       drag.moved = drag.pinched = true;
-      view = panPixels(view, w, h, after.x - before.x, after.y - before.y);
-      if (before.d > 10) view = zoomAbout(view, w, h, after.x, after.y, view.zoom + Math.log2(after.d / before.d));
+      view = panPixels(view, w, h, after.x - before.x, after.y - before.y, insets.sheet);
+      if (before.d > 10) view = zoomAbout(view, w, h, after.x, after.y, view.zoom + Math.log2(after.d / before.d), insets.sheet);
     }
     p.x = x;
     p.y = y;

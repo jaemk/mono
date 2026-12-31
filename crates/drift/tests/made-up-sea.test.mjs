@@ -4,22 +4,40 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { decodeTail } from "../../../static/drift/bottles.js";
 import { parseFlow, flowAt } from "../../../static/drift/water.js";
-import { DAYS, madeUpSea } from "./made-up-sea.mjs";
+import { DAYS, FLEET_HOUR, VISITORS, madeUpSea } from "./made-up-sea.mjs";
 
 const sea = madeUpSea();
 
-test("there are 70 bottles at sea and 30 ashore, of numbers 1 to 100", () => {
+test("the fleet has 26 at sea and 74 ashore, numbered 1 to 100, and a visitor has two", () => {
   const list = sea.sea().bottles;
-  assert.equal(list.length, 100);
-  assert.equal(list.filter((b) => b.state === "sea").length, 70);
-  assert.equal(list.filter((b) => b.state === "ashore").length, 30);
-  assert.equal(sea.atSea(), 70);
-  assert.deepEqual(sea.ids, Array.from({ length: 100 }, (_, i) => i + 1));
+  const fleet = list.filter((b) => b.id <= 100);
+  assert.equal(fleet.length, 100);
+  assert.equal(fleet.filter((b) => b.state === "sea").length, 26);
+  assert.equal(fleet.filter((b) => b.state === "ashore").length, 74);
+  assert.deepEqual(sea.ids, [...Array.from({ length: 100 }, (_, i) => i + 1), ...VISITORS]);
+  assert.equal(sea.atSea(), 27);
+  assert.equal(list.find((b) => b.id === 1001).state, "sea");
+  assert.equal(list.find((b) => b.id === 1002).state, "ashore");
+});
+
+test("the fleet was dropped on January 1, 2022, and the ashore ones ended some time since", () => {
+  for (const b of sea.sea().bottles.filter((x) => x.id <= 100)) {
+    assert.equal(b.dropped, FLEET_HOUR * 3600);
+    assert.equal(b.dropped, Date.UTC(2022, 0, 1) / 1000);
+    if (b.state === "ashore") assert.ok(b.ended > b.dropped && b.ended <= sea.now, `bottle ${b.id}`);
+  }
+});
+
+test("the visitor's bottles are 20 days old and four days ashore", () => {
+  const [at, ashore] = VISITORS.map((id) => sea.sea().bottles.find((b) => b.id === id));
+  assert.equal(Math.round((sea.now - at.dropped) / 86400), 20);
+  assert.equal(Math.floor((sea.now - ashore.ended) / 86400), 4);
+  assert.equal(sea.detail(1001).from_place, "8 km from Charlestown, Rhode Island");
 });
 
 test("some bottles at sea are in the North Atlantic, where the page opens", () => {
   const inside = sea.sea().bottles.filter((b) => b.state === "sea" && b.lat > 26 && b.lat < 50 && b.lon > -74 && b.lon < -6);
-  assert.ok(inside.length >= 8, `${inside.length}`);
+  assert.ok(inside.length >= 5, `${inside.length}`);
 });
 
 test("the same seed gives the same sea, another seed another", () => {

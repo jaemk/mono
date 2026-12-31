@@ -12,6 +12,8 @@ export const MAX_ZOOM = 13;
 /** The circumference of the earth in km, as the server (6371 km radius) has it. */
 export const EARTH_KM = 40030.17;
 const LIMIT = 85.0511287798;
+/** How far a place stays from a control, in pixels: the ring around a bottle, and a little. */
+const CLEAR = 28;
 
 export const rad = (degrees) => (degrees * Math.PI) / 180;
 export const deg = (radians) => (radians * 180) / Math.PI;
@@ -40,12 +42,16 @@ export function minZoomFor(height) {
 
 export const viewAt = (lat, lon, zoom) => ({ cx: worldX(lon), cy: worldY(lat), zoom });
 
-/** The view kept inside the zoom limits and the latitudes, with cx in [0, 1). */
-export function clampView(view, w, h) {
-  const zoom = clamp(view.zoom, minZoomFor(h), MAX_ZOOM);
+/**
+ * The view kept inside the zoom limits and the latitudes, with cx in [0, 1). `sheet` is the height of
+ * a panel that covers the bottom of the window from side to side: the limits are those of the window
+ * above it.
+ */
+export function clampView(view, w, h, sheet = 0) {
+  const zoom = clamp(view.zoom, minZoomFor(h - sheet), MAX_ZOOM);
   const half = h / 2 / sizeAt(zoom);
   const lo = worldY(MAX_LAT) + half;
-  const hi = worldY(MIN_LAT) - half;
+  const hi = worldY(MIN_LAT) - half + sheet / sizeAt(zoom);
   const cy = lo > hi ? (lo + hi) / 2 : clamp(view.cy, lo, hi);
   return { cx: view.cx - Math.floor(view.cx), cy, zoom };
 }
@@ -68,17 +74,17 @@ export function fromScreen(view, w, h, x, y) {
 }
 
 /** The view with the place under (px, py) kept there at the new zoom. */
-export function zoomAbout(view, w, h, px, py, zoom) {
-  const z = clamp(zoom, minZoomFor(h), MAX_ZOOM);
+export function zoomAbout(view, w, h, px, py, zoom, sheet = 0) {
+  const z = clamp(zoom, minZoomFor(h - sheet), MAX_ZOOM);
   const [s0, s1] = [sizeAt(view.zoom), sizeAt(z)];
   const wx = view.cx + (px - w / 2) / s0;
   const wy = view.cy + (py - h / 2) / s0;
-  return clampView({ cx: wx - (px - w / 2) / s1, cy: wy - (py - h / 2) / s1, zoom: z }, w, h);
+  return clampView({ cx: wx - (px - w / 2) / s1, cy: wy - (py - h / 2) / s1, zoom: z }, w, h, sheet);
 }
 
-export function panPixels(view, w, h, dx, dy) {
+export function panPixels(view, w, h, dx, dy, sheet = 0) {
   const size = sizeAt(view.zoom);
-  return clampView({ ...view, cx: view.cx - dx / size, cy: view.cy - dy / size }, w, h);
+  return clampView({ ...view, cx: view.cx - dx / size, cy: view.cy - dy / size }, w, h, sheet);
 }
 
 /**
@@ -113,30 +119,62 @@ export function boxOf(points) {
 
 /**
  * The view that shows a box (west <= east, not wrapped) in the part of the window that the insets
- * { top, right, bottom, left } leave free, with `padding` pixels around it.
+ * { top, right, bottom, left, sheet } leave free, with `padding` pixels around it.
  */
 export function fitView(box, w, h, insets = {}, { padding = 32, maxZoom = 9 } = {}) {
-  const { top = 0, right = 0, bottom = 0, left = 0 } = insets;
+  const { top = 0, right = 0, bottom = 0, left = 0, sheet = 0 } = insets;
   const availW = Math.max(w - left - right - 2 * padding, 40);
   const availH = Math.max(h - top - bottom - 2 * padding, 40);
   const boxW = (box.east - box.west) / 360;
   const boxH = worldY(box.south) - worldY(box.north);
   const fit = Math.min(boxW > 0 ? availW / (boxW * TILE) : Infinity, boxH > 0 ? availH / (boxH * TILE) : Infinity);
-  const zoom = clamp(Number.isFinite(fit) ? Math.log2(fit) : maxZoom, minZoomFor(h), maxZoom);
+  const zoom = clamp(Number.isFinite(fit) ? Math.log2(fit) : maxZoom, minZoomFor(h - sheet), maxZoom);
   const size = sizeAt(zoom);
   const bx = (worldX(box.west) + worldX(box.east)) / 2;
   const by = (worldY(box.south) + worldY(box.north)) / 2;
   const [ax, ay] = [left + (w - left - right) / 2, top + (h - top - bottom) / 2];
-  return clampView({ cx: bx - (ax - w / 2) / size, cy: by - (ay - h / 2) / size, zoom }, w, h);
+  return clampView({ cx: bx - (ax - w / 2) / size, cy: by - (ay - h / 2) / size, zoom }, w, h, sheet);
+}
+
+/**
+ * The view of `fitView` that also keeps places [[lat, lon], ...] out from under the `controls`
+ * [{ x0, y0, x1, y1 }, ...] that stand in the free part: the closest one that does, with the room beside
+ * or above some of them left empty, or the plain one when none does. The first place is in view also
+ * when the box is too wide for the window.
+ */
+export function clearView(box, places, controls, w, h, insets = {}, options = {}) {
+  const { right = 0, bottom = 0, left = 0, sheet = 0 } = insets;
+  const beside = (c) => (c.x0 + c.x1 < w - right + left ? { left: Math.max(left, c.x1) } : { right: Math.max(right, w - c.x0) });
+  const above = (c) => ({ bottom: Math.max(bottom, h - c.y0) });
+  const tries = [{}, ...controls.map(beside), Object.assign({}, ...controls.map(beside)), ...controls.map(above)];
+  const top = Math.min(...controls.map((c) => c.y0));
+  if (controls.length) tries.push({ bottom: Math.max(bottom, h - top) });
+  const isClear = (view) =>
+    places.every(([lat, lon]) => {
+      const [x, y] = toScreen(view, w, h, lat, lon);
+      return controls.every((c) => x < c.x0 - CLEAR || x > c.x1 + CLEAR || y < c.y0 - CLEAR || y > c.y1 + CLEAR);
+    });
+  const hold = (view, free) => {
+    if (!places.length) return view;
+    const [x] = toScreen(view, w, h, ...places[0]);
+    // a pixel more than what is asked for below, which rounding would miss
+    const to = clamp(x, (free.left ?? 0) + CLEAR + 1, w - (free.right ?? 0) - CLEAR - 1);
+    return to === x ? view : panPixels(view, w, h, to - x, 0, sheet);
+  };
+  const views = tries.map((t) => {
+    const free = { ...insets, ...t };
+    return hold(fitView(box, w, h, free, options), free);
+  });
+  return views.filter(isClear).sort((a, b) => b.zoom - a.zoom)[0] ?? views[0];
 }
 
 /** The view with (lat, lon) in the middle of the part of the window that the insets leave free. */
 export function centerView(lat, lon, zoom, w, h, insets = {}) {
-  const { top = 0, right = 0, bottom = 0, left = 0 } = insets;
-  const z = clamp(zoom, minZoomFor(h), MAX_ZOOM);
+  const { top = 0, right = 0, bottom = 0, left = 0, sheet = 0 } = insets;
+  const z = clamp(zoom, minZoomFor(h - sheet), MAX_ZOOM);
   const size = sizeAt(z);
   const [ax, ay] = [left + (w - left - right) / 2, top + (h - top - bottom) / 2];
-  return clampView({ cx: worldX(lon) - (ax - w / 2) / size, cy: worldY(lat) - (ay - h / 2) / size, zoom: z }, w, h);
+  return clampView({ cx: worldX(lon) - (ax - w / 2) / size, cy: worldY(lat) - (ay - h / 2) / size, zoom: z }, w, h, sheet);
 }
 
 // ---- the scale of kilometers ----

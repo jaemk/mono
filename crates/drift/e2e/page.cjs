@@ -29,7 +29,7 @@ test("it opens on the North Atlantic and says how many bottles are at sea", asyn
   for (const size of [desktop, phone]) {
     await visit(size, async (page) => {
       assert.equal(await page.locator("h1").innerText(), "Drift");
-      assert.match(await page.locator("#sentence").innerText(), /^70 bottles are at sea now\. The real currents move them once an hour\.$/);
+      assert.match(await page.locator("#sentence").innerText(), /26 are still at sea/);
       const middle = await page.evaluate(() => {
         const d = window.drift.chart;
         return d.fromScreen(d.width / 2, d.height / 2);
@@ -63,10 +63,15 @@ test("a press on a bottle asks for its trip and draws it in magenta", async () =
     const list = (await inView(page)).filter((b) => b.state === "sea");
     assert.ok(list.length > 0, "a bottle at sea in view");
     // the one that nothing else is near, so that the press is on it alone
-    const alone = list.find((a) => list.every((b) => b === a || Math.hypot(a.x - b.x, a.y - b.y) > 60)) ?? list[0];
+    const everyone = await inView(page, -100);
+    const alone = list.find((a) => everyone.every((b) => b.id === a.id || Math.hypot(a.x - b.x, a.y - b.y) > 60));
+    assert.ok(alone, "a bottle with none near it");
     state.asked.length = 0;
     await page.mouse.click(alone.x, alone.y);
-    await page.waitForFunction((id) => window.drift.bottles.selected === id, alone.id);
+    await page.waitForFunction((id) => window.drift.bottles.selected === id, alone.id, { timeout: 5000 }).catch(async (error) => {
+      const now = await page.evaluate(() => ({ panel: window.drift.panels.name, selected: window.drift.bottles.selected }));
+      throw new Error(`${error.message} ${JSON.stringify([alone, now, state.asked])}`);
+    });
     assert.ok(state.asked.includes(`/api/bottles/${alone.id}`), state.asked.join(" "));
     assert.equal(await page.evaluate(() => window.drift.plot.active), true);
     await settle(page, 2500);
@@ -116,12 +121,18 @@ test("dragging moves the chart with the pointer, and it goes on a little after t
     const place = await page.evaluate(() => window.drift.chart.fromScreen(600, 400));
     await page.mouse.move(600, 400);
     await page.mouse.down();
-    for (let i = 1; i <= 8; i++) {
+    const where = () => page.evaluate(([la, lo]) => window.drift.chart.toScreen(la, lo), [place.lat, place.lon]);
+    for (let i = 1; i <= 4; i++) {
       await page.mouse.move(600 - i * 20, 400, { steps: 1 });
       await page.waitForTimeout(30);
     }
-    const held = await page.evaluate(([la, lo]) => window.drift.chart.toScreen(la, lo), [place.lat, place.lon]);
-    assert.ok(Math.abs(held[0] - 440) < 3 && Math.abs(held[1] - 400) < 3, JSON.stringify(held));
+    const held = await where();
+    assert.ok(Math.abs(held[0] - 520) < 3 && Math.abs(held[1] - 400) < 3, JSON.stringify(held));
+    // the release must follow the last move closely, for the speed of the hand to count
+    for (let i = 5; i <= 8; i++) {
+      await page.mouse.move(600 - i * 20, 400, { steps: 1 });
+      await page.waitForTimeout(30);
+    }
     await page.mouse.up();
     await settle(page, 1500);
     const after = await page.evaluate(([la, lo]) => window.drift.chart.toScreen(la, lo), [place.lat, place.lon]);
@@ -201,6 +212,9 @@ test("the streaks move with normal motion and stand still with reduced motion", 
     assert.ok(await page.evaluate(() => window.drift.water.ready && window.drift.water.count > 90));
   }, { reduced: false });
   await visit(desktop, async (page) => {
+    // the lines are placed once more when the view has settled
+    await page.waitForFunction(() => !window.drift.chart.moving);
+    await settle(page, 200);
     const a = await picture(page);
     await settle(page, 800);
     assert.equal(await picture(page), a);
@@ -288,7 +302,7 @@ test("when the sea can't be read the page says so and Try again asks once more",
     await page.locator("#retry").click();
     await page.locator("#problem").waitFor({ state: "hidden" });
     assert.ok(state.asked.includes("/api/sea"));
-    assert.match(await page.locator("#sentence").innerText(), /^70 bottles/);
+    assert.match(await page.locator("#sentence").innerText(), /26 are still at sea/);
   }, { failing: 503, expect: ["503"] });
 });
 
