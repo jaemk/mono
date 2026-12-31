@@ -1,8 +1,9 @@
 # Tidepool
 
-Simulated tide pools in Quonochontaug Pond, Rhode Island, in Monterey, California, on Oahu, Hawaii, and
-near Bar Harbor, Maine, the same for everyone who looks. Their tides are worked out from NOAA's for the
-sea there, and they have the weather and the water that were measured nearby. The page
+Simulated tide pools in Quonochontaug Pond, Rhode Island, in Monterey, California, on Oahu, Hawaii,
+near Bar Harbor, Maine, and in Porthleven, Cornwall (SIDE-13), the same for everyone who looks. Their
+tides are worked out from NOAA's for the sea there, or from what the gauge in Newlyn measured, and they
+have the weather and the water that were measured nearby. The page
 (`static/tidepool`) works all of it out by itself, with the simulation in `crates/tidepool-sim` as wasm.
 `crates/tidepool` serves it and what it goes by, which is in its own database (`TIDEPOOL_DATABASE_URL`,
 migrations in `migrations/tidepool`), used only when `TIDEPOOL_ENABLED=true`. Without it the page shows
@@ -80,8 +81,9 @@ five minutes before what they are about.
 
 ### SIDE-9
 Each place has a pool of its own, with its own tide, sky, rock, animals, readings, and rules. Quonnie's
-is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, Oahu's at `/tidepool/oahu/`, and Bar Harbor's
-at `/tidepool/bar-harbor/`, and each page leads to the others. The times on a page are by the clock of
+is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, Oahu's at `/tidepool/oahu/`, Bar Harbor's
+at `/tidepool/bar-harbor/`, and Porthleven's at `/tidepool/porthleven/`, and each page leads to the
+others. The times on a page are by the clock of
 its place, with the name of its time zone when the visitor's clock shows another time. A change for one
 place leaves the pools of the others as they were. The table `places` has the key of each, and
 `readings`, `rules`, and `checkpoints` refer to it.
@@ -167,3 +169,76 @@ The page of every pool links one web app manifest (`/tidepool/manifest.webmanife
 start url and scope `/tidepool/`, standalone display) with 192px, 512px, and maskable 512px icons, so the
 pools can be installed to a home screen or desktop as one app. It opens at Quonnie's, which leads to the
 others. There is no service worker.
+
+### SIDE-13
+The pool in Porthleven is in the wide shelf of slate northwest of the harbor, on the middle of a shore
+that is open to the swell of the Atlantic. What is measured there comes from others than in America:
+
+| | Where | From |
+|---|---|---|
+| weather | Culdrose airfield (EGDR), 3 miles east of it | the airfield's reports, from aviationweather.gov |
+| sea | the gauge in Newlyn (E72224), 10 miles west | the Environment Agency, environment.data.gov.uk |
+| waves, water | the buoy off Porthleven (107), a mile and a half out | the regional coastal monitoring programmes, coastalmonitoring.org |
+
+- When the buoy has measured none for three hours, both are from the one off Penzance (75), and the row
+  says so.
+- The airfield's reports have codes in place of words. The sky of a reading is in the same words as at the
+  other places (`Light Rain`, `Mostly Cloudy`), as the page goes by those. The humidity is worked out from
+  the dew point.
+- Nobody gives away a prediction of the tide there. `predicted` is the tide of the simulation, which was
+  worked out from the levels that were measured in Newlyn in 2015 and 2016. Its zero is chart datum, the
+  lowest that the tide gets, and not mean lower low water. Mean sea level is 3.28 m above it, with 4 mm a
+  year added for how much the sea has risen since.
+- The gauge measures every 15 minutes. The last three are taken together.
+
+### SIDE-14
+The coastal monitoring programmes ask for these, and the site keeps to them:
+
+- The key is in `TIDEPOOL_CCO_KEY` and goes out in the header `X-API-Key`, never in a url, a log line, or an
+  error. Without it nothing is asked, and the pool has no waves and no water temperature.
+- Each request has the `Referer` `https://kominick.com/`, the domain that the key is for.
+- They measure every 30 minutes. A buoy is asked at most once in 30 minutes, however many visitors and
+  servers there are and however often a reading is tried. The table `asked` has the time and the answer of
+  the last request for each buoy, and a server asks only when it was the one to write the time there. The
+  others take the answer from the table. The buoy off Penzance is asked only when the other one is silent.
+- After a 503 nothing is asked for an hour, and after a 429 for as long as `Retry-After` says, at least a
+  minute. After a 401 or 403 nothing is asked for a day, and the server logs an error. That is in the table
+  too, in the row `cco` for all buoys together. Once there is another key, deleting that row ends the pause.
+- No redirect is followed with the key.
+- Every page that shows their data has their own words, with a link to the licence at
+  `https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/`: "Real time data displayed on
+  this page are from the National Network of Regional Coastal Monitoring Programmes, made freely available
+  under the terms of the Open Government Licence. Please note that data are not quality-controlled in
+  real-time." The Environment Agency, which has the same licence, is credited there too: "This uses
+  Environment Agency flood and river level data from the real-time data API (Beta)".
+- No logos, and nothing that looks as if they had a part in the page.
+
+What they send is not checked in advance, so the server checks it: the time of a record (`date`, in GMT),
+which can be days old when a buoy has stopped, and whether a value could be right. The height of the waves
+is dropped at more than 25 m, and the temperature below -2 or above 30 degrees. `9999` and an empty value
+stand for nothing. `QCflag` is empty until their check once a month. When it is there, 1, 6, and 7 drop the
+waves, 3 their direction, 8 the temperature, and 9 all of it.
+
+### SIDE-15
+The animals of the Porthleven pool. From other pools: barnacles, mussels, limpets, dogwhelks, shore crabs,
+hermit crabs, prawns, breadcrumb sponges, kelp, and turnstones, some of which have another name or another
+text there (green crabs are shore crabs, and have always lived there). New ones:
+
+| Kind | Size | What it does |
+|------|------|--------------|
+| coral weed | tufts of 50 to 110 mm | pink, stiff, and jointed. It covers much of the pool below the waterline |
+| tuning fork weed | 100 to 200 mm | yellow brown, and forks again and again |
+| beadlet anemone | 20 to 45 mm | red, with a ring of blue beads. Out of the water it is a blob of jelly. It fights others that come too close, and the one that loses crawls away |
+| snakelocks anemone | 70 to 160 mm across | green with purple tips. It can hardly pull its tentacles in, so it lives where the pool stays full, and where the sun gets to |
+| purple topshell | 12 to 22 mm | a snail with purple stripes, which grazes on the film on the rock |
+| cushion star | 18 to 45 mm | five short arms. It hides by day, and comes out at night to eat crumbs and film |
+| shanny | 50 to 130 mm | a fish without scales that goes out with the tide to eat barnacles, shrimp, and young crabs, and is back in its crevice before low water. It can wait out of the water under wet weed |
+| rock goby | 60 to 110 mm | a dark fish that sits on the bottom and keeps to its pool for months |
+| Cornish sucker | 35 to 65 mm | a flat fish with two blue spots, which clings to the underside of stones. It is seen now and then |
+
+The numbers of each in a pool are guesses, as no count of a pool near Porthleven was found. The sizes and
+what they do are from the pages of the Marine Life Information Network (marlin.ac.uk) on each kind.
+
+The sea is at 9 to 10 degrees in late winter and at 16 to 18 in late summer, so no animal there has numbers
+for the winter (SIDE-11). Common prawns are said to go to deeper water in winter, but at how many degrees
+wasn't found, so they stay here.

@@ -2,6 +2,7 @@
 //! animals of each are. Everything else is the same everywhere.
 
 use crate::animal::{KINDS, Kind};
+use crate::simulation::Simulation;
 use crate::tide::{self, Constituent};
 use Kind::*;
 
@@ -16,6 +17,8 @@ pub enum Ground {
     Lava,
     /// Pink granite that breaks into blocks, with round stones at the bottom.
     Granite,
+    /// Dark slate that breaks along its layers into long ridges and gullies.
+    Slate,
 }
 
 #[derive(Debug)]
@@ -41,6 +44,9 @@ pub struct Place {
     pub(crate) seed: u64,
     /// The `VERSION` that has all of its animals.
     pub needs: u32,
+    /// The simulation that was the latest when the place was added. Its first pool begins by it, and
+    /// goes on by later ones from their checkpoints.
+    pub began_by: Simulation,
     /// All that can be there. The order decides what comes of the dice, so new ones
     /// go last.
     pub kinds: &'static [Kind],
@@ -60,6 +66,8 @@ pub struct Place {
     pub(crate) usual: f32,
     /// Whether gulls live there.
     pub(crate) gulls: bool,
+    /// Kinds that go by another word there than `Kind::word`, for the log and the cards.
+    pub(crate) words: &'static [(Kind, &'static str)],
 }
 
 /// Quonochontaug Pond in Charlestown, Rhode Island. The breachway lets through only so
@@ -80,6 +88,7 @@ pub static QUONNIE: Place = Place {
     open: false,
     seed: 0x0b0e,
     needs: 1,
+    began_by: Simulation::FIRST,
     kinds: KINDS.first_chunk::<20>().unwrap(),
     first: &[
         Weed, Barnacle, Mussel, Anemone, Shell, Urchin, Whelk, Star, Periwinkle, Crab, Hermit,
@@ -91,6 +100,7 @@ pub static QUONNIE: Place = Place {
     cold: (304.0, 120.0),
     usual: 12.0,
     gulls: true,
+    words: &[],
 };
 
 /// Pacific Grove, at the south end of Monterey Bay in California, on the open coast.
@@ -108,6 +118,7 @@ pub static MONTEREY: Place = Place {
     open: true,
     seed: 0x3a7e,
     needs: 2,
+    began_by: Simulation::FIRST,
     kinds: &[
         Weed,
         Barnacle,
@@ -141,6 +152,7 @@ pub static MONTEREY: Place = Place {
     cold: (60.0, 200.0),
     usual: 12.0,
     gulls: true,
+    words: &[],
 };
 
 /// Makapuu, the eastern corner of Oahu in Hawaii, where the trade wind blows ashore. The
@@ -158,6 +170,7 @@ pub static OAHU: Place = Place {
     open: true,
     seed: 0x0a48,
     needs: 3,
+    began_by: Simulation::FIRST,
     kinds: &[
         Hermit, Shrimp, Shell, Husk, Limu, Coral, Nerite, Opihi, Borer, Helmet, Cowrie, Drupe,
         Aama, Blenny, Tang, Brittle, Cucumber, Moray, Turnstone,
@@ -172,6 +185,7 @@ pub static OAHU: Place = Place {
     cold: (15.0, 105.0),
     usual: 24.0,
     gulls: false,
+    words: &[],
 };
 
 /// Otter Point on Mount Desert Island in Maine, a few miles south of Bar Harbor and open
@@ -190,6 +204,7 @@ pub static BAR_HARBOR: Place = Place {
     open: true,
     seed: 0x0b4a,
     needs: 4,
+    began_by: Simulation::FIRST,
     kinds: &[
         Weed,
         Barnacle,
@@ -247,10 +262,46 @@ pub static BAR_HARBOR: Place = Place {
     cold: (314.0, 145.0),
     usual: 9.0,
     gulls: true,
+    words: &[],
+};
+
+/// The shelf of slate northwest of the harbor of Porthleven in Cornwall, on a shore that is open
+/// to the swell of the Atlantic. The tide has a range of more than 5 meters at the springs, and
+/// its zero is chart datum, so the rim is at about mean sea level, which is 3.28 m above it. The
+/// water is at 9 to 18 degrees through the year, so no kind has numbers for the winter.
+pub static PORTHLEVEN: Place = Place {
+    key: "porthleven",
+    zone: "Europe/London",
+    latitude: 50.083,
+    longitude: -5.325,
+    constituents: &tide::NEWLYN,
+    mean: 3.28,
+    filling: 0.0,
+    rim: 3.25,
+    ground: Ground::Slate,
+    open: true,
+    seed: 0x0f1c,
+    needs: 8,
+    began_by: Simulation(4),
+    kinds: &[
+        Barnacle, Mussel, Limpet, Dogwhelk, Crab, Hermit, Shrimp, Shell, Husk, Crumb, Kelp,
+        Turnstone, Coralweed, Fork, Beadlet, Snakelocks, Topshell, Cushion, Shanny, Goby, Sucker,
+    ],
+    first: &[
+        Kelp, Coralweed, Fork, Crumb, Beadlet, Snakelocks, Barnacle, Mussel, Shell, Dogwhelk,
+        Topshell, Limpet, Crab, Hermit, Shrimp, Cushion, Shanny, Goby,
+    ],
+    shells: [Topshell, Dogwhelk],
+    bird: Turnstone,
+    haste: 6.0,
+    cold: (350.0, 130.0),
+    usual: 13.0,
+    gulls: true,
+    words: &[(Crab, "shore crab"), (Shrimp, "prawn")],
 };
 
 /// In the order that the page counts them. New ones go last.
-pub static PLACES: [&Place; 4] = [&QUONNIE, &MONTEREY, &OAHU, &BAR_HARBOR];
+pub static PLACES: [&Place; 5] = [&QUONNIE, &MONTEREY, &OAHU, &BAR_HARBOR, &PORTHLEVEN];
 
 impl Place {
     pub fn has(&self, kind: Kind) -> bool {

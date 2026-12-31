@@ -36,6 +36,8 @@ for (const [place, times] of [
   // The second is while the corals spawn.
   ["oahu", [["2026-12-25T09:52", "2026-12-25T19:52Z"], ["2027-05-22T07:20", "2027-05-22T17:20Z"]]],
   ["bar-harbor", [["2026-12-25T14:52", "2026-12-25T19:52Z"], ["2027-07-24T21:15", "2027-07-25T01:15Z"]]],
+  // The second is in summer time.
+  ["porthleven", [["2026-12-25T19:52", "2026-12-25T19:52Z"], ["2027-07-24T22:15", "2027-07-24T21:15Z"]]],
 ])
 test(`the browser's ${place} is the command line's`, async () => {
   const sim = await load(bytes, place);
@@ -51,6 +53,7 @@ for (const [place, local] of [
   ["monterey", "2026-12-25T11:52"],
   ["oahu", "2026-12-25T09:52"],
   ["bar-harbor", "2026-12-25T14:52"],
+  ["porthleven", "2026-12-25T19:52"],
 ])
 test(`they agree on what was measured in ${place} too`, async (t) => {
   const sim = await load(bytes, place);
@@ -134,6 +137,8 @@ test("every place has a page, and they are the same but for the words", async ()
     assert.equal("horseshoe" in sim.rules.kinds, place === "quonnie");
     assert.equal("coral" in sim.rules.kinds, place === "oahu");
     assert.equal("lobster" in sim.rules.kinds, place === "bar-harbor");
+    assert.equal("coralweed" in sim.rules.kinds, place === "porthleven");
+    assert.equal("sucker" in sim.rules.kinds, place === "porthleven");
   }
 });
 
@@ -163,7 +168,7 @@ function files(t) {
 }
 const run = (...args) => execFileSync(program, args, { encoding: "utf8" });
 
-for (const [place, zone] of [["quonnie", "-05:00"], ["monterey", "-08:00"], ["oahu", "-10:00"], ["bar-harbor", "-05:00"]])
+for (const [place, zone] of [["quonnie", "-05:00"], ["monterey", "-08:00"], ["oahu", "-10:00"], ["bar-harbor", "-05:00"], ["porthleven", "+00:00"]])
 test(`they agree on a pool in ${place} that goes on from checkpoints`, async (t) => {
   const { at: file, write } = files(t);
   const sim = await load(bytes, place);

@@ -188,10 +188,17 @@ impl World {
             }
             return;
         }
+        let shanny = a.kind() == Shanny;
         if a.food < 0.7 && self.rng.chance(0.03) {
-            a.target = self.pick(a, weather, |prey| match prey.kind() {
-                Shrimp if prey.at.dist(a.at) < 260.0 => prey.at.dist(a.at),
-                _ => f32::MAX,
+            a.target = self.pick(a, weather, |prey| {
+                let far = prey.at.dist(a.at);
+                match prey.kind() {
+                    Shrimp if far < 260.0 => far,
+                    // A shanny also picks barnacles under water, and small crabs.
+                    Barnacle if shanny && far < 150.0 && weather.depth(prey.at) > 15.0 => far * 2.0,
+                    Crab if shanny && far < 200.0 && prey.size < 40.0 => far * 1.5,
+                    _ => f32::MAX,
+                }
             });
             if a.target != 0 {
                 a.doing = Seek;
@@ -199,12 +206,66 @@ impl World {
                 return;
             }
         }
-        // A hop now and then.
+        // A hop now and then. A goby sits still more, and hops less far.
         a.doing = Rest;
-        if self.rng.chance(0.12) {
+        let goby = a.kind() == Goby;
+        if self.rng.chance(if goby { 0.05 } else { 0.12 }) {
             a.doing = Wander;
-            let hop = self.rng.range(30.0, 130.0);
+            let hop = if goby {
+                self.rng.range(20.0, 80.0)
+            } else {
+                self.rng.range(30.0, 130.0)
+            };
             self.wander(a, weather, hop);
+        }
+    }
+
+    /// A Cornish sucker sits in its nook nearly all the time. Now and then at night, with the tide
+    /// in, it goes out for some minutes and stays near the nook.
+    pub(super) fn sucker(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
+        if weather.rock.at(a.home) > -35.0 {
+            // It came in just now, and picks one.
+            let i = self.rng.below(weather.rock.nooks.len());
+            a.home = weather.rock.nooks[i];
+        }
+        if self.escape_ebb(a, weather, 120.0) {
+            return;
+        }
+        if a.doing == Leave {
+            return self.leave(a, weather, 120.0, log);
+        }
+        let low = weather.cut_off()
+            || (weather.ebbing && weather.level < 2.0 * LEAVING * weather.place.haste);
+        let away = a.at.dist(a.home);
+        if a.doing == Wander && self.minute < a.until && !low {
+            if away > 70.0 {
+                self.go_to(a, weather, a.home, 40.0);
+            } else {
+                self.wander(a, weather, 15.0);
+            }
+            return;
+        }
+        if away > 8.0 {
+            a.doing = Wander;
+            a.until = self.minute;
+            if !self.go_to(a, weather, a.home, 60.0) {
+                self.wander(a, weather, 30.0);
+            }
+            return;
+        }
+        a.doing = Hide;
+        if self.tires_of_it(a, weather) {
+            a.doing = Leave;
+            return;
+        }
+        if !low
+            && weather.dark()
+            && self.minute >= a.shy
+            && !weather.too_cold_for(a.id(), self.minute)
+            && self.rng.chance(1.0 / 700.0)
+        {
+            a.doing = Wander;
+            a.until = self.minute + self.rng.minutes(5, 25);
         }
     }
 

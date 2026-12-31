@@ -65,10 +65,19 @@ export const KINDS = [
   "bloodstar",
   "lobster",
   "gunnel",
+  "coralweed",
+  "fork",
+  "beadlet",
+  "snakelocks",
+  "topshell",
+  "cushion",
+  "shanny",
+  "goby",
+  "sucker",
 ];
 
 /** In the order of `PLACES` in src/place.rs. */
-export const PLACES = ["quonnie", "monterey", "oahu", "bar-harbor"];
+export const PLACES = ["quonnie", "monterey", "oahu", "bar-harbor", "porthleven"];
 
 /** In the order of `Doing` in src/animal.rs. */
 export const DOING = [
@@ -110,7 +119,7 @@ const FIELDS = [
 const HOW = ["carried", "given", "fresh"];
 
 /** `VERSION` in src/simulation.rs. */
-export const VERSION = 7;
+export const VERSION = 8;
 
 /** What a reading has none of. */
 const NONE = -(2 ** 31);

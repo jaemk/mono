@@ -152,6 +152,53 @@ pub(crate) static BAR_HARBOR: [Constituent; 28] = [
     (0.002, 42.9, [4, -5, 4, 1, 0], 0.0, Times(2)),
 ];
 
+/// The sea at Newlyn in Cornwall, a few miles west of Porthleven. These are our own, fitted by
+/// least squares to the levels that the gauge there measured in 2015 and 2016, because the
+/// official constituents and predictions are not free to use. The zero is chart datum, about the
+/// lowest that the tide gets. The range of the springs is more than 5 m.
+#[rustfmt::skip]
+pub(crate) static NEWLYN: [Constituent; 39] = [
+    (1.706, 133.7, [2, -2, 2, 0, 0], 0.0, M2),
+    (0.566, 178.3, [2, 0, 0, 0, 0], 0.0, None),
+    (0.330, 113.7, [2, -3, 2, 1, 0], 0.0, M2),
+    (0.163, 176.3, [2, 0, 2, 0, 0], 0.0, K2),
+    (0.113, 166.6, [4, -4, 4, 0, 0], 0.0, Times(2)),
+    (0.076, 139.3, [2, -1, 2, -1, 0], 180.0, M2),
+    (0.074, 107.5, [2, -3, 4, -1, 0], 0.0, M2),
+    (0.073, 219.6, [4, -2, 2, 0, 0], 0.0, M2),
+    (0.065, 222.2, [0, 0, 1, 0, 0], 0.0, None),
+    (0.064, 110.7, [1, 0, 1, 0, 0], -90.0, K1),
+    (0.054, 342.4, [1, -2, 1, 0, 0], 90.0, O1),
+    (0.052, 168.1, [2, -4, 4, 0, 0], 0.0, M2),
+    (0.042, 137.6, [4, -5, 4, 1, 0], 0.0, Times(2)),
+    (0.034, 99.0, [2, -4, 2, 2, 0], 0.0, M2),
+    (0.033, 170.8, [2, 0, -1, 0, 1], 0.0, None),
+    (0.032, 122.7, [2, -1, 0, 1, 0], 180.0, M2),
+    (0.024, 127.8, [0, 0, 2, 0, 0], 0.0, None),
+    (0.021, 101.4, [1, 0, -1, 0, 0], 90.0, None),
+    (0.018, 25.3, [2, 2, -2, 0, 0], 0.0, M2),
+    (0.015, 220.7, [4, -2, 4, 0, 0], 0.0, M2),
+    (0.015, 211.4, [0, 2, 0, 0, 0], 0.0, Mf),
+    (0.013, 305.3, [1, -3, 1, 1, 0], 90.0, O1),
+    (0.011, 258.4, [0, 1, 0, -1, 0], 0.0, None),
+    (0.011, 23.3, [3, -3, 3, 0, 0], 0.0, None),
+    (0.009, 29.3, [6, -4, 4, 0, 0], 0.0, Times(2)),
+    (0.009, 326.1, [6, -6, 6, 0, 0], 0.0, Times(3)),
+    (0.008, 279.7, [4, 0, 0, 0, 0], 0.0, None),
+    (0.007, 206.1, [4, -3, 2, 1, 0], 0.0, M2),
+    (0.006, 303.8, [6, -7, 6, 1, 0], 0.0, Times(3)),
+    (0.005, 2.1, [1, 0, 0, 0, 0], 0.0, None),
+    (0.004, 269.7, [3, -2, 3, 0, 0], -90.0, M2),
+    (0.004, 283.3, [1, 2, 1, 0, 0], -90.0, Oo1),
+    (0.004, 281.0, [8, -8, 8, 0, 0], 0.0, Times(4)),
+    (0.004, 286.3, [1, -3, 3, -1, 0], 90.0, O1),
+    (0.003, 205.5, [1, -1, 1, 1, 0], -90.0, O1),
+    (0.003, 168.3, [2, 0, 1, 0, -1], 180.0, None),
+    (0.003, 252.2, [1, -4, 1, 2, 0], 90.0, O1),
+    (0.003, 112.6, [6, -2, 2, 0, 0], 0.0, M2),
+    (0.003, 63.8, [0, 2, -2, 0, 0], 0.0, None),
+];
+
 /// The tide around some moment, ready to be read at any time. The node factors
 /// are the ones of that moment, which is fine for months around it.
 #[derive(Clone, Debug)]
@@ -259,7 +306,7 @@ impl Tide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::place::{BAR_HARBOR, MONTEREY, OAHU, QUONNIE};
+    use crate::place::{BAR_HARBOR, MONTEREY, OAHU, PORTHLEVEN, QUONNIE};
 
     /// 1 December 2026 at 00:00 UTC.
     const DECEMBER: f64 = 1_796_083_200.0;
@@ -292,6 +339,54 @@ mod tests {
             }
             assert!(worst < limit, "{} is off by {worst} m", place.key);
         }
+    }
+
+    /// What the gauge in Newlyn measured each hour from 17:00 UTC on 1 December 2026, in meters
+    /// above chart datum, and `-` for an hour without a value. Wind and air pressure are in it
+    /// too, which can move the sea by some decimeters, so it can't agree as closely as NOAA's
+    /// predictions do above.
+    #[test]
+    fn agrees_with_the_gauge_in_newlyn() {
+        const FIRST: f64 = 1_796_144_400.0;
+        let measured: Vec<Option<f64>> = include_str!("../tests/newlyn-2026-12.txt")
+            .lines()
+            .map(|line| line.parse().ok())
+            .collect();
+        assert_eq!(measured.len(), 662);
+        let tide = Tide::outside(&PORTHLEVEN, FIRST);
+        let (mut total, mut count) = (0.0, 0);
+        for (hour, level) in measured.iter().enumerate() {
+            if let Some(level) = level {
+                total += (tide.at(FIRST + 3600.0 * hour as f64) - level).abs();
+                count += 1;
+            }
+        }
+        assert!(count > 650);
+        let off = total / f64::from(count);
+        assert!(off < 0.2, "off by {off} m on average");
+
+        // High water is the top of a parabola through the highest hour and the two around it.
+        let (mut late, mut highs) = (0.0, 0);
+        for hour in 1..measured.len() - 1 {
+            let [Some(before), Some(top), Some(after)] = measured[hour - 1..=hour + 1] else {
+                continue;
+            };
+            if top <= before || top < after {
+                continue;
+            }
+            let at = FIRST
+                + 3600.0 * hour as f64
+                + 1800.0 * (before - after) / (before - 2.0 * top + after);
+            let predicted = tide.next(at - 3.0 * 3600.0, true);
+            late += (predicted - at).abs();
+            highs += 1;
+        }
+        assert!(highs > 50, "{highs} high waters");
+        let minutes = late / f64::from(highs) / 60.0;
+        assert!(
+            minutes < 15.0,
+            "high water is {minutes} minutes off on average"
+        );
     }
 
     /// Two low waters a day in Monterey, and one of them far lower than the other.

@@ -16,7 +16,9 @@ each one on it is worked out by the simulation that the checkpoint names.
 ### CHK-1
 The pool of a place goes on over the new moon with the same animals, algae, and rocks. Nothing is
 washed out. Its first chapter is the one that began on 9 December 2026 (UTC), and its rocks are those of
-that chapter.
+that chapter. It begins by the simulation that was the latest when the place was added (`began_by` in
+`place.rs`): 4 in Porthleven, and 1 in the places before it. A place that is added later gets a pool that
+began on that day too, with average weather until its first readings.
 
 ### CHK-2
 What happens in a pool follows from its first state, the checkpoints, the rules, and the readings, and
@@ -44,7 +46,8 @@ time in it.
 
 ### CHK-6
 Each simulation has a number, and works out the same from the same state for good. Tests pin what each
-one comes to in each place, with and without readings. A simulation without a pin fails the tests.
+one comes to in each place that began by it or an earlier one, with and without readings. A simulation
+without a pin fails the tests.
 
 ### CHK-7
 What differs between simulations is a named field of `Logic`, and `simulation.rs` has one row of them

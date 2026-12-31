@@ -120,7 +120,7 @@ impl World {
                     Barnacle => far * 1.8,
                     Hermit if prey.shell < 16.0 * strong => far * 5.0,
                     Limpet if prey.size < 24.0 * strong && prey.shy <= now => far * 2.5,
-                    Turban if prey.size < 18.0 * strong => far * 1.6,
+                    Turban | Topshell if prey.size < 18.0 * strong => far * 1.6,
                     Lumpfish => far * 3.0,
                     Nerite if prey.size < 15.0 * strong => far * 1.4,
                     Opihi if prey.size < 38.0 * strong && prey.shy <= now => far * 2.5,
@@ -218,7 +218,7 @@ impl World {
             a.target = self.pick(a, weather, |other| {
                 let snail = matches!(
                     other.grew_it.kind,
-                    Periwinkle | Whelk | Turban | Nerite | Drupe | Smooth | Dogwhelk
+                    Periwinkle | Whelk | Turban | Nerite | Drupe | Smooth | Dogwhelk | Topshell
                 );
                 let fits = other.size > shell * 1.05 && other.size < body * 1.75;
                 let far = other.at.dist(a.at);

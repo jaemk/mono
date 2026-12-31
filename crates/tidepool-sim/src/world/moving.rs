@@ -20,7 +20,7 @@ pub(super) fn needed_depth(kind: Kind) -> f32 {
         Fish | Lobster => 25.0,
         Urchin | GreenUrchin => 20.0,
         Tang => 20.0,
-        Crab | Slug | Lumpfish | Sculpin | Octopus | Blenny | Moray | Gunnel => 15.0,
+        Crab | Slug | Lumpfish | Sculpin | Octopus | Blenny | Moray | Gunnel | Goby => 15.0,
         Star | ShoreCrab | BloodStar => 12.0,
         _ => 9.0,
     }
@@ -28,7 +28,7 @@ pub(super) fn needed_depth(kind: Kind) -> f32 {
 
 /// Seaweed that hides what is under it.
 pub(super) fn is_cover(kind: Kind) -> bool {
-    matches!(kind, Weed | Limu | Moss | Kelp)
+    matches!(kind, Weed | Limu | Moss | Kelp | Fork)
 }
 
 impl World {
@@ -236,6 +236,8 @@ impl World {
                                 | Moray
                                 | Lobster
                                 | Gunnel
+                                | Shanny
+                                | Goby
                         )
                         && b.home.dist(*nook) < 5.0
                         && !b.gone

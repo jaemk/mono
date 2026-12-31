@@ -143,7 +143,7 @@ impl Weather<'_> {
             Rose => !self.cold,
             Slug => self.cold && counts[Anemone as usize] > 2,
             Opal => counts[Cluster as usize] > 2,
-            Octopus | Moray | Lobster => self.dark(),
+            Octopus | Moray | Lobster | Sucker => self.dark(),
             _ => true,
         }
     }

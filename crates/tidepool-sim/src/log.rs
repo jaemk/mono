@@ -1,5 +1,6 @@
 use crate::animal::{Kind, Who};
 use crate::math::V2;
+use crate::place::{Place, QUONNIE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
@@ -34,6 +35,8 @@ pub enum What {
     DugIn,
     /// And out of it again.
     WokeUp,
+    /// A beadlet anemone stung a smaller one, which crawled away.
+    Fought,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,7 +67,12 @@ impl Event {
                 if self.who.is_some_and(|w| {
                     matches!(
                         w.kind,
-                        Kind::Periwinkle | Kind::Turban | Kind::Nerite | Kind::Borer | Kind::Smooth
+                        Kind::Periwinkle
+                            | Kind::Turban
+                            | Kind::Nerite
+                            | Kind::Borer
+                            | Kind::Smooth
+                            | Kind::Topshell
                     )
                 }) =>
             {
@@ -78,6 +86,7 @@ impl Event {
             What::Came | What::Left | What::Ate | What::Chased => 1,
             What::GullLooked | What::Swept(_) | What::Starved | What::HeldOn => 1,
             What::Leapt | What::WentDeeper | What::DugIn | What::WokeUp => 1,
+            What::Fought => 2,
             What::Spawned => 2,
             What::Began | What::Moved | What::Molted | What::Clawed => 2,
             What::GullTook | What::Split | What::Nibbled | What::Laid => 2,
@@ -88,9 +97,15 @@ impl Event {
         self.who.is_some_and(|w| w.id == id) || self.other.is_some_and(|w| w.id == id)
     }
 
+    /// What happened, in the words of Quonnie.
     pub fn text(&self) -> String {
-        let who = self.who.map(Who::full).unwrap_or_default();
-        let other = self.other.map(Who::full).unwrap_or_default();
+        self.text_in(&QUONNIE)
+    }
+
+    /// What happened, in the words of a place, where a green crab is a shore crab and so on.
+    pub fn text_in(&self, place: &Place) -> String {
+        let who = self.who.map(|w| w.full_in(place)).unwrap_or_default();
+        let other = self.other.map(|w| w.full_in(place)).unwrap_or_default();
         let kind = self.who.map(|w| w.kind);
         let small = |who: Option<Who>, kind| who.is_some_and(|w| w.kind == kind);
         let text = match self.what {
@@ -103,7 +118,12 @@ impl Event {
                 let male = self.other.and_then(Who::name).unwrap_or("a male");
                 format!("{who} came in with the tide, towing {male} behind her.")
             }
-            What::Came if matches!(kind, Some(Kind::Octopus | Kind::Moray | Kind::Lobster)) => {
+            What::Came
+                if matches!(
+                    kind,
+                    Some(Kind::Octopus | Kind::Moray | Kind::Lobster | Kind::Sucker)
+                ) =>
+            {
                 format!("{who} came in with the tide after dark.")
             }
             What::Laid if kind == Some(Kind::Rose) => format!("{who} laid a pink ribbon of eggs."),
@@ -160,7 +180,11 @@ impl Event {
                     | Kind::Cluster
                     | Kind::Moray
                     | Kind::Dahlia
-                    | Kind::Gunnel,
+                    | Kind::Gunnel
+                    | Kind::Beadlet
+                    | Kind::Snakelocks
+                    | Kind::Shanny
+                    | Kind::Goby,
                 ) => {
                     format!("{who} caught and ate {other}.")
                 }
@@ -204,6 +228,15 @@ impl Event {
             }
             What::WokeUp => {
                 format!("{who} came out of the sand, now that the water is warmer.")
+            }
+            What::Fought => {
+                let other = match other.strip_prefix("a ") {
+                    Some(nameless) => format!("another {nameless}"),
+                    None => other,
+                };
+                format!(
+                    "{who} stung {other} with the blue beads under its tentacles. The smaller one crawled away."
+                )
             }
             What::Swept(1) => "Rough water tore a mussel off the rock.".into(),
             What::Swept(n) => format!("Rough water tore {n} mussels off the rock."),

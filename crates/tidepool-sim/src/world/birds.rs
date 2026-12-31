@@ -30,7 +30,7 @@ impl World {
                 let a = &self.animals[*i];
                 matches!(
                     a.kind(),
-                    Crab | Star | Urchin | Fish | ShoreCrab | Striped | GreenUrchin
+                    Crab | Star | Urchin | Fish | ShoreCrab | Striped | GreenUrchin | Shanny
                 ) && a.doing != Hide
                     && weather.depth(a.at) < 120.0
             })
@@ -65,6 +65,9 @@ impl World {
                     | Tang
                     | Lobster
                     | Gunnel
+                    | Shanny
+                    | Goby
+                    | Sucker
             ) {
                 a.shy = a.shy.max(self.minute + 12 + a.id() % 25);
             }
@@ -136,6 +139,7 @@ impl World {
                     Limpet | Chiton if !small => far * 0.7,
                     _ if !small => f32::MAX,
                     Periwinkle if prey.size < 17.0 => far,
+                    Topshell if prey.size < 15.0 => far * 1.2,
                     Mussel if prey.size < 24.0 => far * 1.2,
                     Limpet if prey.size < 13.0 => far * 2.0,
                     Nerite if prey.size < 14.0 => far,

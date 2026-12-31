@@ -1,8 +1,8 @@
 # tidepool-sim
 
 Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, in Pacific Grove
-on Monterey Bay, California, at Makapuu on Oahu, Hawaii, and at Otter Point near Bar Harbor, Maine, for
-the browser and the terminal.
+on Monterey Bay, California, at Makapuu on Oahu, Hawaii, at Otter Point near Bar Harbor, Maine, and at
+Porthleven in Cornwall, England, for the browser and the terminal.
 
 Everyone who looks sees the same animals doing the same things, without a server that moves
 them: the pool is computed, minute by minute, from the last checkpoint, the clock, and what was
@@ -88,6 +88,23 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
   and hides in a hole by day. Lumpfish come from late May to early November, and sea slugs and purple
   sandpipers in the months between. In winter dogwhelks gather in crevices, and all rock gunnels and
   lobsters and most hermit crabs, crabs, and shrimp are in deeper water.
+
+## What is real in Porthleven
+
+- The tide, from constituents fitted to two years of levels from the gauge at Newlyn, 10 miles to the
+  west, in meters above chart datum. `tests/newlyn-2026-12.txt` has the hourly levels of December 2026,
+  and a test in `src/tide.rs` compares the two. The range is up to about 5 m.
+- The rock is slate, whose layers stand on edge and run across the pool in ridges and gullies
+  (`Ground::Slate`).
+- The animals are those of rock pools in Cornwall: beadlet and snakelocks anemones, purple topshells,
+  limpets, dogwhelks, barnacles, mussels, cushion stars, shore crabs, hermit crabs, prawns, shannies,
+  rock gobies, and now and then a Cornish sucker, with coral weed, tuning fork weed, and turnstones.
+- Beadlet anemones that are close to each other fight now and then, and the smaller one crawls away.
+  Snakelocks anemones settle where the water stays, as they can't pull in their tentacles. A shanny
+  waits for the tide in a crevice.
+- The sea is at 9 to 18 degrees through the year, so no kind has numbers for the winter.
+- It is the same species of crab and nearly the same shrimp as in Quonnie, by the names they have
+  there: `Kind::word_in` and `Event::text_in` say "shore crab" and "prawn".
 
 ## What is not
 
@@ -201,7 +218,7 @@ pins for the new place.
 - `src/pool.rs` goes from checkpoint to checkpoint, and keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
   animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, those of Oahu
-  in `reef.js`, and those of Bar Harbor in `maine.js`.
+  in `reef.js`, and those of Bar Harbor in `maine.js`. Those of Porthleven are not drawn yet.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.

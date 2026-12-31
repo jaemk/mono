@@ -1,8 +1,9 @@
 //! Sea stars, and the snails that hunt.
 
-use super::{HOUR, Weather, World, hunting::Chase};
+use super::{DAY, HOUR, Weather, World, event, hunting::Chase, nearest};
 use crate::animal::{Animal, Doing, Kind};
-use crate::log::Event;
+use crate::log::{Event, What};
+use crate::math::turn;
 
 use Doing::*;
 use Kind::*;
@@ -93,6 +94,42 @@ impl World {
         }
         a.doing = if self.rng.chance(0.5) { Wander } else { Rest };
         a.until = self.minute + self.rng.minutes(30, 3 * HOUR);
+    }
+
+    /// A cushion star hides in a nook by day, and comes out slowly at night to graze the film on
+    /// the rock. It stays where there is water.
+    pub(super) fn cushion(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
+        if a.food <= 0.0 && self.rng.chance(1.0 / DAY as f32) {
+            a.gone = true;
+            log.push(event(self.minute, What::Starved, Some(a.who), None, a.at));
+            return;
+        }
+        let out = weather.dark() && self.minute >= a.shy && weather.depth(a.at) > 20.0;
+        if !out {
+            // It goes to the nook that is nearest, and stays.
+            let nook = nearest(weather.rock.nooks.iter().copied(), a.at);
+            if a.at.dist(nook) < 10.0 {
+                a.doing = Hide;
+            } else {
+                a.doing = Wander;
+                if !self.go_to(a, weather, nook, 7.0) {
+                    self.wander(a, weather, 4.0);
+                }
+            }
+            return;
+        }
+        a.doing = Graze;
+        let before = a.at;
+        let heading = self.greener(a);
+        if !self.steer(a, weather, heading, weather.speed(Cushion, 4.0))
+            || weather.depth(a.at) < 20.0
+        {
+            a.at = before;
+            a.heading = turn(0.0, a.heading + self.rng.range(1.5, 4.5));
+        }
+        let eaten = self.mow(a.at, 0, 40);
+        a.food = (a.food + eaten * 0.01).min(1.0);
+        a.size = weather.grown(a, a.size + eaten * 0.0004);
     }
 
     /// Blood stars take specks of food off sponges, for hours, and then go on to the next one.

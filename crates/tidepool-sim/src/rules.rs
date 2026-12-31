@@ -3,7 +3,7 @@
 //! what has happened as it was.
 
 use crate::animal::{KINDS, Kind};
-use crate::place::{BAR_HARBOR, MONTEREY, OAHU, Place, QUONNIE};
+use crate::place::{BAR_HARBOR, MONTEREY, OAHU, PORTHLEVEN, Place, QUONNIE};
 use crate::simulation::{Logic, Simulation};
 use Kind::*;
 
@@ -240,6 +240,34 @@ impl Rules {
             // A young one, without the feelers. It comes at night.
             (Lobster,       [  80.0, 125.0,  0.0,  1.0, 0.0015,   3.0,  6.0, 1.0, 3.0, 10.0, 0.1]),
             (Gunnel,        [  80.0, 150.0,  2.0,  4.0, 0.004,    3.0, 12.0, 1.0, 1.0,  8.0, 0.2]),
+            ])
+        } else if std::ptr::eq(place, &PORTHLEVEN) {
+            // The sea there is at 9 to 18 degrees through the year, so there are no numbers for
+            // the winter. What is not here is as in the pond, and `stays` is in days.
+            ([0.0, 0.0, 50.0], &[
+            //               small  large  start  room     come   eats stays speed numb lively hardy
+            (Coralweed,     [  50.0, 110.0, 12.0, 12.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Fork,          [ 100.0, 200.0,  6.0,  6.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Beadlet,       [  20.0,  45.0,  5.0,  8.0, 0.001,   12.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Snakelocks,    [  70.0, 160.0,  3.0,  5.0, 0.000_5, 14.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Topshell,      [  12.0,  22.0, 12.0, 18.0, 0.006,   10.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            // It grazes slowly, and is out of sight by day.
+            (Cushion,       [  18.0,  45.0,  2.0,  4.0, 0.002,    8.0,  0.0, 0.6, 0.0,  0.0, 1.0]),
+            (Shanny,        [  50.0, 130.0,  2.0,  5.0, 0.005,    3.0, 45.0, 1.0, 0.0,  0.0, 1.0]),
+            (Goby,          [  60.0, 110.0,  1.0,  2.0, 0.003,    3.0, 90.0, 0.7, 0.0,  0.0, 1.0]),
+            // Few come, and not for long.
+            (Sucker,        [  35.0,  65.0,  0.0,  1.0, 0.000_6,  0.0, 20.0, 1.0, 0.0,  0.0, 1.0]),
+            (Limpet,        [  15.0,  28.0,  7.0,  9.0, 0.002,   18.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Barnacle,      [   7.0,  15.0, 46.0, 60.0, 0.02,     0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Mussel,        [  24.0,  52.0, 10.0, 14.0, 0.012,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Dogwhelk,      [  18.0,  32.0,  3.0,  6.0, 0.003,    6.0, 40.0, 1.0, 0.0,  0.0, 1.0]),
+            (Crab,          [  28.0,  56.0,  2.0,  4.0, 0.003,    3.5, 60.0, 1.0, 0.0,  0.0, 1.0]),
+            (Hermit,        [   9.5,  17.0,  4.0,  7.0, 0.005,    0.0, 60.0, 1.0, 0.0,  0.0, 1.0]),
+            (Shrimp,        [  18.0,  32.0,  7.0, 12.0, 0.1,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Shell,         [  14.0,  28.0,  3.0,  0.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Crumb,         [  60.0, 120.0,  3.0,  3.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Kelp,          [ 170.0, 280.0,  2.0,  2.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Turnstone,     [ 210.0, 240.0,  0.0,  0.0, 0.001_2,  0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             ])
         } else {
             return rules;

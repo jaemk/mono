@@ -312,12 +312,12 @@ pub extern "C" fn log(from: usize) -> usize {
                 event.minute - s.pool.chapter.start,
                 event.weight(),
                 event.who.map_or(0, |w| w.id),
-                event.who.map_or("null".into(), is),
+                event.who.map_or("null".into(), |w| is(s.pool.place, w)),
                 event.other.map_or(0, |w| w.id),
-                event.other.map_or("null".into(), is),
+                event.other.map_or("null".into(), |w| is(s.pool.place, w)),
                 event.at.x,
                 event.at.y,
-                event.text(),
+                event.text_in(s.pool.place),
             );
         }
         s.text.push(']');
@@ -326,11 +326,11 @@ pub extern "C" fn log(from: usize) -> usize {
 }
 
 /// Who an animal is, also when it is no longer there, as JSON.
-fn is(who: Who) -> String {
+fn is(place: &Place, who: Who) -> String {
     format!(
         r#"{{"name":"{}","kind":"{}","is":{}}}"#,
         who.name().unwrap_or(""),
-        who.kind.word(),
+        who.kind.word_in(place),
         who.kind as u8,
     )
 }
@@ -357,7 +357,7 @@ pub extern "C" fn about(id: u32) -> usize {
         let word = if a.kind() == Kind::Husk && a.grew_it.kind == Kind::Lobster {
             "shed lobster shell"
         } else {
-            a.kind().word()
+            a.kind().word_in(s.pool.place)
         };
         let _ = write!(
             s.text,
@@ -367,8 +367,8 @@ pub extern "C" fn about(id: u32) -> usize {
             a.kind() as u8,
             a.size,
             came,
-            doing(&a, target, world.minute, dry, sunny),
-            shell(&a),
+            doing(s.pool.place, &a, target, world.minute, dry, sunny),
+            shell(s.pool.place, &a),
         );
         s.text.len()
     })
@@ -376,6 +376,7 @@ pub extern "C" fn about(id: u32) -> usize {
 
 /// `dry` when it is out of the water, and `sunny` when the sun is well up.
 fn doing(
+    place: &Place,
     a: &crate::animal::Animal,
     target: Option<Who>,
     minute: u32,
@@ -385,11 +386,34 @@ fn doing(
     if a.held != 0 {
         return "Being eaten".into();
     }
-    let it = target.map_or("something".into(), Who::full);
+    let it = target.map_or("something".into(), |who| who.full_in(place));
     match (a.kind(), a.doing) {
-        (Kind::Weed | Kind::Grass | Kind::Limu | Kind::Moss | Kind::Kelp, _) => {
-            "Holding on to the rock".into()
+        (
+            Kind::Weed
+            | Kind::Grass
+            | Kind::Limu
+            | Kind::Moss
+            | Kind::Kelp
+            | Kind::Coralweed
+            | Kind::Fork,
+            _,
+        ) => "Holding on to the rock".into(),
+        (Kind::Beadlet, Doing::Wander) => "Crawling to a new spot, away from a bigger one".into(),
+        (Kind::Snakelocks | Kind::Cluster | Kind::Green, Doing::Open) if sunny => {
+            "Open in the sun".into()
         }
+        (Kind::Snakelocks, _) => "Waiting for something to touch its tentacles".into(),
+        (Kind::Beadlet, Doing::Shut) if dry => "Closed up until the water comes back".into(),
+        (Kind::Beadlet, Doing::Shut) => "Closed up".into(),
+        (Kind::Beadlet, _) => "Waiting for something to touch its tentacles".into(),
+        (Kind::Cushion, Doing::Hide) => "Hiding in a nook until dark".into(),
+        (Kind::Cushion, Doing::Graze) => "Grazing on algae, slowly".into(),
+        (Kind::Cushion, _) => "Moving slowly to a nook".into(),
+        (Kind::Shanny | Kind::Goby, Doing::Rest) => "Sitting still on the rock".into(),
+        (Kind::Shanny | Kind::Goby, Doing::Hide) => "In its crevice, waiting for the tide".into(),
+        (Kind::Shanny | Kind::Goby, Doing::Leave) => "Heading out to sea".into(),
+        (Kind::Sucker, Doing::Hide) => "Holding on in its nook".into(),
+        (Kind::Sucker, Doing::Wander) => "Out of its nook for a few minutes".into(),
         (Kind::Shell, _) => "Empty, but a hermit crab could move in".into(),
         (Kind::Husk, _) if a.grew_it.kind == Kind::Lobster => {
             "Left behind by a lobster that outgrew it".into()
@@ -400,7 +424,6 @@ fn doing(
         (Kind::Barnacle | Kind::Mussel, Doing::Shut) => "Closed until the water comes back".into(),
         (Kind::Barnacle, _) => "Catching food with its feet".into(),
         (Kind::Mussel, _) => "Filtering food out of the water".into(),
-        (Kind::Cluster | Kind::Green, Doing::Open) if sunny => "Open in the sun".into(),
         (Kind::Anemone | Kind::Cluster | Kind::Green | Kind::Dahlia, Doing::Shut)
             if a.food > 0.3 && !dry =>
         {
@@ -480,8 +503,8 @@ fn doing(
     }
 }
 
-fn shell(a: &crate::animal::Animal) -> String {
-    let word = a.grew_it.kind.word();
+fn shell(place: &Place, a: &crate::animal::Animal) -> String {
+    let word = a.grew_it.kind.word_in(place);
     match (a.kind(), a.grew_it.name()) {
         (Kind::Hermit, Some(name)) => {
             format!("Its shell used to belong to {name} the {word}.")

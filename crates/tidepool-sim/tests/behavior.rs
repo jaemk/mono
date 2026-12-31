@@ -6,7 +6,7 @@ use tidepool_sim::animal::{Animal, Doing, KINDS, Kind};
 use tidepool_sim::chapter::Chapter;
 use tidepool_sim::checkpoint::Checkpoint;
 use tidepool_sim::log::What;
-use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, Place, QUONNIE};
+use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, PORTHLEVEN, Place, QUONNIE};
 use tidepool_sim::pool::Pool;
 use tidepool_sim::rules::{Rules, Trait};
 use tidepool_sim::simulation::Simulation;
@@ -34,7 +34,7 @@ fn look(pool: &Pool, known: usize, year: &mut Year) {
     let (before, now) = (&pool.before, &pool.world);
     let at = format!("{} at {}", pool.place.key, pool.minute());
     for event in &pool.log[known..] {
-        let text = || format!("{at}: {}", event.text());
+        let text = || format!("{at}: {}", event.text_in(pool.place));
         let gone = match event.what {
             What::Ate | What::GullTook => event.other,
             What::Left => event.who,
@@ -53,7 +53,13 @@ fn look(pool: &Pool, known: usize, year: &mut Year) {
                 }
             }
             (What::Chased | What::Clawed, _, Some(loser)) => {
-                let loser = of(before, loser.id).expect("it was there");
+                // One that came in this very minute may be chased as well.
+                let Some(loser) = of(before, loser.id) else {
+                    let new = of(now, loser.id).is_some_and(|b| b.came == now.minute);
+                    assert!(new, "{}, and it was not there", text());
+                    year.chased += 1;
+                    continue;
+                };
                 assert_eq!(loser.held, 0, "{}, and it was eaten", text());
                 assert!(loser.shy <= now.minute, "{}, and it ran already", text());
                 year.chased += 1;
@@ -62,11 +68,12 @@ fn look(pool: &Pool, known: usize, year: &mut Year) {
         }
     }
     let level = pool.level((pool.minute() * 60) as f64) as f32;
-    // Above this it is not yet time to get back to the deeper water. The sea falls faster in Maine.
-    let high = if pool.place.key == "bar-harbor" {
-        450.0
-    } else {
-        250.0
+    // Above this it is not yet time to get back to the deeper water. The sea falls faster in Maine
+    // and in Cornwall.
+    let high = match pool.place.key {
+        "bar-harbor" => 450.0,
+        "porthleven" => 500.0,
+        _ => 250.0,
     };
     for a in &now.animals {
         year.days[a.kind() as usize] += 1.0 / 1_440.0;
@@ -125,7 +132,9 @@ fn a_year_in(place: &'static Place) {
         assert_eq!(rule > 0.0, kind.comes_and_goes(), "{kind:?}");
         if rule > 0.0 {
             let (days, left) = (year.days[kind as usize], year.left[kind as usize]);
-            assert!(left >= 8, "{}: {left} {kind:?} left", place.key);
+            // Rock gobies stay for 3 months, and there are 1 or 2.
+            let enough = if rule < 90.0 { 8 } else { 4 };
+            assert!(left >= enough, "{}: {left} {kind:?} left", place.key);
             let stayed = days / left as f64;
             assert!(
                 (0.5..2.0).contains(&(stayed / rule)),
@@ -157,4 +166,9 @@ fn a_year_in_oahu() {
 #[test]
 fn a_year_in_bar_harbor() {
     a_year_in(&BAR_HARBOR);
+}
+
+#[test]
+fn a_year_in_porthleven() {
+    a_year_in(&PORTHLEVEN);
 }

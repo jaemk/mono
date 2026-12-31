@@ -6,7 +6,7 @@ use tidepool_sim::animal::{KINDS, Kind};
 use tidepool_sim::chapter::Chapter;
 use tidepool_sim::checkpoint::Checkpoint;
 use tidepool_sim::log::What;
-use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, PLACES, Place, QUONNIE};
+use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, PLACES, PORTHLEVEN, Place, QUONNIE};
 use tidepool_sim::pool::Pool;
 use tidepool_sim::readings::Reading;
 use tidepool_sim::rules::{Rules, Trait};
@@ -17,7 +17,6 @@ use tidepool_sim::world::state::Broken;
 /// Noon on 25 December 2026, in the first chapter.
 const CHRISTMAS: i64 = 1_798_218_000;
 const DAY: i64 = 1_440;
-const V1: Simulation = Simulation::FIRST;
 const NOW: Simulation = Simulation::LATEST;
 
 /// The hours from a unix minute to another, with a hole of 5 days in each chapter, and one of a few
@@ -257,17 +256,23 @@ fn a_pool_can_be_made_afresh() {
     assert_ne!(next.world.seed, pool.world.seed);
 }
 
-/// The first chapter goes by the first simulation, as it did when people saw it.
+/// The first chapter goes by the simulation that there was when the place was added, as people saw it.
 #[test]
 fn the_first_chapter_is_that_of_the_new_moon() {
+    let began_by = PLACES.map(|place| place.began_by.number());
+    assert_eq!(began_by, [1, 1, 1, 1, 4]);
     for place in PLACES {
+        assert!(place.began_by.logic().needs <= place.needs);
         let chapter = Chapter::at(place, CHRISTMAS);
         let mut now = Pool::at(place, CHRISTMAS);
-        let mut then = Pool::made(place, CHRISTMAS, V1);
+        let mut then = Pool::made(place, CHRISTMAS, place.began_by);
         now.go(10_000, u32::MAX);
         then.go(10_000, u32::MAX);
         same(&now, &then);
-        assert_eq!(Checkpoint::first(place, &chapter).simulation, V1);
+        assert_eq!(
+            Checkpoint::first(place, &chapter).simulation,
+            place.began_by
+        );
         let later = Checkpoint::first(place, &chapter.next(place));
         assert_eq!(later.simulation, Simulation::LATEST);
     }
@@ -426,4 +431,9 @@ fn life_goes_on_in_oahu() {
 #[test]
 fn life_goes_on_in_bar_harbor() {
     life_goes_on(&BAR_HARBOR);
+}
+
+#[test]
+fn life_goes_on_in_porthleven() {
+    life_goes_on(&PORTHLEVEN);
 }

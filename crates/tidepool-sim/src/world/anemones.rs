@@ -9,6 +9,11 @@ use crate::rules::Trait;
 use Doing::*;
 use Kind::*;
 
+/// A beadlet that has one near it fights in about this many minutes.
+const FIGHT: f32 = 60_000.0;
+/// Two beadlets closer than this may fight, in mm.
+pub(super) const FIGHT_REACH: f32 = 60.0;
+
 impl World {
     pub(super) fn anemone(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
         if weather.depth(a.at) < 10.0 {
@@ -16,13 +21,23 @@ impl World {
             a.until = self.minute + 5;
             return;
         }
+        let kind = a.kind();
+        if kind == Beadlet && a.doing == Wander {
+            // The one that lost a fight, on its way to a new spot, a little at a time. It stops for
+            // good where the tide leaves it dry.
+            if a.at.dist(a.home) > 2.0 {
+                self.go_to(a, weather, a.home, 0.4);
+            } else {
+                a.doing = Open;
+            }
+            return;
+        }
         if self.minute < a.until {
             return;
         }
         a.doing = Open;
-        let kind = a.kind();
         let (_, large) = weather.sizes(kind);
-        if !matches!(kind, Anemone | Dahlia) {
+        if !matches!(kind, Anemone | Dahlia | Beadlet) {
             // Algae live in these, and share what they make of the light.
             let light = smooth(5.0, 40.0, weather.sun) * (1.0 - 0.6 * weather.cloud);
             a.food = (a.food + light / (4.0 * DAY as f32)).min(1.0);
@@ -38,15 +53,22 @@ impl World {
             .filter(|b| b.held == 0 || !weather.logic.eaten_once)
             .find(|b| !b.gone && b.at.dist(a.at) < reach);
         // The large ones reach far, and most of what brushes past them gets away.
-        let luck = if kind == Green { 0.04 } else { 0.25 };
+        let luck = match kind {
+            Green => 0.04,
+            Snakelocks => 0.08,
+            _ => 0.25,
+        };
         if let Some(shrimp) = near.map(Animal::id)
             && self.rng.chance(luck)
         {
             a.target = shrimp;
             self.finish_eating(a, weather, log);
-            a.doing = Shut;
+            // A snakelocks never closes, and its tentacles are out for the next one.
+            a.doing = if kind == Snakelocks { Open } else { Shut };
             a.until = self.minute + self.rng.minutes(40, 100);
-        } else if !matches!(kind, Green | Dahlia)
+        } else if kind == Beadlet && self.rng.chance(1.0 / FIGHT) {
+            self.fight(a, weather, log);
+        } else if !matches!(kind, Green | Dahlia | Beadlet | Snakelocks)
             && a.food > 0.8
             && a.size > if kind == Anemone { 36.0 } else { 22.0 }
             && self.count(kind) < weather.rules.count(kind, Trait::Room) + 3
@@ -69,6 +91,49 @@ impl World {
                 ));
             }
         }
+    }
+
+    /// A beadlet anemone stings a smaller one that is touching or near it, with the blue beads
+    /// under its tentacles. The smaller one, or the one with the higher number if they are the same
+    /// size, leaves for a spot 80 to 200 mm away, and is not stung again for two days. True when
+    /// there was one to fight.
+    pub(super) fn fight(&mut self, a: &Animal, weather: &Weather, log: &mut Vec<Event>) -> bool {
+        let loser = self.animals.iter().position(|b| {
+            b.kind() == Beadlet
+                && !b.gone
+                && b.id() != a.id()
+                && b.at.dist(a.at) < FIGHT_REACH
+                && b.shy <= self.minute
+                && b.doing != Wander
+                && (b.size < a.size || (b.size == a.size && b.id() > a.id()))
+        });
+        let Some(loser) = loser else {
+            return false;
+        };
+        let from = self.animals[loser].at;
+        for _ in 0..30 {
+            let to = from + V2::polar(self.rng.range(0.0, TAU), self.rng.range(80.0, 200.0));
+            let crowded = self.animals.iter().any(|b| {
+                b.kind().is_fixed() && !b.gone && b.at.dist(to) < (b.size + 20.0).min(60.0) * 0.5
+            });
+            if !inside(to) || !(-140.0..-50.0).contains(&weather.rock.at(to)) || crowded {
+                continue;
+            }
+            let b = &mut self.animals[loser];
+            b.home = to;
+            b.doing = Wander;
+            b.shy = self.minute + 2 * DAY;
+            let (winner, beaten) = (a.who, b.who);
+            log.push(event(
+                self.minute,
+                What::Fought,
+                Some(winner),
+                Some(beaten),
+                from,
+            ));
+            return true;
+        }
+        false
     }
 
     /// A cauliflower coral feeds at night. All of them spawn on the same mornings of the year.

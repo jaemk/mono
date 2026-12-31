@@ -34,7 +34,14 @@ fn progress(kind: Kind, dice: u64, f: f32) -> f32 {
                 sum + part * smooth(start, start + 0.4 * part, f)
             })
         }
-        Kind::Shrimp | Kind::Fish | Kind::Sculpin | Kind::Blenny | Kind::Gunnel => {
+        Kind::Shrimp
+        | Kind::Fish
+        | Kind::Sculpin
+        | Kind::Blenny
+        | Kind::Gunnel
+        | Kind::Shanny
+        | Kind::Goby
+        | Kind::Sucker => {
             let start = 0.05 + 0.85 * unit(dice);
             let long = if kind == Kind::Shrimp { 0.012 } else { 0.03 };
             smooth(start, start + long, f)

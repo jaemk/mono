@@ -1,6 +1,6 @@
 use tidepool_sim::animal::Kind;
 use tidepool_sim::log::What;
-use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, PLACES, Place, QUONNIE};
+use tidepool_sim::place::{BAR_HARBOR, MONTEREY, OAHU, PLACES, PORTHLEVEN, Place, QUONNIE};
 use tidepool_sim::pool::Pool;
 use tidepool_sim::pose;
 use tidepool_sim::readings::Reading;
@@ -838,6 +838,180 @@ fn life_goes_on_in_bar_harbor() {
     ] {
         let one = (Some(kind as u8), std::mem::discriminant(&what));
         assert!(happened.contains(&one), "{kind:?} never {what:?}");
+    }
+}
+
+/// How many of each there are at any hour of Porthleven's pool, from least to most.
+const LIMITS: [(Kind, usize, usize); 15] = [
+    (Kind::Barnacle, 15, 75),
+    (Kind::Mussel, 4, 40),
+    (Kind::Coralweed, 4, 14),
+    (Kind::Fork, 2, 8),
+    (Kind::Limpet, 2, 10),
+    (Kind::Topshell, 2, 22),
+    (Kind::Beadlet, 2, 10),
+    (Kind::Snakelocks, 1, 6),
+    (Kind::Hermit, 1, 9),
+    (Kind::Crab, 0, 5),
+    (Kind::Shrimp, 0, 14),
+    (Kind::Cushion, 0, 5),
+    (Kind::Shanny, 0, 6),
+    (Kind::Goby, 0, 3),
+    (Kind::Sucker, 0, 2),
+];
+
+/// Three months in Porthleven, from five different starts: what has to hold at any time, and what
+/// happens at some. The counts of each kind after one and after three months are printed.
+#[test]
+fn life_goes_on_in_porthleven() {
+    use tidepool_sim::animal::Doing;
+    use tidepool_sim::chapter::Chapter;
+    use tidepool_sim::checkpoint::Checkpoint;
+    let mut happened = std::collections::HashSet::new();
+    let (mut covered, mut hours) = (0, 0);
+    let mut fought = 0;
+    let mut fed = [(0.0, 0_u32); tidepool_sim::animal::KINDS.len()];
+    let mut range = [(usize::MAX, 0); tidepool_sim::animal::KINDS.len()];
+    for start in [0, 45, 100, 200, 300] {
+        let mut chapter = Chapter::at(&PORTHLEVEN, CHRISTMAS + start * DAY);
+        let mut first = Checkpoint::fresh(&PORTHLEVEN, chapter.start, Simulation::LATEST);
+        for month in 1..=3 {
+            let mut pool = Pool::from(&PORTHLEVEN, chapter, first).unwrap();
+            let mut poses = Vec::new();
+            for minute in (60..=chapter.minutes()).step_by(60) {
+                pool.go(minute, u32::MAX);
+                let label = format!("start {start}, month {month}, minute {minute}");
+                let world = &pool.world;
+                let unix = (pool.minute() * 60) as f64;
+                let level = pool.level(unix);
+                hours += 1;
+                covered += i32::from(level > 0.0);
+                for (kind, _, _) in LIMITS {
+                    let there = world.count(kind);
+                    let (low, high) = &mut range[kind as usize];
+                    (*low, *high) = ((*low).min(there), (*high).max(there));
+                }
+                assert!(world.animals.len() < 220, "{label}");
+                pose::frame(&pool, 0.4, true, &mut poses);
+                for a in poses.chunks(pose::FIELDS) {
+                    assert!(a.iter().all(|n| n.is_finite()), "{label}: {a:?}");
+                }
+                for a in &world.animals {
+                    assert!(pool.place.has(a.kind()), "{label}");
+                    match a.kind() {
+                        // It settled where water stays, and never closes.
+                        Kind::Snakelocks => {
+                            let ground = pool.rock().at(a.at);
+                            assert!(ground < -79.0, "{label}: snakelocks on rock at {ground}");
+                            assert_ne!(a.doing, Doing::Shut, "{label}: a snakelocks closed");
+                        }
+                        Kind::Topshell | Kind::Cushion => {
+                            let (sum, n) = &mut fed[a.kind() as usize];
+                            (*sum, *n) = (*sum + f64::from(a.food), *n + 1);
+                        }
+                        // Not one that is still on its way in from the sea.
+                        Kind::Sucker
+                            if a.doing == Doing::Wander
+                                && a.until > world.minute
+                                && a.came + 240 < world.minute =>
+                        {
+                            assert!(a.at.dist(a.home) < 120.0, "{label}: a sucker is far away");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            println!(
+                "start {start}, after {month} month(s): {}",
+                tidepool_sim::animal::KINDS
+                    .into_iter()
+                    .filter(|kind| pool.world.count(*kind) > 0)
+                    .map(|kind| format!("{kind:?}={}", pool.world.count(kind)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            for event in &pool.log {
+                let text = event.text_in(pool.place);
+                assert!(text.ends_with('.') && !text.contains(['"', '\\']), "{text}");
+                assert!(text.starts_with(char::is_uppercase), "{text}");
+                assert!(!text.contains(", a ") && !text.contains("  "), "{text}");
+                assert!(text.is_ascii() && !text.contains(" - "), "{text}");
+                // Its own words, and none of Rhode Island's.
+                assert!(
+                    !text.contains("green crab") && !text.contains("shrimp"),
+                    "{text}"
+                );
+                fought += i32::from(event.what == What::Fought);
+                let hungry = matches!(
+                    event.who.map(|w| w.kind),
+                    Some(Kind::Topshell | Kind::Cushion)
+                );
+                assert!(!(hungry && event.what == What::Starved), "{text}");
+                happened.insert((
+                    event.who.map(|w| w.kind as u8),
+                    std::mem::discriminant(&event.what),
+                ));
+            }
+            first = Checkpoint::carried(chapter.end, Simulation::LATEST, Some(pool.world));
+            chapter = chapter.next(&PORTHLEVEN);
+        }
+    }
+    let wrong: Vec<String> = LIMITS
+        .into_iter()
+        .map(|(kind, least, most)| (kind, least, most, range[kind as usize]))
+        .filter(|(_, least, most, (low, high))| low < least || high > most)
+        .map(|(kind, least, most, (low, high))| {
+            format!("{kind:?} from {low} to {high}, not {least} to {most}")
+        })
+        .collect();
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    let share = f64::from(covered) / f64::from(hours);
+    assert!(
+        (0.4..0.6).contains(&share),
+        "the sea is over the rim {share}"
+    );
+    assert!(fought <= 12, "{fought} fights in fifteen months");
+    // Enough to eat: on average the stomach is over a third full.
+    for kind in [Kind::Topshell, Kind::Cushion] {
+        let (sum, n) = fed[kind as usize];
+        assert!(
+            sum / f64::from(n) > 0.35,
+            "{kind:?} are hungry: {}",
+            sum / f64::from(n)
+        );
+    }
+    for (kind, what) in [
+        (Kind::Hermit, What::Moved),
+        (Kind::Crab, What::Molted),
+        (Kind::Topshell, What::Came),
+        (Kind::Shanny, What::Ate),
+    ] {
+        let one = (Some(kind as u8), std::mem::discriminant(&what));
+        assert!(happened.contains(&one), "{kind:?} never {what:?}");
+    }
+}
+
+/// From cold to warm water, with a storm in each.
+#[test]
+fn life_goes_on_in_porthleven_in_any_weather() {
+    for (time, water) in [(0, 80), (60, 50), (120, 120), (210, 180)] {
+        let pool = measured_in(&PORTHLEVEN, CHRISTMAS + time * DAY, mixed(water));
+        let label = format!("pool {} at {water}", pool.chapter.number());
+        stranded_in(pool);
+        let mut pool = measured_in(&PORTHLEVEN, CHRISTMAS + time * DAY, mixed(water));
+        pool.go(pool.chapter.minutes(), u32::MAX);
+        for (kind, least, most) in [
+            (Kind::Barnacle, 8, 75),
+            (Kind::Mussel, 3, 40),
+            (Kind::Coralweed, 4, 14),
+            (Kind::Topshell, 2, 22),
+            (Kind::Beadlet, 2, 10),
+            (Kind::Snakelocks, 1, 6),
+            (Kind::Limpet, 1, 10),
+        ] {
+            let count = pool.world.count(kind);
+            assert!((least..=most).contains(&count), "{label}: {count} {kind:?}");
+        }
     }
 }
 

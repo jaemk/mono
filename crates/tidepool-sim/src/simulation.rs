@@ -13,7 +13,7 @@
 
 /// What this build can do. It goes up with every simulation, kind, or number that an older one
 /// does not have. Checkpoints, rules, and readings that use one say so in `needs`.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 const DAY: f64 = 86_400.0;
 
@@ -132,7 +132,7 @@ static LOGIC: [Logic; 4] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Simulation(u32);
+pub struct Simulation(pub(crate) u32);
 
 impl Simulation {
     pub const FIRST: Self = Self(1);

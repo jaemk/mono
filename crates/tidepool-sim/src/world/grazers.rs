@@ -32,6 +32,8 @@ impl World {
         let hunters: &[Kind] = match a.kind() {
             Turban => &[Ochre, Octopus],
             Nerite => &[Aama],
+            // It shies from a sea star or a crab that comes near, and from nothing else.
+            Topshell => &[Star, Crab],
             _ => &[Star, Whelk, Crab, ShoreCrab, Lobster],
         };
         // From an ochre star's middle to the tip of an arm it is some way.
