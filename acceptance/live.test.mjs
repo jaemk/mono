@@ -144,6 +144,7 @@ const SITES = [
   "https://kominick.com/strata/",
   "https://kominick.com/tidepool/",
   "https://kominick.com/herring/",
+  "https://kominick.com/fireflies/",
   "https://kominick.com/bells/",
   "https://kominick.com/unplugged/",
   "https://kominick.com/threeway/",
@@ -508,6 +509,7 @@ test("threeway, bells, tidepool, and unplugged serve their pages and files", asy
   for (const [name, title, file, kind] of [
     ["threeway", "Threeway", "app.js", "text/javascript"],
     ["bells", "Bells", "app.js", "text/javascript"],
+    ["fireflies", "Fireflies", "app.js", "text/javascript"],
     ["tidepool", "Quonnie tide pool", "tidepool.wasm", "application/wasm"],
     ["unplugged", "Unplugged", "unplugged.wasm", "application/wasm"],
   ]) {
