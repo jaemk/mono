@@ -350,6 +350,19 @@ jobs:
           node-version: 24
       - run: make test-drift
 
+  drift-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/drift-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
+
   docker:
     runs-on: ubuntu-latest
     steps:

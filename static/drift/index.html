@@ -4,8 +4,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Drift</title>
+<meta name="description" content="Bottles at sea on a chart of the world, carried by the real ocean currents. Drop one of your own and follow it.">
+<meta property="og:title" content="Drift">
+<meta property="og:description" content="Bottles at sea on a chart of the world, carried by the real ocean currents. Drop one of your own and follow it.">
+<meta name="theme-color" content="#FBFBF6">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%23FBFBF6'/%3E%3Cg transform='rotate(28 32 32)'%3E%3Cpath d='M28 8h8v4h-8z' fill='%236F6547'/%3E%3Cpath d='M28.500 12h7v14c0 4 8 4 8 12v14c0 4-3 6-7 6h-8c-4 0-7-2-7-6V38c0-8 7-8 7-12z' fill='%233E7D5A' stroke='%2323303B' stroke-width='2.500'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<link rel="preload" href="alegreya-sans-regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="alegreya-sans-italic.woff2" as="font" type="font/woff2" crossorigin>
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<p>Drift will show bottles carried by the ocean's currents. The page is not ready yet.</p>
+<div id="chart" tabindex="0" role="group" aria-label="Chart of the oceans. Drag to move it, scroll or pinch to zoom. The arrow keys move it, plus and minus zoom."></div>
+
+<div id="top">
+  <header id="head" class="panel">
+    <h1>Drift</h1>
+    <p id="sentence">Bottles at sea, carried by the real currents.</p>
+    <p id="invite">Press one to see its trip, or drop your own.</p>
+  </header>
+  <div id="problem" class="panel" role="alert" hidden>
+    <p>The sea can't be reached right now. The chart still works. Try again in a few minutes.</p>
+    <button id="retry" type="button">Try again</button>
+  </div>
+</div>
+
+<div id="zoom" role="group" aria-label="Zoom">
+  <button id="zoom-in" type="button" aria-label="Zoom in"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+  <button id="zoom-out" type="button" aria-label="Zoom out"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg></button>
+</div>
+
+<div id="corner">
+  <div id="km" aria-hidden="true"><span id="km-text"></span><i id="km-bar"></i></div>
+  <p id="credit"><a href="https://open-meteo.com/" rel="noopener">Currents by Open-Meteo.com</a></p>
+</div>
+
+<p id="status" class="sr" role="status" aria-live="polite"></p>
+<noscript><p class="panel" id="no-script">The chart needs JavaScript.</p></noscript>
 </body>
 </html>

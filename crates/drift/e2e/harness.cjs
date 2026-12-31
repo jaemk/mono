@@ -1,0 +1,138 @@
+// What the browser tests of the page share: a server for static/drift that answers the api with
+// the made up sea of crates/drift/tests/made-up-sea.mjs, and a way to open the page in a browser.
+
+const { readFile } = require("node:fs/promises");
+const { createServer } = require("node:http");
+const { extname, join } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright-core");
+
+const WEB = join(__dirname, "../../../static/drift");
+const TYPES = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain",
+  ".bin": "application/octet-stream",
+};
+
+const state = {
+  server: null,
+  browser: null,
+  sea: null,
+  flow: null,
+  /** The number of an error that /api/sea answers with, or 0. */
+  failing: 0,
+  /** The paths that the page asked for since it was opened. */
+  asked: [],
+};
+
+async function start() {
+  const { madeUpSea } = await import(pathToFileURL(join(__dirname, "../tests/made-up-sea.mjs")).href);
+  state.sea = madeUpSea();
+  state.flow = state.sea.flow();
+  state.server = createServer(async (request, response) => {
+    const { pathname: path } = new URL(request.url, "http://x");
+    state.asked.push(path);
+    const json = (status, body, headers = {}) => {
+      response.writeHead(status, { "content-type": "application/json", ...headers });
+      response.end(JSON.stringify(body));
+    };
+    if (path === "/api/sea") {
+      return state.failing ? json(state.failing, { error: "The sea is being read." }) : json(200, state.sea.sea());
+    }
+    if (path === "/api/flow") {
+      response.writeHead(200, { "content-type": "application/octet-stream", "x-flow-date": "2026-12-31" });
+      return response.end(state.flow);
+    }
+    const id = /^\/api\/bottles\/(\d+)$/.exec(path)?.[1];
+    if (id) {
+      const detail = state.sea.detail(Number(id));
+      return detail ? json(200, detail) : json(404, { error: "Nobody has that bottle." });
+    }
+    if (path === "/api/words") return json(200, state.sea.words());
+    const file = join(WEB, path === "/" ? "index.html" : path);
+    const body = file.startsWith(WEB) ? await readFile(file).catch(() => null) : null;
+    response.writeHead(body ? 200 : 404, { "content-type": TYPES[extname(file)] ?? "text/plain" });
+    response.end(body);
+  });
+  await new Promise((ready) => state.server.listen(0, "127.0.0.1", ready));
+  state.browser = await chromium.launch({
+    executablePath: process.env.CHROME || undefined,
+    // canvas 2D is much faster drawn by the CPU than by a software GL
+    args: (process.env.CHROME_ARGS || "--disable-gpu").split(" "),
+  });
+}
+
+async function stop() {
+  await state.browser?.close();
+  state.server?.close();
+}
+
+/**
+ * Opens the page and hands it to `use` once it has drawn. The clock stands at the time of the made
+ * up sea. Pass `shot` for a screenshot of the page after `use`. The page's errors fail the test,
+ * and so does a request to anything but the test's own server.
+ */
+async function visit([width, height], use, { reduced = true, shot = "", failing = 0, expect = [], scale = 1, slow = true, before = null } = {}) {
+  const context = await state.browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: scale,
+    hasTouch: Math.min(width, height) < 600,
+    reducedMotion: reduced ? "reduce" : "no-preference",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(60_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !expect.some((part) => m.text().includes(part))) errors.push(m.text());
+  });
+  page.on("request", (r) => {
+    if (!r.url().startsWith(`http://127.0.0.1:${state.server.address().port}/`) && !r.url().startsWith("data:")) errors.push(`asked ${r.url()}`);
+  });
+  await page.addInitScript(
+    ({ ms, slow }) => {
+      // the clock is at the time of the made up sea and goes on from there
+      const clock = Date.now.bind(Date);
+      const shift = ms - clock();
+      Date.now = () => clock() + shift;
+      if (!slow) return;
+      // Without a graphics card a frame takes a while, and nothing else would get a turn.
+      const next = requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (f) => setTimeout(() => next(f), 40);
+    },
+    { ms: state.sea.now * 1000, slow },
+  );
+  state.failing = failing;
+  state.asked = [];
+  await before?.(page);
+  try {
+    await page.goto(`http://127.0.0.1:${state.server.address().port}/`);
+    await page.locator("html[data-ready]").waitFor({ state: "attached" }).catch((error) => {
+      throw new Error(`the page did not get ready; it asked for ${state.asked.join(" ")}; ${errors.join("; ")}`, { cause: error });
+    });
+    await page.evaluate(() => document.fonts.ready);
+    await use(page);
+    if (shot) await page.screenshot({ path: join(process.env.OUT, `${shot}-${width}x${height}.png`) });
+    if (errors.length) throw new Error(`the page reported: ${errors.join("; ")}`);
+  } finally {
+    state.failing = 0;
+    await context.close();
+  }
+}
+
+/** The bottles that are in view and not near the edge, from the page: [{ id, x, y }]. */
+const inView = (page, margin = 60) =>
+  page.evaluate((m) => {
+    const d = window.drift;
+    return d.bottles.items
+      .filter((i) => i.x > m && i.y > m && i.x < d.chart.width - m && i.y < d.chart.height - m)
+      .map((i) => ({ id: i.bottle.id, x: i.x, y: i.y, state: i.bottle.state }));
+  }, margin);
+
+const SIZES = { desktop: [1280, 800], phone: [390, 844], landscape: [844, 390], small: [320, 600] };
+
+module.exports = { SIZES, WEB, inView, start, state, stop, visit };
