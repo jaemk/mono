@@ -368,8 +368,8 @@ test("level 11 gives up with a proof, and marks the level solved", async () => {
     await openLevel(page, 11);
     await page.getByRole("button", { name: "I give up", exact: true }).click();
     await page.locator("#give-up-out").waitFor();
-    await page.locator("#result-title", { hasText: "No way breaks them" }).waitFor({ timeout: 120_000 });
-    assert.match(await text(page, "#result"), /1,295,641 states/);
+    await page.locator("#result-title", { hasText: "Nothing breaks them" }).waitFor({ timeout: 120_000 });
+    assert.match(await text(page, "#result"), /1,295,641 situations/);
     assert.equal(await page.locator("#result-title .check").count(), 1);
     assert.equal(await page.locator('#result a[href*="verdi-raft"]').count(), 1);
     assert.match((await page.locator('button[data-level="11"]').getAttribute("aria-label")) ?? "", /solved/);
@@ -385,7 +385,7 @@ test("the workbench finds a way to break servers, and says when there is none", 
     for (let i = 0; i < 10; i++) await page.locator(`#bench-rules input[data-rule="${i}"]`).uncheck();
     await page.locator("#bench-check").click();
     await page.locator("#bench-show").waitFor({ state: "visible" });
-    assert.match(await text(page, "#bench-status"), /^Found a way that breaks them in \d+ moves/);
+    assert.match(await text(page, "#bench-status"), /^Found a way to break them in \d+ moves?\. There is no shorter one\.$/);
     await page.locator("#bench-show").click();
     await page.locator("#result-title", { hasText: /^They broke: / }).waitFor();
     assert.match(await title(page), /^They broke: /);
@@ -697,7 +697,11 @@ test("from 900 px the result is in two columns and low", async () => {
     assert.match(await text(page, ".result-main"), /What happened/);
     assert.match(await text(page, ".result-main"), /Why they let it happen/);
     assert.match(await text(page, ".result-side"), /The rule that prevents it/);
-    assert.equal(await page.locator(".result-side button").count() >= 3, true);
+    const tops = await page.locator("#result h3").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    assert.equal(tops[0], tops[2], "the two columns begin at the same height");
+    const buttons = await page.locator("#result .actions button").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    assert.equal(buttons.length, 4);
+    assert.equal(new Set(buttons).size, 1, "the buttons are in one row");
   });
 });
 
@@ -844,6 +848,27 @@ test("a hint that points into the fold opens it", async () => {
   });
 });
 
+test("on a phone a hint scrolls to what it marks, above the bar", async () => {
+  await visit(PHONE, async (page) => {
+    await openLevel(page, 10);
+    const { way } = await level(page, 10);
+    let scrolled = 0;
+    for (let i = 0; i < way.length; i++) {
+      await pressAll(page, way.slice(i, i + 1));
+      if (await page.locator("#result").isVisible()) break;
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.locator("#hint-button").click();
+      await page.locator(".hinted").waitFor({ state: "attached" });
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const mark = await box(page, ".hinted");
+      const bar = await box(page, "#bar");
+      assert.ok(mark.y >= 0 && mark.y + mark.height <= bar.y, `after move ${i + 1} the mark is at ${mark.y} to ${mark.y + mark.height}, the bar at ${bar.y}`);
+      if ((await page.evaluate(() => scrollY)) > 0) scrolled++;
+    }
+    assert.ok(scrolled > 0, "some of the marks were behind the bar");
+  });
+});
+
 test("in a level with copies the button for a copy is a part of the envelope, at its right", async () => {
   await visit(DESKTOP, async (page) => {
     await openLevel(page, 4);
@@ -923,6 +948,41 @@ test("the shortest way is shown without a check, and the workbench says they bro
     await page.locator("#result-title", { hasText: /^The shortest way: / }).waitFor();
     assert.equal(await page.locator("#result-title .check").count(), 0);
     assert.equal(await page.locator("#result.solved").count(), 0);
+  });
+});
+
+test("a shown way that the player ends by hand is the player's", async () => {
+  await visit(DESKTOP, async (page) => {
+    await openLevel(page, 2);
+    const { way } = await level(page, 2);
+    await pressAll(page, way);
+    await failed(page);
+    await page.locator("#show-way").click();
+    await page.locator("#result-title", { hasText: /^The shortest way: / }).waitFor();
+    await page.locator("#undo-result").click();
+    await pressAll(page, way.slice(-1));
+    await failed(page);
+    assert.match(await title(page), /^Solved: /);
+  });
+});
+
+test("once the servers have failed the mail can't be delivered, and the moves that led there are marked", async () => {
+  await visit(DESKTOP, async (page) => {
+    await openLevel(page, 4);
+    assert.equal(await page.locator("#lanes").isVisible(), false, "no table before the first move");
+    await pressAll(page, await wayOf(page, 4, 1));
+    assert.equal(await page.locator("#lanes").isVisible(), true);
+    assert.doesNotMatch(await text(page, "#history-about"), /red edge/);
+    await pressAll(page, (await wayOf(page, 4)).slice(1));
+    await failed(page);
+    assert.ok((await page.locator(".env").count()) > 0);
+    assert.equal(await page.locator(".env:enabled").count(), 0);
+    assert.equal(await page.locator(".copy").count(), 0);
+    assert.match(await text(page, "#history-about"), /The moves with a red edge led to the failure\.$/);
+    assert.ok((await page.locator(".row.mark .sr-only").count()) > 0);
+    const desk = await box(page, "#desk");
+    const cols = await page.locator(".col").evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [r.left, r.right]));
+    assert.ok(cols[0][0] >= desk.x - 0.5 && cols.at(-1)[1] <= desk.x + desk.width + 0.5, "the torn desk stays in the page's width");
   });
 });
 
@@ -1198,7 +1258,7 @@ test("the shots", async () => {
 
       await openLevel(page, 11);
       await page.getByRole("button", { name: "I give up", exact: true }).click();
-      await page.locator("#result-title", { hasText: "No way breaks them" }).waitFor({ timeout: 120_000 });
+      await page.locator("#result-title", { hasText: "Nothing breaks them" }).waitFor({ timeout: 120_000 });
       await snap(page, `${name}-9-gave-up`);
 
       await page.locator("#workbench-link").click();

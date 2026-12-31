@@ -67,7 +67,7 @@ test("no sentence of any game uses the words that the page keeps for the end", (
       words.whyText(game, level),
       LEVELS[level].mistake,
       LEVELS[level].rule,
-      ...game.servers.flatMap((s) => [words.roleLine(s), words.votedLine(s), words.listLine(s)]),
+      ...game.servers.flatMap((s) => [words.roleLine(s), words.votedLine(s)]),
     ];
     for (const text of all) {
       assert.ok(text, `${label} of level ${level}`);
@@ -87,7 +87,6 @@ test("the words of the desk follow the brief", () => {
   assert.equal(words.lastLine(g), "Nothing has happened yet.");
   assert.equal(words.roleLine(g.servers[0]), "No leader yet");
   assert.equal(words.votedLine(g.servers[0]), null);
-  assert.equal(words.listLine(g.servers[0]), "List: empty");
   g = engine.move({ move: "timeout", arg: 0 });
   assert.equal(
     words.lastLine(g),

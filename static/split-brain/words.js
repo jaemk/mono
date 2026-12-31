@@ -58,11 +58,6 @@ export function votedLine(server) {
   return server.round === 0 ? null : `Has not voted in round ${server.round}`;
 }
 
-export function listLine(server) {
-  if (server.list.length === 0) return "List: empty";
-  return `List: ${server.list.map((e) => customer(e.id).name).join(", ")}`;
-}
-
 // Envelopes
 
 export function envelope(m) {

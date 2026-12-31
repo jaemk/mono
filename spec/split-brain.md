@@ -145,7 +145,8 @@ It is used three ways:
 
 - **Hint**: the shortest way to break the servers from the current state, of which the page shows the
   first move. If the checker's limit is reached first, or there is no way from here, the hint says so
-  and offers to go back to where the level's own way can go on, or to start again.
+  and offers to go back to where it can still be done, or to start again. The page scrolls to what the
+  hint marks when that is off the screen or behind the bar.
 - **Level 11**: every state with the limits that the page names. It finds nothing, and says how many it
   tried.
 - **The workbench**: any choice of rules, 3 or 4 servers, bookings, restarts, and copies.
@@ -233,8 +234,8 @@ before), which opens a panel of six lines and is closed by the same button.
 ### SPLIT-23
 From 900 px the open level's card has the title, then the goal and the mistake beside each other. The
 bar is one row, sticky, the width of the page: two lines of text at the left, the buttons and the move
-count at the right. The result is in two columns (what happened and why at the left, the rule, names, and
-buttons at the right) and is not much higher than 260 px. The history is a table: the lanes at the left
+count at the right. The result is its headline, two columns (what happened and why at the left, the rule,
+the moves, and names at the right), and a row of buttons, and is not much higher than 260 px. The history is a table: the lanes at the left
 (about 55%), each move's text with its button at the right, about 42 px a row, with a header row of the
 server names that stays under the bar. On a phone the levels are one row that scrolls sideways with the
 open level in view, and the history's `Back to here` is a small `Back` button at the right of the text.
@@ -254,8 +255,9 @@ part of the envelope at its right (below it on a phone with four servers), at le
 
 ### SPLIT-26
 What the player did is shown in ink with a green check and a green edge (`Solved: two leaders in round 1`,
-`Solved: Ana's booking is lost`, `No way breaks them`), red stays for what is broken. The shortest way is
-headed `The shortest way: ...` without a check, a workbench game `They broke: ...`. The moves line is
+`Solved: Ana's booking is lost`, `Nothing breaks them`), red stays for what is broken. The shortest way is
+headed `The shortest way: ...` without a check, unless the player makes a move of it by hand, and a
+workbench game `They broke: ...`. Once the servers have failed no message can be delivered. The moves line is
 `6 moves, the fewest possible.` or `9 moves. It can be done in 6.`, with `Your best is 7.` only when that
 is another number. First-time notes are one box with one `Got it` and are hidden while a result is
 shown. What happened and why they let it happen do not repeat each other. The line of what is left to use

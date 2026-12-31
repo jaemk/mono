@@ -23,6 +23,7 @@
   --text: "Sofia Sans", system-ui, sans-serif;
   --narrow: "Sofia Sans Condensed", "Sofia Sans", system-ui, sans-serif;
   --bar-h: 0px;
+  --bar-below: 0px;
 }
 
 .s0 { --paper: #a9dcc3; --tone: #2f8062; }
@@ -33,6 +34,8 @@
 * { box-sizing: border-box; }
 
 [hidden] { display: none !important; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 html { background: var(--bg); }
 
@@ -122,8 +125,8 @@ body.load-failed .play { margin-top: 12px; }
 .level.solved::after {
   content: "";
   position: absolute;
-  top: -7px;
-  right: -7px;
+  top: -9px;
+  right: -9px;
   width: 20px;
   height: 20px;
   border-radius: 50%;
@@ -158,6 +161,7 @@ body.load-failed .play { margin-top: 12px; }
 }
 
 .task h2 { margin-bottom: 4px; }
+.task p { text-wrap: pretty; }
 .task p + p { margin-top: 4px; }
 .task.quiet .goal, .task.quiet .mistake { color: var(--ink2); }
 .task.quiet .notes { display: none; }
@@ -219,9 +223,10 @@ body.load-failed .play { margin-top: 12px; }
 }
 
 .hint {
-  display: grid;
-  gap: 6px;
-  justify-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
   margin-top: 8px;
   padding: 8px 12px;
   background: #f6f3fb;
@@ -229,6 +234,7 @@ body.load-failed .play { margin-top: 12px; }
   border-radius: 6px;
 }
 
+.hint p { flex: 1 1 200px; }
 .hint button { min-height: 40px; }
 
 .give-up-out { margin-top: 8px; }
@@ -465,6 +471,7 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
 }
 
 .env:hover:not(:disabled), .env:focus-visible { background: var(--paper); transform: translateY(-2px); }
+.env:disabled { color: var(--ink); border-color: var(--tone); }
 
 .env::before {
   content: "";
@@ -507,7 +514,11 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
   }
 }
 
-.hinted { outline: 4px dashed var(--ink); outline-offset: 3px; }
+.hinted {
+  outline: 4px dashed var(--ink);
+  outline-offset: 3px;
+  scroll-margin: calc(var(--bar-h) + 12px) 0 calc(var(--bar-below) + 12px);
+}
 
 .ghost {
   position: fixed;
@@ -520,7 +531,8 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
 
 /* A leader in the same round */
 
-.desk.torn { padding: 0; }
+/* The halves move apart inside the width of the page */
+.desk.torn { padding: 0 6px; }
 .col.away-left { transform: translateX(-6px); }
 .col.away-right { transform: translateX(6px); }
 
@@ -545,8 +557,10 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
 .result h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; color: var(--ink); }
 .result h3 { margin: 6px 0 1px; font-size: 14px; }
 .result p { max-width: 74ch; font-size: 15px; line-height: 1.35; }
+.result > p + p { margin-top: 6px; }
 .result .moves { margin-top: 8px; font-weight: 650; }
 .result .names { margin-top: 6px; color: var(--ink2); }
+.result .names a { color: inherit; }
 .result .off-rules { list-style: disc; padding-left: 20px; font-size: 15px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .result .actions button { min-height: 40px; }
@@ -562,18 +576,16 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
   color: #fff;
 }
 
-.result-grid { display: grid; gap: 4px 28px; }
+.result-grid { display: grid; gap: 0 28px; }
 
 @media (min-width: 900px) {
   .result-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-  .result-grid .result-side { padding-top: 26px; }
-  .result-side h3:first-child { margin-top: 0; }
 }
 
 /* What has happened: the lanes of the servers on the left, the words on the right */
 
 .history { margin-top: 12px; }
-.history .about { color: var(--ink2); margin: 2px 0 6px; max-width: 74ch; }
+.history .about { color: var(--ink2); margin: 2px 0 6px; text-wrap: pretty; }
 
 .lanes {
   position: sticky;
@@ -603,7 +615,6 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
 .rows .row .words { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding-bottom: 4px; }
 .rows .row .what { font-size: 15px; line-height: 1.3; }
 .rows .row .num { font-weight: 700; }
-.rows .row .part { color: var(--fail); font-weight: 700; }
 .rows .row .goback { flex: none; min-width: 44px; min-height: 40px; padding: 2px 10px; font-size: 14px; border-color: var(--line); }
 .goback .short { display: inline; }
 .goback .long { display: none; }
@@ -663,6 +674,7 @@ progress { width: 100%; height: 12px; accent-color: var(--ink); }
 .bench-out { margin-top: 10px; display: grid; gap: 8px; justify-items: start; }
 
 footer { margin-top: 20px; color: var(--ink2); }
+footer p { max-width: 90ch; text-wrap: pretty; }
 footer ul { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; }
 footer a { color: var(--ink2); }
 

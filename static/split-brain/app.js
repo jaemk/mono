@@ -72,7 +72,6 @@ const ui = {
   folds: new Set(),
   howOpen: false,
   pace,
-  result: null,
 };
 // The handle that the page's tests use. `render` is for a test that sets a state that the game does not reach by itself.
 ui.render = (options) => render(options);
@@ -125,7 +124,6 @@ function open(which, { fromHash = false, focus = "none" } = {}) {
   ui.level = which;
   ui.shown = false;
   ui.moves = [];
-  ui.result = null;
   ui.folds = new Set();
   if (which === "workbench") {
     ui.bench ??= { rules: Array(10).fill(true), servers: 3, bookings: 1, restarts: 1, copies: 1 };
@@ -153,7 +151,6 @@ function replace(game, moves) {
   ui.moves = moves;
   setGame(game);
   ui.hint = null;
-  ui.result = null;
 }
 
 function afterFailure() {
@@ -182,6 +179,12 @@ function play(mv) {
   render({ focus: focusAfter(mv, server), before, mv });
   if (motion) ringCard(game.history.at(-1)?.actor);
   return true;
+}
+
+/** A move that the player makes. What comes of a way that was shown is the player's from then on. */
+function press(mv) {
+  ui.shown = false;
+  play(mv);
 }
 
 /** A ring in the tone of the server that the last move changed, for a moment. */
@@ -286,7 +289,15 @@ function askForHint() {
     }
     renderBar();
     renderDeskMarks();
+    // The bar has grown by the hint, so what it marks may be behind it.
+    if (r.state === "found") requestAnimationFrame(showHinted);
   });
+}
+
+/** Scrolls to what the hint marks, if it is off the screen or behind the bar. */
+function showHinted() {
+  measureBar();
+  document.querySelector(".hinted")?.scrollIntoView({ block: "nearest", behavior: motion ? "smooth" : "auto" });
 }
 
 function giveUp() {
@@ -510,10 +521,10 @@ function renderBench() {
   show.hidden = out.state !== "found";
   const limits = W.searchLimits(ui.game.setup);
   let text;
-  if (out.state === "running") text = `Looking. It has tried ${W.format(out.tried)} states so far.`;
-  else if (out.state === "found") text = `Found a way that breaks them in ${W.moveCount(out.moves.length)}, the least that it takes.`;
-  else if (out.state === "none") text = `Nothing found. The checker tried all ${W.format(out.tried)} states with ${limits}, and none of them breaks these servers.`;
-  else if (out.state === "limit") text = `Nothing found yet. The checker tried ${W.format(out.tried)} states, as many as it tries, and stopped. There may be a way that takes more moves.`;
+  if (out.state === "running") text = `Looking. It has tried ${W.format(out.tried)} situations so far.`;
+  else if (out.state === "found") text = `Found a way to break them in ${W.moveCount(out.moves.length)}. There is no shorter one.`;
+  else if (out.state === "none") text = `Nothing found. The checker tried all ${W.format(out.tried)} situations that are possible with ${limits}, and these servers made no mistake in any of them.`;
+  else if (out.state === "limit") text = `Nothing found. The checker stopped after ${W.format(out.tried)} situations, which is as far as it looks. There may still be a longer way.`;
   else text = "The checker could not run.";
   $("bench-status").textContent = text;
 }
@@ -562,7 +573,7 @@ function renderBar() {
   $("give-up-out").hidden = !out || out.state !== "running";
   if (out?.state === "running") {
     $("give-up-progress").value = Math.min(out.tried / LEVEL_11_STATES, 0.99);
-    $("give-up-status").textContent = `The checker has tried ${W.format(out.tried)} states.`;
+    $("give-up-status").textContent = `The checker has tried ${W.format(out.tried)} situations.`;
   }
   renderHint();
   const keys = [];
@@ -580,22 +591,22 @@ function renderHint() {
   const buttons = [];
   let text;
   if (hint.state === "running") {
-    text = `Looking for the shortest way to break the servers from here. It has tried ${W.format(hint.tried)} states.`;
+    text = `Looking for the shortest way from here. The checker has tried ${W.format(hint.tried)} situations.`;
   } else if (hint.state === "found") {
     const first = hint.way[0];
     const rest = hint.way.length - 1;
-    text = `Hint: ${W.moveText(first, ui.game)} ${rest === 0 ? "That breaks them." : `After that it takes ${W.moveCount(rest)} more.`}`;
+    text = `Hint: ${W.moveText(first, ui.game)} ${rest === 0 ? "That breaks them." : `After that, ${rest} more ${rest === 1 ? "move is" : "moves are"} enough.`}`;
   } else if (hint.state === "none") {
-    text = `From here no way breaks these servers within the checker's limits (it tried ${W.format(hint.tried)} states).`;
+    text = `From here these servers can't be broken anymore, as far as the checker looks. It tried ${W.format(hint.tried)} situations.`;
   } else if (hint.state === "limit") {
-    text = `The checker tried ${W.format(hint.tried)} states from here and found no way. That is as far as it looks.`;
+    text = `The checker tried ${W.format(hint.tried)} situations from here and found no way. That is as far as it looks.`;
   } else {
     text = "The checker could not run.";
   }
   if (back) {
     const n = hint.back;
     if (level()?.way && n < ui.moves.length) {
-      buttons.push(h("button", { type: "button", id: "hint-back", onclick: () => goBack(n) }, "Go back to where the level's own way can go on"));
+      buttons.push(h("button", { type: "button", id: "hint-back", onclick: () => goBack(n) }, "Go back to where it can still be done"));
     }
     buttons.push(h("button", { type: "button", id: "hint-again", onclick: startAgain }, "Start again"));
   }
@@ -638,7 +649,7 @@ function serverCard(s) {
   const act = (kind, text) =>
     h(
       "button",
-      { type: "button", class: "act", "data-act": kind, "data-server": s.id, "aria-label": `${text} ${s.id}`, onclick: () => play({ move: kind, arg: indexOf(s.id) }) },
+      { type: "button", class: "act", "data-act": kind, "data-server": s.id, "aria-label": `${text} ${s.id}`, onclick: () => press({ move: kind, arg: indexOf(s.id) }) },
       text,
     );
   if (s.moves.includes("timeout")) buttons.push(act("timeout", "Time out"));
@@ -683,15 +694,17 @@ function envelope(m) {
       class: `env ${toneOf(m.from)}${why ? " pale" : ""}${hinted && ui.hint.way[0].move === "deliver" ? " hinted" : ""}`,
       "data-msg": m.id,
       "data-deliver": m.id,
+      // Once the servers have failed there is nothing more to deliver.
+      disabled: Boolean(ui.game.failure),
       "aria-label": `${W.envelopeLabel(m)} Deliver.`,
-      onclick: () => play({ move: "deliver", arg: m.id }),
+      onclick: () => press({ move: "deliver", arg: m.id }),
     },
     h("span", { class: "etitle" }, e.title),
     h("span", { class: "esub" }, e.sub),
     why ? h("span", { class: "ewhy" }, why) : null,
   );
   const kids = [main];
-  if (ui.game.setup.copies > 0) {
+  if (ui.game.setup.copies > 0 && !ui.game.failure) {
     kids.push(
       h(
         "button",
@@ -701,7 +714,7 @@ function envelope(m) {
           "data-copy": m.id,
           disabled: !copies,
           "aria-label": `Deliver, keep a copy. ${W.envelopeLabel(m)}`,
-          onclick: () => play({ move: "copy", arg: m.id }),
+          onclick: () => press({ move: "copy", arg: m.id }),
         },
         "Keep a copy",
       ),
@@ -811,7 +824,9 @@ function renderHistory() {
   $("history-about").textContent =
     g.history.length === 0
       ? "Nothing yet. Each move you make is a row here, with the latest at the top."
-      : "Each row is one move, with the latest at the top. An arrow goes from the server that sent a message to the one that got it.";
+      : "Each row is one move, with the latest at the top. An arrow goes from the server that sent a message to the one that got it." +
+        (marked.size ? " The moves with a red edge led to the failure." : "");
+  $("lanes").hidden = g.history.length === 0;
   const rows = g.history.map((r, i) => {
     const lines = g.servers.map((s, k) => h("i", { class: `line ${toneOf(s.id)}`, style: `left: ${((k + 0.5) / n) * 100}%` }));
     const parts = [...lines];
@@ -833,7 +848,7 @@ function renderHistory() {
       h(
         "div",
         { class: "words" },
-        h("p", { class: "what" }, h("span", { class: "num" }, `Move ${r.n}. `), ui.texts[i], marked.has(r.n) ? h("span", { class: "part" }, " Part of the failure.") : null),
+        h("p", { class: "what" }, h("span", { class: "num" }, `Move ${r.n}. `), ui.texts[i], marked.has(r.n) ? h("span", { class: "sr-only" }, " This led to the failure.") : null),
         i < g.history.length - 1
           ? h(
               "button",
@@ -873,7 +888,7 @@ function renderResult() {
   if (giveUp) return renderProof(box);
   if (nothing) {
     box.classList.remove("solved");
-    box.replaceChildren(h("h2", { id: "result-title", tabindex: "-1" }, "The checker stopped"), h("p", {}, `It tried ${W.format(ui.giveUp.tried)} states and did not finish.`));
+    box.replaceChildren(h("h2", { id: "result-title", tabindex: "-1" }, "The checker stopped"), h("p", {}, `It tried ${W.format(ui.giveUp.tried)} situations and did not finish.`));
     return;
   }
   const n = levelNumber();
@@ -885,11 +900,8 @@ function renderResult() {
   const headline = isWorkbench() ? `They broke: ${what}` : ui.shown ? `The shortest way: ${what}` : `Solved: ${what}`;
   const solved = !isWorkbench() && !ui.shown;
   const best = n && !ui.shown ? ui.best[n] : null;
-  const first = [
-    h("h2", { id: "result-title", tabindex: "-1" }, solved ? checkIcon() : null, headline),
-    h("h3", {}, "What happened"),
-    h("p", {}, W.whatHappened(g)),
-  ];
+  const title = h("h2", { id: "result-title", tabindex: "-1" }, solved ? checkIcon() : null, headline);
+  const first = [h("h3", {}, "What happened"), h("p", {}, W.whatHappened(g))];
   const second = [];
   if (n) {
     first.push(h("h3", {}, "Why they let it happen"), h("p", {}, [copy.mistake, " ", why ?? ""].join("")));
@@ -902,24 +914,25 @@ function renderResult() {
     );
   }
   second.push(h("p", { class: "moves" }, W.resultMoves(ui.moves.length, least, best)));
-  if (n && copy.names) {
-    second.push(
-      h(
-        "p",
-        { class: "names" },
-        `For those who want the names: ${copy.names}`,
-        copy.link ? [" ", link(copy.link.href, copy.link.text)] : null,
-      ),
-    );
-  }
+  if (n && copy.names) second.push(h("p", { class: "names" }, withLink(copy.names, copy.link)));
   const buttons = [];
   if (n && n < 11) buttons.push(h("button", { type: "button", class: "primary", id: "next-level", onclick: () => open(n + 1, { focus: "title" }) }, "Next level"));
   if (n && level().way && !ui.shown) buttons.push(h("button", { type: "button", id: "show-way", onclick: () => playWay(level().way) }, "Show me the shortest way"));
   if (isWorkbench()) buttons.push(h("button", { type: "button", id: "again-result", onclick: startAgain }, "Start again"));
   buttons.push(h("button", { type: "button", id: "undo-result", onclick: undo }, "Undo"));
   if (!isWorkbench()) buttons.push(h("button", { type: "button", id: "again-result", onclick: startAgain }, "Start again"));
-  second.push(h("div", { class: "actions" }, buttons));
-  box.replaceChildren(h("div", { class: "result-grid" }, h("div", { class: "result-main" }, first), h("div", { class: "result-side" }, second)));
+  box.replaceChildren(
+    title,
+    h("div", { class: "result-grid" }, h("div", { class: "result-main" }, first), h("div", { class: "result-side" }, second)),
+    h("div", { class: "actions" }, buttons),
+  );
+}
+
+/** The text, with the words that the link has in it as a link. */
+function withLink(text, to) {
+  if (!to) return text;
+  const [before, after] = text.split(to.text);
+  return [before, link(to.href, to.text), after];
 }
 
 function checkIcon() {
@@ -933,26 +946,14 @@ function renderProof(box) {
   const setup = ui.game.setup;
   box.classList.add("solved");
   box.replaceChildren(
+    h("h2", { id: "result-title", tabindex: "-1" }, checkIcon(), "Nothing breaks them"),
+    h("p", {}, `The checker tried all ${W.format(r.tried)} situations that are possible with ${W.searchLimits(setup)}, and these servers made no mistake in any of them.`),
+    h("p", {}, withLink(PROOF_TEXT, { href: PROOF, text: "a proof" })),
     h(
       "div",
-      { class: "result-grid" },
-      h(
-        "div",
-        { class: "result-main" },
-        h("h2", { id: "result-title", tabindex: "-1" }, checkIcon(), "No way breaks them"),
-        h("p", {}, `The checker tried all ${W.format(r.tried)} states with ${W.searchLimits(setup)}. None of them breaks these servers.`),
-        h("p", {}, PROOF_TEXT, " ", link(PROOF, "The proof")),
-      ),
-      h(
-        "div",
-        { class: "result-side" },
-        h(
-          "div",
-          { class: "actions" },
-          h("button", { type: "button", id: "again-result", onclick: startAgain }, "Start again"),
-          h("button", { type: "button", class: "primary", id: "own", onclick: () => open("workbench") }, "Your own servers"),
-        ),
-      ),
+      { class: "actions" },
+      h("button", { type: "button", class: "primary", id: "own", onclick: () => open("workbench", { focus: "title" }) }, "Your own servers"),
+      h("button", { type: "button", id: "again-result", onclick: startAgain }, "Start again"),
     ),
   );
 }
@@ -968,6 +969,16 @@ function placeBar() {
   const main = document.querySelector("main");
   if (phone && bar.parentElement !== main) main.append(bar);
   else if (!phone && bar.parentElement === main) play.insertBefore(bar, wrap);
+}
+
+/** How much of the screen the bar covers, at the top, or at the bottom on a phone. */
+function measureBar() {
+  const bar = $("bar");
+  const above = bar.parentElement.id === "play";
+  const height = bar.hidden ? 0 : bar.offsetHeight;
+  const { style } = document.documentElement;
+  style.setProperty("--bar-h", `${above ? height : 0}px`);
+  style.setProperty("--bar-below", `${above ? 0 : height}px`);
 }
 
 // Motion
@@ -1030,7 +1041,7 @@ function restoreFocus(focus) {
     return;
   }
   if (focus === "title") {
-    $("task-title").focus({ preventScroll: true });
+    $(isWorkbench() ? "bench-title" : "task-title").focus({ preventScroll: true });
     return;
   }
   if (focus === "level") {
@@ -1078,11 +1089,7 @@ function bindControls() {
     true,
   );
   // The names of the lanes stay under the bar while the history scrolls.
-  new ResizeObserver(() => {
-    const bar = $("bar");
-    const wide = !bar.hidden && bar.parentElement.id === "play";
-    document.documentElement.style.setProperty("--bar-h", `${wide ? bar.offsetHeight : 0}px`);
-  }).observe($("bar"));
+  new ResizeObserver(measureBar).observe($("bar"));
   matchMedia("(max-width: 640px)").addEventListener("change", placeBar);
   addEventListener("hashchange", () => {
     const which = fromHash();
