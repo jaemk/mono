@@ -45,7 +45,7 @@ pub fn words() -> &'static Words {
 }
 
 /// Whether the name is a word of the first list, a space, and one of the second.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     let has = |list: &[String], word: &str| list.iter().any(|w| w == word);
     name.split_once(' ')
         .is_some_and(|(a, b)| has(&words().first, a) && has(&words().second, b))

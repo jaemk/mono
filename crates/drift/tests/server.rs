@@ -1035,4 +1035,10 @@ async fn the_fleet_is_imported_once() {
     let place_2 = place_2.unwrap();
     assert!(place_2.ends_with(", Portugal"), "{place_2}");
     assert_eq!(place(1).await.unwrap().2, None);
+    // long ago a trip has one point a day, and then the place where it ended
+    let body: Value = site.server.get("/api/bottles/2").await.json();
+    assert_eq!(
+        body["track"],
+        json!([[48, 0.0001, 0.0002], [54, 38.53, -28.63]])
+    );
 }

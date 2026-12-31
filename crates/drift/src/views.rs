@@ -222,6 +222,14 @@ pub async fn bottle(
                 "wave": (w[last] != i16::MIN).then(|| f64::from(w[last]) / 100.0)})
         };
     }
+    if let Some(ended) = row.get::<Option<i64>, _>("ended") {
+        // the place where it ended, which is up to a day after the last point that was kept
+        let hour = (ended + 3599).div_euclid(3600);
+        while track.last().is_some_and(|p| p.0 >= hour) {
+            track.pop();
+        }
+        track.push((hour, row.get("lat"), row.get("lon")));
+    }
     let waves: Vec<Value> = waves
         .iter()
         .map(|w| json!([w.1, f64::from(w.2) / 100.0]))
