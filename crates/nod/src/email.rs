@@ -286,9 +286,18 @@ pub async fn ask_to_sign_up(state: &State, address: &str, client: &Client) -> Re
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    // only whoever has the address is told
+    let already = match named(&state.db, address).await?.is_empty() {
+        true => String::new(),
+        false => format!(
+            "This address has a nod account already. To use that one, don't type the code in, \
+             and sign in at {} instead.\n\n",
+            state.site.url("/sign-in")
+        ),
+    };
     let text = format!(
         "Your code is {code}\n\n\
-         Type it in where you're signing up for nod, within {CODE_MINUTES} minutes.\n\n\
+         Type it in where you're signing up for nod, within {CODE_MINUTES} minutes.\n\n{already}\
          If you aren't signing up, ignore this. No account is made without the code."
     );
     if let Err(e) = mailer
@@ -367,8 +376,9 @@ pub async fn ask(
     tx.commit().await?;
     let text = format!(
         "Your code is {code}\n\n\
-         Type it in on your account page in nod, within {CODE_MINUTES} minutes. After that, nod can \
-         send you a code here if you forget your password.\n\n\
+         Type it in on your account page in nod, within {CODE_MINUTES} minutes. After that you can \
+         sign in with this address, and nod can send you a code here if you forget your \
+         password.\n\n\
          If you didn't ask for this, ignore it. Nothing more will be sent here."
     );
     if let Err(e) = mailer.send(&address, "Your code for nod", &text).await {
@@ -400,13 +410,13 @@ pub async fn confirm(state: &State, me: &Me, code: &str) -> Result<()> {
         kind: "email",
         request: None,
         title: "Your nod account has a new email address".to_string(),
-        body: "Codes to set your password go there. If you didn't add it, change your password and remove it.".to_string(),
+        body: "It signs you in, and codes to set your password go there. If you didn't add it, change your password and remove it.".to_string(),
     };
     notify::add(&mut tx, note).await?;
     tx.commit().await?;
     // the same one again is no news to it
     if let Some(old) = old.filter(|old| !old.eq_ignore_ascii_case(&address)) {
-        tell_moved(state, me.account, old);
+        tell_moved(state, me, old);
     }
     Ok(())
 }
@@ -426,7 +436,7 @@ pub async fn remove(
     let old = set_address(&mut tx, me.account, None).await?;
     tx.commit().await?;
     if let Some(old) = old {
-        tell_moved(state, me.account, old);
+        tell_moved(state, me, old);
     }
     Ok(())
 }
@@ -547,15 +557,18 @@ pub fn tell_password(state: &State, member: i64) {
     });
 }
 
-/// Tell an address that it isn't the member's anymore (NOD-81).
-fn tell_moved(state: &State, member: i64, address: String) {
+/// Tell an address that it isn't the member's anymore, and the username that
+/// still signs them in (NOD-81).
+fn tell_moved(state: &State, me: &Me, address: String) {
     let state = state.clone();
+    let (member, username) = (me.account, me.username.clone());
     common::trace::spawn(async move {
         let text = format!(
-            "This address was just taken off a nod account, so codes to set its password don't \
-             come here anymore.\n\n\
-             If that wasn't you, sign in at {} and change your password, then add the address \
-             again.",
+            "This address was just taken off a nod account, so it doesn't sign you in and codes \
+             to set the password don't come here anymore. The username {username} still signs you \
+             in.\n\n\
+             If that wasn't you, sign in with it at {} and change your password, then add the \
+             address again.",
             state.site.url("/account")
         );
         let subject = "Your address was taken off nod";

@@ -224,7 +224,7 @@ test("an invite is joined with the account they have, and then shown", async (t)
   t.after(page.stop);
   const text = page.text();
   assert.match(text, /^Sam would like your nod\./);
-  assert.match(text, /You're signed in as james, and join with that\. Each household is separate, with its own requests, rules, and spending\. Sam can't see that you're in another\./);
+  assert.match(text, /You're signed in as James, and join with that account\. Each household is separate, with its own requests, rules, and spending\. Sam can't see that you're in another\./);
   const f = page.$("join-as-form");
   assert.equal(f.elements.name.value, "James");
   assert.equal(f.elements.password, undefined);

@@ -12,13 +12,18 @@ test("without a session the page offers sign in and hides the tabs", async (t) =
   assert.equal(page.$("household-form"), null);
 });
 
-test("signing in posts the username and password, then shows home", async (t) => {
+test("signing in posts an address or a username, and the password, then shows home", async (t) => {
   const page = await boot({ me: null, routes: { "POST /nod/api/login": () => {
     page.route("GET /nod/api/me", [200, JAMES]);
     return [200, { ok: true }];
   } } });
   t.after(page.stop);
-  page.q("#signin-form [name=username]").value = "james";
+  assert.match(page.text("#signin-form"), /Email or username Password sign in/);
+  const who = page.q("#signin-form [name=username]");
+  // an address as long as any fits, on a keyboard with an @
+  assert.equal(who.maxLength, 254);
+  assert.equal(who.getAttribute("inputmode"), "email");
+  who.value = "james";
   page.q("#signin-form [name=password]").value = "correct horse";
   await page.submit("#signin-form");
   assert.deepEqual(page.last("POST /nod/api/login").body, { username: "james", password: "correct horse" });
@@ -65,13 +70,13 @@ test("a locked account shows the server's message", async (t) => {
 });
 
 const CODE = "abcde-fghjk-mnpqr-stvwx-yz012";
-const WRONG_CODE = [401, { code: "wrong_login", message: "wrong username or recovery code" }];
+const WRONG_CODE = [401, { code: "wrong_login", message: "wrong email, username, or recovery code" }];
 
 /** Fill the form that starts a household, and send it. */
 async function startHousehold(page) {
   const f = page.$("household-form");
   f.elements.name.value = "James";
-  f.elements.username.value = "james";
+  if (f.elements.username) f.elements.username.value = "james";
   f.elements.password.value = "correct horse";
   await page.submit("#household-form");
 }
@@ -111,14 +116,18 @@ test("anyone can start a household, which sends this device's time zone", async 
 
 test("signing up takes the code sent to an address, where the server can", async (t) => {
   const page = await boot({ path: "/nod/start", me: null, routes: {
-    "GET /nod/api/recover": [200, { email: true }],
+    "GET /nod/api/recover": [200, { email: true, username: false }],
     "POST /nod/api/household": [200, { ok: true, code_sent: true, minutes: 15 }],
   } });
   t.after(page.stop);
+  // the address is what they sign in with, and a password manager keeps
+  assert.match(page.text("#household-form"), /Your name what your partner sees Email You sign in with it. nod sends a code there to check it. Your partner doesn't see it. Password /);
+  assert.equal(page.$("household-form").elements.username, undefined);
+  assert.equal(page.$("household-form").elements.email.getAttribute("autocomplete"), "username");
   page.$("household-form").elements.email.value = "me@mail.test ";
   await startHousehold(page);
   const { tz, ...first } = page.last("POST /nod/api/household").body;
-  const typed = { name: "James", email: "me@mail.test", username: "james", password: "correct horse" };
+  const typed = { name: "James", email: "me@mail.test", password: "correct horse" };
   assert.deepEqual(first, typed);
   assert.match(page.text(), /^Check your email. nod sent a code to me@mail.test. It works once, for 15 minutes./);
   assert.equal(page.$("household-form"), null);
@@ -161,12 +170,13 @@ test("signing up takes the code sent to an address, where the server can", async
 test("joining as someone new takes the code sent to an address", async (t) => {
   const page = await boot({ path: "/nod/join/tok", me: null, routes: {
     "GET /nod/api/invite/tok": [200, { from: "Alex" }],
-    "GET /nod/api/recover": [200, { email: true }],
+    "GET /nod/api/recover": [200, { email: true, username: false }],
     "POST /nod/api/join": [200, { ok: true, code_sent: true, minutes: 15 }],
   } });
   t.after(page.stop);
   const f = page.$("join-form");
-  for (const [k, v] of Object.entries({ name: "James", email: "me@mail.test", username: "james", password: "correct horse" })) f.elements[k].value = v;
+  assert.equal(f.elements.username, undefined);
+  for (const [k, v] of Object.entries({ name: "James", email: "me@mail.test", password: "correct horse" })) f.elements[k].value = v;
   await page.submit("#join-form");
   await page.click("go back");
   assert.match(page.text(), /^Alex would like your nod./);
@@ -178,12 +188,12 @@ test("joining as someone new takes the code sent to an address", async (t) => {
   });
   await page.submit("#sign-up-code-form");
   assert.deepEqual(page.last("POST /nod/api/join").body,
-    { token: "tok", name: "James", email: "me@mail.test", username: "james", password: "correct horse", code: "abcd-efgh" });
+    { token: "tok", name: "James", email: "me@mail.test", password: "correct horse", code: "abcd-efgh" });
   assert.equal(page.path(), "/nod");
   assert.match(page.text(), /Nothing open/);
 });
 
-test("a server that doesn't take an address yet signs up without a code", async (t) => {
+test("a server that doesn't say so still takes a username", async (t) => {
   const page = await boot({ path: "/nod/start", me: null, routes: {
     "GET /nod/api/recover": [200, { email: true }],
     "POST /nod/api/household": () => {
@@ -192,8 +202,11 @@ test("a server that doesn't take an address yet signs up without a code", async 
     },
   } });
   t.after(page.stop);
+  assert.match(page.text("#household-form"), /Email nod sends a code there to check it. Your partner doesn't see it. Username to sign in with, no spaces/);
+  assert.equal(page.$("household-form").elements.email.getAttribute("autocomplete"), "email");
   page.$("household-form").elements.email.value = "me@mail.test";
   await startHousehold(page);
+  assert.equal(page.last("POST /nod/api/household").body.username, "james");
   assert.equal(page.text("#recovery-code"), CODE);
 });
 
@@ -286,7 +299,7 @@ test("a recovery code sets a new password and comes with another", async (t) => 
   f.elements.code.value = CODE;
   f.elements.password.value = "new horse battery";
   await page.submit("#recover-form");
-  assert.equal(page.toast(), "wrong username or recovery code");
+  assert.equal(page.toast(), "wrong email, username, or recovery code");
   assert.equal(page.$("recover-form").elements.code.value, CODE);
 
   page.route("POST /nod/api/recover", () => {
@@ -338,7 +351,9 @@ test("a recovery code works where codes are emailed too", async (t) => {
   t.after(page.stop);
   await page.click("use your recovery code");
   assert.match(page.text(), /^Use your recovery code./);
+  assert.match(page.text("#recover-form"), /Email or username Recovery code/);
   assert.equal(page.$("recover-form").elements.username.value, "");
+  assert.equal(page.$("recover-form").elements.username.maxLength, 254);
   assert.equal(page.$("recover-form").elements.code.hasAttribute("autocomplete"), false);
 });
 
@@ -670,7 +685,7 @@ test("an email address is added with the code sent to it", async (t) => {
     "POST /nod/api/account/email/remove": [200, { ok: true }],
   } });
   t.after(page.stop);
-  assert.match(page.text("#email"), /^Email Optional. If you forget your password, nod can send a code here that sets a new one./);
+  assert.match(page.text("#email"), /^Email Optional. You can sign in with it, and nod can send a code there if you forget your password./);
   assert.doesNotMatch(page.text(), /Resend/);
   assert.equal(page.$("email-form").hidden, true);
   await page.click("add an address");
@@ -701,7 +716,7 @@ test("an email address is added with the code sent to it", async (t) => {
   await page.submit("#email-confirm-form");
   assert.deepEqual(page.last("POST /nod/api/account/email/confirm").body, { code: "abcd-efgh" });
   assert.equal(page.toast(), "Address confirmed.");
-  assert.match(page.text("#email"), /nod can send a code to me@mail.test./);
+  assert.match(page.text("#email"), /You can sign in with me@mail.test, and nod can send a code there if you forget your password./);
   assert.equal(page.$("email-confirm-form"), null);
 
   // all that is left to do where the server stopped sending
@@ -711,6 +726,8 @@ test("an email address is added with the code sent to it", async (t) => {
   assert.equal(page.$("email-confirm-form"), null);
   page.route("GET /nod/api/account", [200, account({ email: null })]);
   await page.click("remove it", "#email");
+  // they may never have seen the username nod made for them
+  assert.match(page.text("#email-remove-form"), /^After this, you sign in with your username, james. Your password/);
   page.$("email-remove-form").elements.password.value = "correct horse";
   await page.submit("#email-remove-form");
   assert.deepEqual(page.last("POST /nod/api/account/email/remove").body, { password: "correct horse" });
