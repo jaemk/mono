@@ -117,27 +117,30 @@ test("the wheel zooms toward the pointer and keeps the place under it", async ()
   });
 });
 
-test("dragging moves the chart with the pointer, and it goes on a little after the release", async () => {
+test("dragging moves the chart with the pointer, and it goes on a little when the hand was moving", async () => {
   await visit(desktop, async (page) => {
-    const place = await page.evaluate(() => window.drift.chart.fromScreen(600, 400));
-    await page.mouse.move(600, 400);
-    await page.mouse.down();
-    const where = () => page.evaluate(([la, lo]) => window.drift.chart.toScreen(la, lo), [place.lat, place.lon]);
-    for (let i = 1; i <= 4; i++) {
-      await page.mouse.move(600 - i * 20, 400, { steps: 1 });
-      await page.waitForTimeout(30);
-    }
-    const held = await where();
-    assert.ok(Math.abs(held[0] - 520) < 3 && Math.abs(held[1] - 400) < 3, JSON.stringify(held));
-    // the release must follow the last move closely, for the speed of the hand to count
-    for (let i = 5; i <= 8; i++) {
-      await page.mouse.move(600 - i * 20, 400, { steps: 1 });
-      await page.waitForTimeout(30);
-    }
-    await page.mouse.up();
-    await settle(page, 1500);
-    const after = await page.evaluate(([la, lo]) => window.drift.chart.toScreen(la, lo), [place.lat, place.lon]);
-    assert.ok(after[0] < 430, `the chart went on: ${after[0]}`);
+    // The times of the events are given here: how fast the hand was must not depend on how busy the machine is.
+    const cdp = await page.context().newCDPSession(page);
+    /** Drags 160 px to the left in 240 ms and lets go `rest` ms later. Says where that left the chart. */
+    const drag = async (rest) => {
+      const place = await page.evaluate(() => window.drift.chart.fromScreen(600, 400));
+      const where = () => page.evaluate(([la, lo]) => window.drift.chart.toScreen(la, lo), [place.lat, place.lon]);
+      const start = Date.now() / 1000;
+      const mouse = (type, x, ms, buttons) =>
+        cdp.send("Input.dispatchMouseEvent", { type, x, y: 400, button: "left", buttons, clickCount: 1, timestamp: start + ms / 1000 });
+      await mouse("mousePressed", 600, 0, 1);
+      for (let i = 1; i <= 8; i++) await mouse("mouseMoved", 600 - i * 20, i * 30, 1);
+      const held = await where();
+      await mouse("mouseReleased", 440, 240 + rest, 0);
+      await settle(page, 1500);
+      return { held, after: await where() };
+    };
+    const still = await drag(200);
+    assert.ok(Math.abs(still.held[0] - 440) < 3 && Math.abs(still.held[1] - 400) < 3, JSON.stringify(still));
+    assert.ok(Math.abs(still.after[0] - 440) < 3, `it stays after a rest: ${still.after[0]}`);
+    const moving = await drag(10);
+    assert.ok(Math.abs(moving.held[0] - 440) < 3 && Math.abs(moving.held[1] - 400) < 3, JSON.stringify(moving));
+    assert.ok(moving.after[0] < 430, `the chart went on: ${moving.after[0]}`);
   }, { reduced: false });
 });
 

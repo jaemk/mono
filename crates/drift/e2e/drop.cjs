@@ -848,28 +848,31 @@ test("with the motion that the visitor likes, the bottle falls in and the real o
       await openDrop(page);
       await pressSea(page);
       await answered(page);
-      await page.waitForTimeout(400);
+      await page.locator("#panel label", { hasText: "Blue" }).click();
+      /** How much blue glass is well above the place, where nothing but a falling bottle comes. */
+      const above = async () => {
+        const at = await there(page);
+        return near(page, { x: at.x, y: at.y - 34 }, "blue", 12);
+      };
+      assert.equal(await above(), 0);
+      // the page's clock goes at a twentieth of its speed, so that no machine is too slow to see the fall
+      await page.evaluate(() => {
+        const [real, from] = [Date.now, Date.now()];
+        window.fullSpeed = () => (Date.now = real);
+        Date.now = () => from + (real() - from) / 20;
+      });
       await page.locator("#panel .go").click();
-      await page.locator("#panel .log li").first().waitFor();
-      // 46 px above the place a moment ago: the bottle in the glass that was chosen is there
-      const seen = await page.evaluate(
-        () =>
-          new Promise((done) => {
-            const { chart, bottles } = window.drift;
-            const t0 = Date.now();
-            const check = () => {
-              const canvas = document.querySelector("#chart canvas.top");
-              const dpr = canvas.width / parseFloat(canvas.style.width);
-              const found = bottles.get(1003) === null;
-              done({ early: found, ms: Date.now() - t0, dpr, chart: chart.width });
-            };
-            check();
-          }),
-      );
-      assert.ok(seen.ms < 1000);
+      for (let tries = 0; (await above()) < 20; tries++) {
+        assert.ok(tries < 100, "a bottle of the glass that was chosen comes from above");
+        await page.waitForTimeout(50);
+      }
+      await page.evaluate(() => window.fullSpeed());
       await page.waitForFunction(() => window.drift.bottles.get(1003) !== null, null, { timeout: 8000 });
+      await page.locator("#panel .log li").first().waitFor();
       await page.waitForTimeout(1500);
       // nothing is left of the fall: one bottle, with its ring as the card's
+      assert.equal(await above(), 0);
+      assert.ok((await near(page, await there(page), "blue")) > 20, "the bottle is at its place");
       assert.equal(await page.evaluate(() => window.drift.bottles.selected), 1003);
     },
     { reduced: false },

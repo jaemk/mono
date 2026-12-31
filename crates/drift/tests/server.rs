@@ -167,11 +167,13 @@ async fn site_with(all: Rates, forecasts: Rates, fleet_dir: &str) -> Site {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let there = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let config = Config::load();
     let config = Config {
+        database_url: common::test_utils::own_database(&config.database_url),
         marine_url: format!("{there}/v1/marine"),
         flow_url: format!("{there}/flow"),
         fleet_dir: fleet_dir.to_string(),
-        ..Config::load()
+        ..config
     }
     .lowered(all, forecasts);
     let clock: Clock =
