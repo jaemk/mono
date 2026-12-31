@@ -1,0 +1,11 @@
+DROP TABLE flow;
+DROP TABLE drops;
+DROP TABLE salt;
+DROP TABLE pause;
+DROP TABLE calls;
+DROP TABLE cells;
+DROP TABLE forecasts;
+DROP TABLE days;
+DROP FUNCTION days_only_grow();
+DROP TABLE bottles;
+DROP SEQUENCE bottle_ids;

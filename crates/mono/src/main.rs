@@ -113,6 +113,17 @@ async fn main() {
         None
     };
 
+    let drift_config = drift::Config::load();
+    let drift_state = if drift_config.enabled {
+        drift::service::init(drift_config)
+            .await
+            .inspect_err(|e| tracing::error!("the bottles have no database: {e}"))
+            .ok()
+    } else {
+        tracing::info!("drift disabled (DRIFT_ENABLED != true), skipping initialization");
+        None
+    };
+
     let state = AppState {
         spot_state,
         paste_state,
@@ -122,6 +133,7 @@ async fn main() {
         threeway_state,
         tidepool_state,
         herring_state,
+        drift_state,
     };
     let sites = state.sites();
     if migrate_only {

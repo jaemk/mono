@@ -49,8 +49,8 @@ to them with room to spare:
 - A request is one call as long as it has one place, at most 10 variables, and at most 14 days; more of
   any of them counts as several, in fractions. The server asks for one cell of the grid at a time, 3
   variables, 1 day back and 8 days ahead, so each request is one call.
-- A cell is kept for a day and used for every bottle in it. The same cell is never asked for twice at the
-  same time.
+- A cell is used for a day for every bottle in it, and then asked for again, as the model is new by then.
+  A machine never asks for the same cell twice at the same time.
 - Calls are counted in the database before they are sent, both machines together, those that fail too.
   The limits above are settings that can only be lowered.
 - After an answer of 429 nothing is asked for 10 minutes, and twice as long each time it comes again, up
@@ -74,13 +74,15 @@ hour. After three months the hours of a bottle are thinned to one in six.
 
 ### DRIFT-6
 A bottle that comes onto land has washed ashore: its trip ends there, with the time and the name of the
-nearest town (GeoNames, places with more than 500 people, CC BY 4.0), `on Block Island, 3 km from New
-Shoreham`. Land is Natural Earth's 1:10m land with the minor islands (public domain). A bottle that has
-no current within 20 km for a week has got stuck in ice or in a harbor and ends there too.
+nearest town (GeoNames, places with more than 500 people, CC BY 4.0), and of the island if it is one of the
+large ones that Natural Earth has a name for: `on Crete, 3 km from Rethymno, Greece`, `4 km from New
+Shoreham, Rhode Island`. Land is Natural Earth's 1:10m land with the minor islands (public domain). A
+bottle that has no current within 15 km for a week has got stuck in ice or in a harbor and ends there too.
 
 ### DRIFT-7
 For each bottle the server works out where it is expected to go in the next 7 days, with the same steps:
-when it is dropped, and again when someone opens its card and the last one is more than a day old. A week
+when it is dropped, and again when someone opens its card and the last one is more than a day old. The
+card doesn't wait for it. A week
 goes through about 20 cells, so doing it for every bottle every day would be too many calls. It is replaced
 each time and drawn as an expectation, with the time it was worked out. When there are no calls left for
 it, the card shows the last one.
@@ -104,10 +106,16 @@ The fleet: 100 bottles dropped on January 1, 2022 at 00:00 UTC at places all aro
 first of them 8 km off Charlestown, Rhode Island. `bin/drift-fleet.mjs` works out their trips up to a given
 hour from Open-Meteo's archive of the same model (the open bucket `openmeteo`, CC BY 4.0), with the same
 steps and the same land as the server, and writes them to `crates/drift/fleet/`. It doesn't use the API.
-It asks for one thing at a time with a pause between, keeps what it has read, and goes on from there when
-it is run again, so no part is loaded twice. The reader for that archive is under the GPL, so it is no part of this repository: the script says how to install it for
-the run. A migration or the server's first start puts the fleet in the database, and from there on its
-bottles are like all others.
+It has up to 8 requests at a time and 40 a second, waits 5 minutes when the bucket asks for fewer, keeps
+what it has read, and goes on from there when it is run again, so no part is loaded twice. The reader for
+that archive is under the GPL, so it is no part of this repository: the script says how to install it for
+the run. The server's first start puts the fleet in the database, and from there on its bottles are like
+all others.
+
+An hour in the archive is half an hour later than the same hour of the API, which gives the mean of two of
+them (compared on December 31, 2026 for a cell over 10 days: 22 mm/s apart then, and 56 mm/s without the
+half hour). For the fleet this only means that its trips up to the import are those of half an hour later.
+Both have the currents in steps of 0.05 m/s.
 
 ## The chart
 
@@ -119,9 +127,9 @@ Natural Earth at 1:110m, 1:50m, and 1:10m, the last in tiles that are loaded whe
 
 ### DRIFT-12
 Fine moving streaks show how the water flows today: NOAA CoastWatch's daily surface currents from
-satellite altimetry (0.25 degree, free to use with credit), which the server fetches once a day, makes
-smaller, and serves. The key says that they are the large currents only, without tides. They can be
-turned off, and are still with reduced motion.
+satellite altimetry (0.25 degree, free to use with credit), which the server looks for every 6 hours when
+somebody visits, takes at every fourth cell, and serves. The key says that they are the large currents
+only, without tides. They can be turned off, and are still with reduced motion.
 
 ### DRIFT-13
 Every bottle is a small bottle of its glass on the chart, those ashore pale. Pressing one opens its
@@ -146,8 +154,8 @@ The page has to be clear at once. It opens on the whole Atlantic with the fleet 
 says what this is. The first thing to press is `Drop a bottle`. Then the page asks for a place (`Press the
 sea where you want to drop it`), shows the current there now in words and as an arrow (`The water here goes
 northeast at 1.2 km/h`), lets the visitor try other places, and has `Drop it here`. This preview is one
-call at most, and a visitor gets 30 an hour; past that, or when there are no calls left, the place can
-still be used without it. After dropping, the page draws where the week ahead is expected to take the
+call, or a few next to a coast, and a visitor gets 30 an hour; past that, or when there are no calls left,
+the place can still be used without it. After dropping, the page draws where the week ahead is expected to take the
 bottle and says what happens next: `It moves once an hour. Come back tomorrow and see how far it got.` A
 place on land or too near to it says so and offers the nearest one that works.
 

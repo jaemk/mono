@@ -37,6 +37,7 @@ COPY crates/unplugged/Cargo.toml crates/unplugged/Cargo.toml
 COPY crates/herring/Cargo.toml crates/herring/Cargo.toml
 COPY crates/places/Cargo.toml crates/places/Cargo.toml
 COPY crates/split-brain/Cargo.toml crates/split-brain/Cargo.toml
+COPY crates/drift/Cargo.toml crates/drift/Cargo.toml
 
 # Generate stub source files for every workspace member so cargo can
 # compile and cache all third-party dependencies without the real source.
@@ -73,6 +74,7 @@ COPY --from=builder /app/crates/komino/assets ./crates/komino/assets
 COPY --from=builder /app/crates/tick/assets ./crates/tick/assets
 COPY --from=builder /app/crates/santa-run/assets ./crates/santa-run/assets
 COPY --from=builder /app/crates/nod/assets ./crates/nod/assets
+COPY --from=builder /app/crates/drift/fleet ./crates/drift/fleet
 COPY --from=builder /app/crates/strata/assets ./crates/strata/assets
 COPY --from=strata-page /web/node_modules/@jaemk/strata/web ./crates/strata/web/node_modules/@jaemk/strata/web
 COPY --from=builder /app/commit_hash.txt ./commit_hash.txt

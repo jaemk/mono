@@ -1,0 +1,40 @@
+{
+  "land": [
+    [39.0, -98.0, "Kansas"],
+    [23.0, 10.0, "the Sahara"],
+    [-85.0, 0.0, "Antarctica"],
+    [72.0, -40.0, "Greenland"],
+    [41.4, -71.7, "inland of Charlestown, Rhode Island"],
+    [-25.0, 134.0, "Australia"],
+    [60.0, 100.0, "Siberia"],
+    [-1.5, -60.0, "the Amazon"],
+    [64.7, -18.0, "Iceland"],
+    [-17.7, 178.0, "Viti Levu"],
+    [21.5, -158.0, "Oahu"],
+    [51.5, -0.1, "London"],
+    [-88.0, 179.9, "Antarctica at the date line"],
+    [-88.0, -179.9, "Antarctica at the date line, the other side"]
+  ],
+  "water": [
+    [35.0, -45.0, "the Atlantic"],
+    [41.28, -71.62, "8 km off Charlestown, Rhode Island"],
+    [0.5, 0.5, "the Gulf of Guinea, north east of 0, 0"],
+    [-0.5, -0.5, "the Gulf of Guinea, south west of 0, 0"],
+    [0.0, -1.0, "the Gulf of Guinea, west of 0, 0"],
+    [1.0, 0.0, "the Gulf of Guinea, north of 0, 0"],
+    [3.0, 3.0, "the Gulf of Guinea"],
+    [0.0, 180.0, "the date line"],
+    [0.0, -180.0, "the date line, the other side"],
+    [-40.0, -120.0, "the South Pacific"],
+    [89.9, 0.0, "the Arctic Ocean"],
+    [10.0, -30.0, "the tropical Atlantic"],
+    [-30.0, -30.0, "the South Atlantic"],
+    [-60.0, 100.0, "the Southern Ocean"],
+    [42.0, 50.5, "the Caspian Sea"]
+  ],
+  "near": [
+    { "lat": 41.28, "lon": -71.62, "max": 30, "least": 3, "most": 12, "what": "8 km off Charlestown" },
+    { "lat": 35.0, "lon": -45.0, "max": 300, "least": null, "most": null, "what": "nothing in 300 km mid Atlantic" },
+    { "lat": 41.4, "lon": -71.7, "max": 10, "least": 0, "most": 0, "what": "on land" }
+  ]
+}
