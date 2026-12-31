@@ -1603,23 +1603,21 @@ async fn slow_weather(
     let forecast_url = format!("{url}/forecast");
     let grid_url = format!("{url}/grid");
     let point = move |at: String| {
-        let (forecast, city, state, zone) = match at.as_str() {
-            "41.351691,-71.718995" => (Some(forecast_url), "Charlestown", "RI", "America/New_York"),
-            "39.74,-104.99" => (Some(forecast_url), "Denver", "CO", "America/Denver"),
-            "40,-70" => (None, "Siasconset", "MA", "America/New_York"),
+        let down = format!("{grid_url}/down");
+        let (forecast, grid, zone) = match at.as_str() {
+            "41.351691,-71.718995" => (Some(forecast_url), grid_url, "America/New_York"),
+            "39.74,-104.99" => (Some(forecast_url), down, "America/Denver"),
+            "40,-70" => (None, grid_url, "America/New_York"),
             "35,-90" => return Err(StatusCode::SERVICE_UNAVAILABLE),
             _ => return Err(StatusCode::NOT_FOUND),
         };
-        let grid = if city == "Denver" {
-            format!("{grid_url}/down")
-        } else {
-            grid_url
-        };
+        // a town that weather.gov names is not the one that is shown (OUT-10)
+        let town = serde_json::json!({"properties": {"city": "Elsewhere", "state": "ZZ"}});
         Ok(axum::Json(serde_json::json!({"properties": {
             "forecast": forecast,
             "forecastGridData": grid,
             "timeZone": zone,
-            "relativeLocation": {"properties": {"city": city, "state": state}},
+            "relativeLocation": town,
         }})))
     };
     let hour = jiff::SignedDuration::from_hours(1);
@@ -2265,86 +2263,40 @@ async fn test_outside_searches_for_places() {
 
 /// OUT-8
 #[tokio::test]
-async fn test_outside_lists_places_as_json() {
+async fn test_outside_lists_the_same_places_while_a_search_is_typed() {
     let server = get_server().await;
     fake_weather(1, Some(serde_json::json!([]))).await;
-    let list = |path: &str| {
+    let get = |path: String, accept: &'static str| {
         server
-            .get(path)
+            .get(&path)
             .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
     };
-    let answer = list("/outside/places?q=Newport,+RI").await;
-    answer.assert_status_ok();
-    // what is typed is not kept by the browser
-    answer.assert_header(header::CACHE_CONTROL, "no-store");
-    assert!(answer
-        .header(header::CONTENT_TYPE)
-        .to_str()
-        .unwrap()
-        .starts_with("application/json"));
-    let json: serde_json::Value = answer.json();
-    let first = &json["places"][0];
-    assert_eq!(first["name"], "Newport, RI");
-    assert_eq!(first["county"], "Newport County");
-    let at = first["at"].as_str().unwrap();
-    assert!(at.starts_with("41.4") && at.contains(",-71.3"), "{at}");
-    assert_eq!(first.as_object().unwrap().len(), 3, "{first}");
-    // the same list as the page's
-    let page = server
-        .get("/?q=Newport,+RI")
-        .add_header(header::HOST, "outside.kominick.com")
-        .add_header(header::ACCEPT, "text/html")
-        .await
-        .text();
-    assert!(page.contains(&format!("<button name=\"go\" value=\"{at} Newport, RI\">")));
-
-    let many: serde_json::Value = list("/outside/places?q=Springfield").await.json();
-    assert_eq!(many["places"].as_array().unwrap().len(), 8);
-
-    // the ZIP code is in the name
-    let zip: serde_json::Value = list("/outside/places?q=02813").await.json();
-    assert_eq!(zip["places"][0]["name"], "Charlestown, RI 02813");
-    assert_eq!(zip["places"][0].as_object().unwrap().len(), 3);
-
-    let misspelled: serde_json::Value = list("/outside/places?q=Provedence").await.json();
-    assert_eq!(misspelled["places"][0]["name"], "Providence, RI");
-
-    // without a search, or with one that can't be read, it is a mistake, and an empty one is not
-    for path in [
-        "/outside/places",
-        "/outside/places?x=1",
-        "/outside/places?q=%FF",
-    ] {
-        list(path).await.assert_status(StatusCode::BAD_REQUEST);
+    for (text, count) in [("Springfield", 8), ("02813", 1), ("Qqqqqxz", 0)] {
+        // what the page's script asks for
+        let typed: serde_json::Value = get(format!("/places?q={text}"), "*/*").await.json();
+        let typed: Vec<String> = typed["places"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|place| {
+                let zip = place["zip"].as_str().map(|zip| format!(" {zip}"));
+                let name = place["name"].as_str().unwrap();
+                let state = place["state"].as_str().unwrap();
+                format!("<b>{name}, {state}{}</b>", zip.unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(typed.len(), count, "{text}");
+        let html = get(format!("/?q={text}"), "text/html").await.text();
+        let mut rest = html.as_str();
+        for name in typed {
+            let (_, after) = rest.split_once(&name).expect("it isn't next in the page");
+            rest = after;
+        }
     }
-    for path in [
-        "/outside/places?q=",
-        "/outside/places?q=+++",
-        "/outside/places?q=Qqqqqxz",
-    ] {
-        let answer = list(path).await;
-        answer.assert_status_ok();
-        answer.assert_header(header::CACHE_CONTROL, "no-store");
-        assert_eq!(answer.text(), "{\"places\":[]}", "{path}");
-    }
-
-    // only the first 100 letters count: what comes after them is left out
-    let long = format!("/outside/places?q=Springfield{}z", "+".repeat(200));
-    let long = list(&long).await;
-    long.assert_status_ok();
-    let long: serde_json::Value = long.json();
-    let short: serde_json::Value = list("/outside/places?q=Springfield").await.json();
-    assert_eq!(long["places"].as_array().unwrap().len(), 8);
-    assert_eq!(long, short);
-
-    // the form's POST goes on working
-    let chosen = server
-        .post("/outside/places")
-        .add_header(header::HOST, "outside.kominick.com")
-        .form(&[("go", "41.49,-71.31 Newport, RI")])
-        .await;
-    chosen.assert_status(StatusCode::SEE_OTHER);
-    chosen.assert_header(header::LOCATION, "/?at=41.49,-71.31");
+    // there is one search, and this is only where the choice goes
+    let old = get("/outside/places?q=Newport".to_string(), "*/*").await;
+    old.assert_status(StatusCode::METHOD_NOT_ALLOWED);
 }
 
 /// PLACE-9
@@ -2363,6 +2315,18 @@ async fn test_places_are_found_for_pages_of_any_site() {
     assert_eq!(found["places"].as_array().unwrap().len(), 1);
     assert_eq!(found["places"][0]["name"], "Providence");
     assert_eq!(found["places"][0]["state"], "RI");
+
+    // the town of a spot, on the weather page's own host too
+    for host in ["kominick.com", "outside.kominick.com"] {
+        let answer = server
+            .get("/places?at=41.49,-71.31")
+            .add_header(header::HOST, host)
+            .await;
+        answer.assert_status_ok();
+        let found: serde_json::Value = answer.json();
+        assert_eq!(found["places"].as_array().unwrap().len(), 1);
+        assert_eq!(found["places"][0]["name"], "Newport");
+    }
 
     // a browser that asks first what a page may do is told that it can only search
     let first = server
@@ -2471,7 +2435,7 @@ async fn test_outside_remembers_places() {
         "{cookie}"
     );
 
-    // where the browser is, which weather.gov names
+    // where the browser is, which is called after its town (OUT-10)
     let here = press("", &[("go", "39.74,-104.99"), ("located", "1")]).await;
     let here = value(set(&here).unwrap());
     let html = open("/", "text/html", &here).await.text();

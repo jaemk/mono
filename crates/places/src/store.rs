@@ -81,6 +81,15 @@ impl Store {
         ))
     }
 
+    /// The latitude and longitude of a place.
+    pub fn spot(&self, place: u32) -> (f64, f64) {
+        let (lat, long, _) = self.word(place);
+        (
+            format::degrees(lat, format::LAT_ZERO),
+            format::degrees(long, format::LONG_ZERO),
+        )
+    }
+
     pub fn lat(&self, place: u32) -> f64 {
         format::degrees(self.word(place).0, format::LAT_ZERO)
     }

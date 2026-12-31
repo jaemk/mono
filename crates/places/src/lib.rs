@@ -1,5 +1,5 @@
-//! A search for towns in the United States and its territories by name, state, and ZIP code
-//! (`spec/places.md`). It asks nobody, has no database, and never fails.
+//! A search for towns in the United States and its territories by name, state, and ZIP code, or by a
+//! spot (`spec/places.md`). It asks nobody, has no database, and never fails.
 //!
 //! The places are GeoNames' (CC BY 4.0, https://www.geonames.org/): a page that shows one credits
 //! it, with a link. They are in `data/places.tsv` and `data/zips.tsv`, written by
@@ -14,6 +14,7 @@
 //! ```
 
 mod distance;
+mod near;
 mod search;
 #[path = "shared.rs"]
 mod shared;
@@ -59,6 +60,18 @@ pub fn search(text: &str, most: usize) -> Vec<Place> {
         Some(store) => store.search(text, most),
         None => Vec::new(),
     }
+}
+
+/// The town that a spot is in or near, or None when there is none within 50 miles. `lat` and `long`
+/// of the place are the town's, and [`Place::miles_from`] says how far the spot is from there.
+///
+/// ```
+/// let town = places::near(41.45, -71.31).unwrap();
+/// assert_eq!(town.to_string(), "Newport, RI");
+/// assert!(town.miles_from(41.45, -71.31) < 5.0);
+/// ```
+pub fn near(lat: f64, long: f64) -> Option<Place> {
+    Store::open()?.near(lat, long)
 }
 
 /// The code and name of each state and territory that places are in.

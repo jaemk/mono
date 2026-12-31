@@ -283,6 +283,17 @@ fn measure_time_and_memory() {
         8,
         &mut worst,
     );
+    for (what, lat, long) in [
+        ("New York", 40.71, -74.01),
+        ("Texas", 31.0, -100.0),
+        ("the sea", 30.0, -140.0),
+    ] {
+        let start = Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(places::near(std::hint::black_box(lat), long));
+        }
+        println!("the town of a spot in {what}: {:?}", start.elapsed() / 100);
+    }
     println!("slowest of all: {worst:?}");
     println!(
         "most allocated at once: {} bytes",

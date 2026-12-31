@@ -143,6 +143,9 @@ test("places are found for other services, from pages of any site too", async ()
   assert.deepEqual([name, state, county, zip], ["Providence", "RI", "Providence County", null]);
   assert.ok(Math.abs(lat - 41.82) < 0.05 && Math.abs(long + 71.41) < 0.05, `${lat},${long}`);
   assert.match(credit, /GeoNames/);
+  const near = await c.json("GET", "/places?at=41.49,-71.31");
+  assert.deepEqual(near.places.map((p) => `${p.name}, ${p.state}`), ["Newport, RI"], "the town of a spot");
+  assert.ok(near.places[0].distance_miles < 2, `it is ${near.places[0].distance_miles} miles away`);
   const { error } = await c.json("GET", "/places", {}, 400);
   assert.match(error, /\?q=TEXT/);
 });
@@ -239,7 +242,7 @@ hostTest("ip, ugh, and outside are routed by host", async () => {
 hostTest("outside has the weather of another spot", async () => {
   const weather = new Client("https://outside.kominick.com");
   const denver = await expectStatus(await weather.get("/?at=39.74,-104.99"), 200, "outside in Denver");
-  assert.match(denver, /^[^\n]+, CO\n\n/, "it opens with the town");
+  assert.match(denver, /^Denver, CO\n\n/, "it opens with the town");
   assert.match(denver, /^\S[^\n]*: -?\d+ [FC], /m, "plain text has a line per period");
   await expectStatus(await weather.get("/?at=51.51,-0.13"), 404, "outside in London");
   await expectStatus(await weather.get("/?at=here"), 400, "outside nowhere");
@@ -251,17 +254,12 @@ hostTest("outside searches for places and remembers one", async () => {
   assert.match(found, /^Charlestown, RI 02813 \(Washington County\): outside\.kominick\.com\/\?at=41\.\d+,-71\.\d+$/m);
   const typo = await expectStatus(await weather.get("/?q=Provedence,+RI"), 200, "a misspelled search");
   assert.match(typo, /^Providence, RI \(Providence County\): .*\?at=41\.\d+,-71\.\d+$/m);
-  const list = await weather.get("/outside/places?q=Newport,+RI");
-  const { places } = JSON.parse(await expectStatus(list, 200, "the list of places"));
+  // the list while a search is typed
+  const script = await expectStatus(await weather.get("/static/outside/search.js"), 200, "the search's script");
+  assert.match(script, /fetch\(`\/places\?q=/);
+  const { places } = await weather.json("GET", "/places?q=Newport,+RI");
   assert.ok(places.length >= 1 && places.length <= 8);
-  assert.equal(places[0].name, "Newport, RI");
-  assert.equal(places[0].county, "Newport County");
-  assert.match(places[0].at, /^41\.\d+,-71\.\d+$/);
-  assert.equal(list.headers.get("cache-control"), "no-store");
-  await expectStatus(await weather.get("/static/outside/search.js"), 200, "the search's script");
-  const empty = await expectStatus(await weather.get("/outside/places?q="), 200, "the list of an empty search");
-  assert.deepEqual(JSON.parse(empty), { places: [] });
-  await expectStatus(await weather.get("/outside/places"), 400, "the list without a search");
+  assert.deepEqual([places[0].name, places[0].state, places[0].county], ["Newport", "RI", "Newport County"]);
   const none = await expectStatus(await weather.get("/?q=qqqqqxz"), 200, "a search for nowhere");
   assert.match(none, /^No place found/);
   const html = { headers: { accept: "text/html" } };

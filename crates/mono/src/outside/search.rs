@@ -1,15 +1,8 @@
-//! Places by name or ZIP code (OUT-3, OUT-8), found by the `places` crate.
+//! Places by name or ZIP code (OUT-3), found by the `places` crate. While a search is typed, the page
+//! asks `/places` for them itself (OUT-8).
 
-use super::{
-    places::{Place, LONGEST_NAME},
-    spot::Spot,
-};
-use axum::{
-    extract::Query,
-    http::{header, HeaderValue, StatusCode, Uri},
-    response::{IntoResponse, Response},
-    Json,
-};
+use super::{places::LONGEST_NAME, spot::Spot};
+use axum::{extract::Query, http::Uri};
 use serde::{Deserialize, Serialize};
 
 /// How many places a list has.
@@ -35,16 +28,24 @@ pub fn asked(uri: &Uri) -> Option<String> {
     text_of(&asked.q?)
 }
 
+/// What a place is remembered and shown as: `Newport, RI`, and `Charlestown, RI 02813` when it was
+/// found by its ZIP code, as two of them can be in one town. A name that is too long to keep is cut
+/// before its state. `nameOf` in `static/outside/search.js` does the same.
+pub fn name_of(found: &places::Place) -> String {
+    let zip = found.zip.as_ref().map(|zip| format!(" {zip}"));
+    let tail = format!(", {}{}", found.state, zip.unwrap_or_default());
+    let room = LONGEST_NAME.saturating_sub(tail.chars().count());
+    let name: String = found.name.chars().take(room).collect();
+    format!("{}{tail}", name.trim_end())
+}
+
 /// A place in a list.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Match {
-    /// What it is remembered and shown as: `Newport, RI`, and `Charlestown, RI 02813` when it
-    /// was found by its ZIP code, as two of them can be in one town.
     pub name: String,
     /// `LAT,LONG`.
     pub at: String,
     /// Tells places of one name apart.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub county: Option<String>,
 }
 
@@ -52,13 +53,8 @@ impl Match {
     /// None when its spot isn't one that the page takes.
     fn new(found: &places::Place) -> Option<Self> {
         let spot = Spot::parse(&format!("{},{}", found.lat, found.long))?;
-        let zip = found.zip.as_ref().map(|zip| format!(" {zip}"));
-        // a name that is too long to keep is cut before its state and ZIP code
-        let tail = format!(", {}{}", found.state, zip.unwrap_or_default());
-        let room = LONGEST_NAME.saturating_sub(tail.chars().count());
-        let name: String = found.name.chars().take(room).collect();
         Some(Match {
-            name: Place::new(&spot, &format!("{}{tail}", name.trim_end())).name,
+            name: name_of(found),
             at: spot.at(),
             county: found.county.map(str::to_string),
         })
@@ -88,30 +84,6 @@ pub fn plain_text(text: &str, found: &[Match]) -> String {
             )
         })
         .collect()
-}
-
-#[derive(Serialize)]
-struct List {
-    places: Vec<Match>,
-}
-
-/// `GET /outside/places?q=TEXT`: the list as JSON, for the page to show while a search is typed
-/// (OUT-8). Only the path is logged, never the search, and the browser keeps no answer. An empty
-/// search is an empty list, and an address without one, or one that can't be read, is a mistake.
-pub async fn suggest(uri: Uri) -> Response {
-    // bytes that aren't UTF-8 are decoded as U+FFFD
-    let Ok(Query(Asked { q: Some(q) })) = Query::<Asked>::try_from_uri(&uri) else {
-        return (StatusCode::BAD_REQUEST, "Ask with ?q=TEXT.\n").into_response();
-    };
-    if q.contains('\u{FFFD}') {
-        return (StatusCode::BAD_REQUEST, "Ask with ?q=TEXT.\n").into_response();
-    }
-    let places = text_of(&q).map(|text| search(&text)).unwrap_or_default();
-    let mut response = Json(List { places }).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }
 
 #[cfg(test)]
@@ -213,36 +185,5 @@ mod tests {
             "{first}"
         );
         assert!(!first.contains('(') && !first.contains(", :"), "{first}");
-    }
-
-    #[tokio::test]
-    async fn test_the_json_has_no_county_when_there_is_none() {
-        let json = |places| serde_json::to_value(List { places }).unwrap();
-        let none = Match {
-            name: "Hagatna, GU".to_string(),
-            at: "13.48,144.75".to_string(),
-            county: None,
-        };
-        assert_eq!(
-            json(vec![none.clone()]),
-            serde_json::json!({"places": [{"name": "Hagatna, GU", "at": "13.48,144.75"}]})
-        );
-        let some = Match {
-            county: Some("Guam".to_string()),
-            ..none
-        };
-        assert_eq!(json(vec![some])["places"][0]["county"], "Guam");
-    }
-
-    #[tokio::test]
-    async fn test_an_address_without_a_search_is_a_mistake() {
-        async fn ask(uri: &str) -> StatusCode {
-            suggest(uri.parse().unwrap()).await.status()
-        }
-        assert_eq!(ask("/outside/places").await, StatusCode::BAD_REQUEST);
-        assert_eq!(ask("/outside/places?x=1").await, StatusCode::BAD_REQUEST);
-        assert_eq!(ask("/outside/places?q=%FF").await, StatusCode::BAD_REQUEST);
-        assert_eq!(ask("/outside/places?q=").await, StatusCode::OK);
-        assert_eq!(ask("/outside/places?q=+").await, StatusCode::OK);
     }
 }

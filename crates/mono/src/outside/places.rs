@@ -31,7 +31,7 @@ const HOME: &str = "home";
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Place {
     pub at: String,
-    /// Empty when weather.gov is to name it.
+    /// Empty when it is to be called after its town ([`Spot::name`]).
     pub name: String,
 }
 
@@ -318,7 +318,7 @@ mod tests {
         let one = Spot::parse("1,1").unwrap();
         let last = places.last().unwrap();
         assert_eq!(places.name(&one).as_deref(), Some("One"));
-        assert_eq!(places.name(&last), None, "weather.gov names it");
+        assert_eq!(places.name(&last), None, "its town names it");
         let shown = |spot: Option<&Spot>| {
             let view = places.view(spot);
             (view.known, view.follow, view.full)

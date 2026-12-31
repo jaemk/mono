@@ -94,7 +94,6 @@ function standIns(base) {
           forecast: `${base}/forecast`,
           forecastGridData: `${base}/grid`,
           timeZone: west ? "America/Denver" : "America/New_York",
-          relativeLocation: { properties: west ? { city: "Denver", state: "CO" } : { city: "Charlestown", state: "RI" } },
         },
       });
     }
