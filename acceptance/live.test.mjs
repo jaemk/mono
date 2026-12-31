@@ -227,6 +227,22 @@ hostTest("outside has the weather of another spot", async () => {
   await expectStatus(await weather.get("/?at=here"), 400, "outside nowhere");
 });
 
+hostTest("outside searches for places and remembers one", async () => {
+  const weather = new Client("https://outside.kominick.com");
+  const found = await expectStatus(await weather.get("/?q=02813"), 200, "a search for a ZIP code");
+  assert.match(found, /^Charlestown, RI .*\?at=41\.\d+,-71\.\d+$/m);
+  const none = await expectStatus(await weather.get("/?q=qqqqqxz"), 200, "a search for nowhere");
+  assert.match(none, /^No place found/);
+  const html = { headers: { accept: "text/html" } };
+  const page = await expectStatus(await weather.get("/?q=Denver+CO", html), 200, "the search page");
+  assert.match(page, /name="go" value="39\.\d+,-10\d\.\d+ Denver, CO"/);
+
+  const go = new URLSearchParams({ go: "39.74,-104.98 Denver, CO" });
+  expectRedirect(await weather.post("/outside/places", { body: go }), "/?at=39.74,-104.98", "choosing a place");
+  const opened = await expectStatus(await weather.get("/", html), 200, "outside with a place chosen");
+  assert.match(opened, /<h1>Denver, CO<\/h1>/);
+});
+
 hostTest("outside has the radar and its forecast", async () => {
   const weather = new Client("https://outside.kominick.com");
   const { frames } = JSON.parse(await expectStatus(await weather.get("/outside/radar"), 200, "the radar's frames"));

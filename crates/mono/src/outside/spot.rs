@@ -44,7 +44,7 @@ impl Spot {
 
     /// Two decimals, as the page sends it, are within about half a mile. The
     /// forecast is for squares of 1.5 miles.
-    fn parse(at: &str) -> Option<Self> {
+    pub fn parse(at: &str) -> Option<Self> {
         let degrees = |text: &str, most: f64| {
             let n: f64 = text.trim().parse().ok()?;
             // adding zero makes -0 a 0
@@ -56,6 +56,11 @@ impl Spot {
             long: degrees(long, 180.0)?,
             home: false,
         })
+    }
+
+    /// As it is asked for.
+    pub fn at(&self) -> String {
+        format!("{},{}", self.lat, self.long)
     }
 
     /// weather.gov's own page: the office's for Charlestown, else the spot's.
