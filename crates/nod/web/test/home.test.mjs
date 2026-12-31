@@ -36,19 +36,28 @@ test("the bar goes everywhere and marks where they are", async (t) => {
     "GET /nod/api/home": [200, home({ decide: [theirs()] })],
     "GET /nod/api/requests/20": [200, theirs()],
     "GET /nod/api/gifts": [200, { requests: [] }],
+    "GET /nod/api/history?who=me": [200, { requests: [], small_buys: [] }],
+    "GET /nod/api/history?who=partner": [200, { requests: [], small_buys: [] }],
   } });
   t.after(page.stop);
   const marked = () => page.qa("#tabs [aria-current]").map((a) => [a.dataset.tab, a.getAttribute("aria-current")]);
-  assert.deepEqual(page.qa("#tabs a").map((a) => a.textContent), ["mine", "decide1", "ask", "more"]);
+  assert.deepEqual(page.qa("#tabs a").map((a) => a.textContent), ["mine", "decide1", "ask", "history", "more"]);
   assert.deepEqual(marked(), [["mine", "page"]]);
-  for (const [tab, path] of [["decide", "/nod/decide"], ["ask", "/nod/ask"], ["more", "/nod/more"]]) {
+  for (const [tab, path] of [["decide", "/nod/decide"], ["ask", "/nod/ask"], ["history", "/nod/history"], ["more", "/nod/more"]]) {
     await page.click(page.q(`#tabs [data-tab="${tab}"]`));
     assert.equal(page.path(), path);
     assert.deepEqual(marked(), [[tab, "page"]]);
+    // nothing in the bar is under another page
+    if (tab === "history") {
+      assert.equal(page.text("h1"), "History");
+      assert.equal(page.q(".back"), null);
+      await page.click("Alex's", ".sub-tabs");
+      assert.deepEqual(marked(), [["history", "page"]]);
+    }
   }
   assert.equal(page.doc.title, "more - nod");
   assert.deepEqual(page.qa("#view a").map((a) => a.getAttribute("href")),
-    ["/nod/wants", "/nod/bought", "/nod/history", "/nod/stats", "/nod/gifts", "/nod/goal", "/nod/no-buy", "/nod/settings", "/nod/account"]);
+    ["/nod/wants", "/nod/bought", "/nod/stats", "/nod/gifts", "/nod/goal", "/nod/no-buy", "/nod/settings", "/nod/account"]);
   assert.match(page.text(), /Gift ideas for Alex what Alex wants, or asked for and didn't buy .*Account James's password, devices, and agents$/);
   // a page under more is marked as there, and a request's page nowhere
   await page.click(page.q('#view [href="/nod/gifts"]'));
@@ -189,7 +198,8 @@ test("going back returns to where a page was left", async (t) => {
   await page.wentBack();
   assert.equal(page.path(), "/nod/history");
   assert.equal(page.env.scrollY, 400);
-  await page.click("back");
+  // one in the bar has no back of its own, but the phone does
+  page.w.history.back();
   await page.wentBack();
   assert.equal(page.path(), "/nod");
   assert.equal(page.env.scrollY, 900);

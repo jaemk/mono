@@ -208,7 +208,7 @@ test("a changed small buy isn't left unsaved without asking", async (t) => {
   t.after(page.stop);
   await page.click("edit", ".smalls");
   await page.type(".smalls [name=title]", "Mints");
-  await page.click("back");
+  await page.click("mine", "#tabs");
   assert.equal(page.path(), "/nod/history");
   assert.deepEqual(page.confirms, ["Leave without saving your changes?"]);
   await page.click("cancel", ".smalls");

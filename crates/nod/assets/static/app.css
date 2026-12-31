@@ -126,18 +126,25 @@ p a:not(.btn) { padding-block: 10px; }
 /* the bar: the pages, where a thumb reaches (NOD-30) */
 html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .bar-nav {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; display: grid; grid-template-columns: 1fr 1.4fr 1.3fr .9fr; gap: 4px;
-  padding: 8px max(12px, calc(50% - 228px)) calc(8px + env(safe-area-inset-bottom));
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; display: grid; gap: 4px;
+  /* as wide as what is in it, at least: a count, or larger text */
+  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1.45fr) minmax(max-content, 1.1fr) minmax(max-content, 1.15fr) minmax(max-content, .9fr);
+  padding: 8px max(8px, calc(50% - 228px)) calc(8px + env(safe-area-inset-bottom));
   background: var(--stock); border-top: 1px solid var(--line);
   /* back only once a tap that closed the keyboard is over, not under it */
   transition: visibility 0s .3s;
 }
 .bar-nav a {
   display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 999px; white-space: nowrap;
-  text-decoration: none; color: var(--muted); font-weight: 600;
+  text-decoration: none; color: var(--muted); font-weight: 600; font-size: 15px; padding: 0 6px;
 }
 .bar-nav a[aria-current] { background: var(--paper); color: var(--ink); font-weight: 750; }
 .bar-nav a.ask { background: var(--ink); color: var(--stock); font-size: 17px; font-weight: 700; font-variation-settings: "CASL" 1; }
+/* room for a count of two digits */
+@media (max-width: 345px) {
+  .bar-nav { gap: 2px; }
+  .bar-nav a:not(.ask) { padding: 0 3px; }
+}
 /* the keyboard leaves no room for it */
 @media (max-height: 600px) {
   body:has(#view :is(textarea, input:not([type="radio"], [type="checkbox"])):focus) .bar-nav { visibility: hidden; transition: none; }
