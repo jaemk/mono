@@ -42,4 +42,5 @@ png.workspace = true
 
 [dev-dependencies]
 axum-test.workspace = true
+futures-util.workspace = true
 sqlx.workspace = true

@@ -207,7 +207,7 @@ impl Resources {
 pub fn init(state: State) {
     for site in SITES {
         let state = state.clone();
-        tokio::spawn(async move {
+        common::trace::spawn(async move {
             let mut reading = Reading::default();
             loop {
                 let wait = state.tend(site, &mut reading).await.max(1);

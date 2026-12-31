@@ -343,7 +343,7 @@ impl Resources {
 
 /// Fills in the states for as long as the machine runs.
 pub fn init(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         loop {
             let wait = state.settle_all().await.max(1);
             tokio::time::sleep(Duration::from_secs(wait as u64)).await;

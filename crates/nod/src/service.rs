@@ -276,7 +276,7 @@ const CLEANUP_SWEEPS: u64 = 240;
 /// Sweep due requests, one machine at a time: it takes the advisory lock
 /// on a dedicated connection and keeps it while that connection lives.
 pub fn init_sweeper(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         loop {
             if let Err(e) = lead(&state).await {
                 error!("nod sweeper error: {e}");

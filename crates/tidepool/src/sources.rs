@@ -1,6 +1,7 @@
 //! What is measured now around each place that has a pool: the weather at an airport, the sea at a
 //! tide gauge, and on the open coast the waves at a buoy.
 
+use common::trace;
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Timestamp};
 use serde::{de::DeserializeOwned, Deserialize};
 
@@ -436,7 +437,7 @@ impl Resources {
             let response = self.http.get(url).send().await?.error_for_status()?;
             response.json::<T>().await
         };
-        answer
+        trace::upstream(&trace::host(url), answer)
             .await
             .inspect_err(|e| tracing::warn!("tidepool: {e}"))
             .ok()
@@ -501,7 +502,7 @@ impl Resources {
             let response = self.http.get(url).send().await?.error_for_status()?;
             response.text().await
         };
-        answer
+        trace::upstream(&trace::host(url), answer)
             .await
             .inspect_err(|e| tracing::warn!("tidepool: {e}"))
             .ok()

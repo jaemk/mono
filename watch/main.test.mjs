@@ -83,8 +83,8 @@ function outside(world) {
       return Response.json({ data: { result: [{ metric: { instance: "a" }, values }] } });
     }
     if (pathname.endsWith("/logs")) {
-      const attributes = { timestamp: new Date(NOW).toISOString(), instance: "a", message: "FATAL: from 203.0.113.9" };
-      return Response.json({ data: [{ attributes }], meta: { next_token: "1" } });
+      const line = (message) => ({ attributes: { timestamp: new Date(NOW).toISOString(), instance: "a", message } });
+      return Response.json({ data: ["FATAL: from 203.0.113.9", ...(world.log ?? [])].map(line), meta: { next_token: "1" } });
     }
     return new Response("");
   };
@@ -178,6 +178,29 @@ test("the session gets what it can't look up, and no key or address", async (t) 
     assert.ok(!text.includes(secret), secret);
   }
   assert.ok(text.length <= MOST);
+});
+
+test("what was slow has parts of its own, and takes no room from trouble however much there is", async (t) => {
+  const letters = "abcdefghij";
+  const asked = (i) => {
+    const path = `/${letters[i % 10].repeat(20)}/${letters[Math.floor(i / 10)].repeat(20)}`;
+    const fields = { path, host: "kominick.com", status: "200 OK", ms: 1001 + i, slow: true };
+    return JSON.stringify({ level: "INFO", target: "mono::middleware", fields });
+  };
+  const fields = { message: "stalled: 1 in 10 s, the longest 1400 ms", slow: true, ms: 1400, count: 1 };
+  const stalled = JSON.stringify({ level: "WARN", target: "common::trace", fields });
+  const log = [stalled, ...Array.from({ length: 90 }, (_, i) => asked(i))];
+  const { make, rounds, sent } = setUp(t, { down: true, log });
+  await rounds(make(), 3);
+  const [text] = sent.sessions;
+  assert.ok(text.length <= MOST);
+  const part = (title) => text.split("\n\n## ").find((p) => p.startsWith(title));
+  const requests = part("Requests that took over a second, by kind, in the log of kom-mono, from 2026-12-29T10:00:00Z on\n");
+  assert.match(requests, /\n\(the first \d+ characters are left out\)\n/);
+  assert.ok(requests.length < 4200, requests.length);
+  assert.ok(requests.endsWith(`1090 ms for 200 OK at kominick.com/${"j".repeat(20)}/${"i".repeat(20)}`), requests.slice(-200));
+  assert.match(part("What was slow behind them, in the log of kom-mono, "), /stalled: 1 in 10 s, the longest 1400 ms$/);
+  assert.match(part("Trouble in the log of kom-mono, "), /FATAL: from \(address\)$/);
 });
 
 test("an email that fails is tried again, without another session", async (t) => {

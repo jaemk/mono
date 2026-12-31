@@ -295,7 +295,8 @@ async fn send(state: &State, vapid: &Vapid, endpoint: &str) -> anyhow::Result<De
             vapid.authorization(&audience, now)?,
         )
         .header(reqwest::header::CONTENT_LENGTH, "0")
-        .send()
+        .send();
+    let res = common::trace::upstream("a push service", res)
         .await
         // the address is the phone's own, so it isn't for the log
         .map_err(|e| e.without_url())?;
@@ -382,7 +383,7 @@ pub fn init_pusher(state: State) {
         info!("nod pushes are off: no NOD_VAPID keys");
         return;
     }
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         loop {
             tokio::select! {
                 _ = state.pushes.notified() => {}

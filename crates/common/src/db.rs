@@ -18,9 +18,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// False for the cluster's standbys, and for a primary that is cut off from them.
 const TAKES_WRITES: &str = "SELECT current_setting('transaction_read_only') = 'off'";
 
+/// sqlx logs a statement that takes over a second by itself, and the wait for a connection only from
+/// two. Whose they are is in the span around them ([`crate::trace::site`]).
 fn pool_options(max_connections: u32) -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(max_connections)
+        .acquire_slow_threshold(crate::trace::SLOW)
         .max_lifetime(MAX_LIFETIME)
         .idle_timeout(IDLE_TIMEOUT)
 }

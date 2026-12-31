@@ -473,7 +473,7 @@ pub async fn named(db: &DbPool, who: &str) -> Result<Vec<i64>> {
 pub fn send_reset(state: &State, who: String) -> Result<()> {
     mailer(state)?;
     let state = state.clone();
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let members = match named(&state.db, &who).await {
             Ok(members) => members,
             Err(_) => return,
@@ -522,7 +522,7 @@ async fn reset_code(state: &State, member: i64) -> Result<()> {
 /// new (NOD-82).
 pub fn tell_password(state: &State, member: i64) {
     let again = state.clone();
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let address: Option<Option<String>> =
             sqlx::query_scalar("SELECT email FROM members WHERE id = $1")
                 .bind(member)
@@ -550,7 +550,7 @@ pub fn tell_password(state: &State, member: i64) {
 /// Tell an address that it isn't the member's anymore (NOD-81).
 fn tell_moved(state: &State, member: i64, address: String) {
     let state = state.clone();
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let text = format!(
             "This address was just taken off a nod account, so codes to set its password don't \
              come here anymore.\n\n\

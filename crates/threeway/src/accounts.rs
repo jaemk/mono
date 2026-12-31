@@ -239,7 +239,8 @@ pub async fn callback(
         let failed = "The sign in was cancelled or took too long.";
         return Ok((jar, said(StatusCode::BAD_REQUEST, failed)).into_response());
     };
-    let player = match who(&state, &code, verifier).await {
+    let asked = common::trace::upstream("GitHub for a sign in", who(&state, &code, verifier));
+    let player = match asked.await {
         Ok(player) => player,
         Err(e) => {
             tracing::warn!("threeway sign in: {e}");

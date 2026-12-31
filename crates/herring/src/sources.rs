@@ -1,5 +1,6 @@
 //! The U.S. Geological Survey's two gauges and the National Weather Service's station at Quonset.
 
+use common::trace;
 use jiff::{SignedDuration, Timestamp};
 use serde::{de::DeserializeOwned, Deserialize};
 
@@ -254,7 +255,7 @@ impl Resources {
             let response = self.http.get(url).send().await?.error_for_status()?;
             response.json::<T>().await
         };
-        answer
+        trace::upstream(&trace::host(url), answer)
             .await
             .inspect_err(|e| tracing::warn!("herring: {e}"))
             .ok()

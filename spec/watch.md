@@ -59,16 +59,22 @@ When a problem begins, the watcher first starts a Claude scheduled task through 
 puts the session's link in the email. That is at most one session an hour and 5 in 24 hours, and none
 when all that is wrong is that something can't be read. The session has no way into Fly. The watcher
 gives it what it needs: the problems, the state of the database cluster, the sites' machines with their
-checks and events, releases, backups, six hours of metrics, and what the sites' log says of trouble. The
-task's prompt is `watch/task.md`. The session gets that first and what the watcher gave as a second message,
-once it ends its turn, so the prompt has it wait. It diagnoses and reports, and changes nothing.
-`watch/runbook.md` has what is known about earlier outages.
+checks and events, releases, backups, six hours of metrics, and what the sites' log says of slow requests, of
+what was slow behind them (WATCH-11), and of trouble. Each part has a limit of its own, so none crowds out
+another. The task's prompt is `watch/task.md`. The session gets that first and what the watcher gave as a
+second message, once it ends its turn, so the prompt has it wait. It diagnoses and reports, and changes
+nothing. `watch/runbook.md` has what is known about earlier outages.
 
 ### WATCH-6
-A log has parts that strangers choose, and visitors' addresses. Of requests, only answers of 5xx are kept,
-with the host and the plain words of the path. Of other lines, only those that tell of trouble are. IP
-addresses, email addresses, and what looks like a key are taken out of all of them. Fly gives only the last
-minutes of a log, so what is kept begins when the watcher last started, and the evidence says from when on.
+A log has parts that strangers choose, and visitors' addresses. Of requests, only answers of 5xx and those
+that took over a second are kept, with the host and the plain words of the path. Of other lines, only those
+that tell of trouble, or of what was slow (WATCH-11), are. IP addresses, email addresses, and what looks like
+a key are taken out of all of them. Fly gives only the last minutes of a log, so what is kept begins when the
+watcher last started, and the evidence says from when on.
+
+Lines that say the same are one, by machine: how many there were, the first time, and the last. Of slow
+requests that is one for each host and kind of path, and of what was slow one for each cause. Those begin
+again every hour and keep the slowest, with its milliseconds and when it was.
 
 ### WATCH-7
 The watcher runs in sjc: the database and the sites' first machine are in iad. What it told is in a file on
@@ -96,3 +102,22 @@ for this one app and ends after two years. It can run commands on the watcher's 
 as the secrets there (WATCH-8): GitHub gives it only to runs on main, from the environment `kom-watch`.
 `bash bin/watch-setup.sh github` makes it, and makes a new one. `bash bin/watch-setup.sh deploy` deploys by
 hand.
+
+### WATCH-11
+mono's log says how long each request took and what was slow meanwhile, so that an alert about the speed of
+`kom-mono` (WATCH-2) can be traced to its cause. Slow is what takes over a second.
+
+- The line of a request has `ms`, from when mono has the request until its answer is ready. Sending the
+  answer, Fly's proxy, and the visitor's connection aren't in it, while Fly's own measure has them. A slow one
+  also has `slow`. One that ended after over a second without an answer, as when its visitor left, has a line
+  too: `ended without an answer`, without a status.
+- `slow call to NAME`: another service took long, or was given up. NAME is its host or what it is to us.
+- `slow radar tile`: with how long each step of the slowest took, so that waiting for a turn, for another
+  visitor's fetch, and for the source can be told apart.
+- `stalled`: the program stood still, so that everything it served waited. It sleeps half a second at a time
+  and says so when it wakes over half a second late.
+- sqlx's own `slow statement` and `time to acquire exceeded slow threshold`, for a statement and for the wait
+  for a connection of a pool. The span `site` says whose database it was, for all that a site logs.
+
+Calls, tiles, and stalls can come by the hundred, so there is one line in ten seconds for each kind, with how
+many there were and the slowest. None says what was asked for: no place, search, tile, token, or url.

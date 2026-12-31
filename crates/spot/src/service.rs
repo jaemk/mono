@@ -44,7 +44,7 @@ pub async fn init(config: crate::Config) -> Result<SpotState> {
 
 /// Begin the background work, which needs the database.
 pub fn start(state: &SpotState) {
-    tokio::spawn(background_currently_playing_poll(state.clone()));
+    common::trace::spawn(background_currently_playing_poll(state.clone()));
 }
 
 pub fn router<S>(state: S) -> Router<S>
