@@ -1063,6 +1063,7 @@ async fn test_homepage_host() {
         "https://kominick.com/tidepool/",
         "https://kominick.com/herring/",
         "https://kominick.com/fireflies/",
+        "https://kominick.com/drift/",
         "https://kominick.com/bells/",
         "https://kominick.com/unplugged/",
         "https://kominick.com/split-brain/",
@@ -1348,6 +1349,13 @@ async fn test_sites_of_files_serve() {
         ),
         ("herring", "Herring", "app.js", "text/javascript"),
         ("herring", "Herring", "days.json", "application/json"),
+        ("drift", "Drift", "app.js", "text/javascript"),
+        (
+            "drift",
+            "Drift",
+            "map/land110.bin",
+            "application/octet-stream",
+        ),
     ] {
         let page = server.get(&format!("/{name}/")).await;
         page.assert_status_ok();

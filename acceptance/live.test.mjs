@@ -145,6 +145,7 @@ const SITES = [
   "https://kominick.com/tidepool/",
   "https://kominick.com/herring/",
   "https://kominick.com/fireflies/",
+  "https://kominick.com/drift/",
   "https://kominick.com/bells/",
   "https://kominick.com/unplugged/",
   "https://kominick.com/split-brain/",
