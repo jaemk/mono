@@ -1,9 +1,10 @@
 //! The readings and checkpoints against the test database (`bin/test-db.sh`), with a server that
-//! answers for the National Weather Service, NOAA, the University of Maine, and the Geological Survey.
+//! answers for the National Weather Service, NOAA, the University of Maine, the Geological Survey, the
+//! Aviation Weather Center, the Environment Agency, and the coastal monitoring programmes.
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -19,7 +20,7 @@ use tidepool::{
     checkpoints::due,
     readings::Reading,
     service,
-    sources::{Site, BAR_HARBOR, MONTEREY, QUONNIE, SITES},
+    sources::{Site, BAR_HARBOR, MONTEREY, PORTHLEVEN, QUONNIE, SITES},
     Config,
 };
 use tidepool_sim::{
@@ -38,6 +39,10 @@ use tidepool_sim::{
 struct Sources {
     down: Vec<&'static str>,
     asked: usize,
+    /// The buoys of the coastal monitoring programmes that were asked for, and what they say in place
+    /// of an answer.
+    coastal: Vec<String>,
+    refusal: Option<(u16, &'static str)>,
 }
 
 type Shared = Arc<Mutex<Sources>>;
@@ -145,6 +150,68 @@ async fn off_maine(
     format!("{columns}\nUTC,m,degree\n{at},{row}\n").into_response()
 }
 
+/// The airfield near Porthleven.
+async fn airfield(
+    State(sources): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let asked = ["ids", "format", "hours"].map(|name| query[name].as_str());
+    assert_eq!(asked, ["EGDR", "json", "3"]);
+    if is_down(&sources, "weather") {
+        return Json(json!([])).into_response();
+    }
+    let at = Timestamp::now() - SignedDuration::from_mins(20);
+    Json(json!([{
+        "obsTime": at.as_second(), "temp": 8, "dewp": 2, "wdir": 300, "wspd": 23, "wgst": 33,
+        "altim": 1005, "wxString": "-RA", "cover": "BKN", "clouds": [{ "cover": "BKN" }],
+    }]))
+    .into_response()
+}
+
+/// The gauge in Newlyn, with a level that is no tide there.
+async fn newlyn(State(sources): State<Shared>, Path(gauge): Path<String>) -> Response {
+    assert_eq!(gauge, "E72224-level-tidal_level-Mean-15_min-m");
+    if is_down(&sources, "water_level") {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let at = Timestamp::now() - SignedDuration::from_mins(25);
+    let at = at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    Json(json!({ "items": [{ "dateTime": at, "value": 9.0 }] })).into_response()
+}
+
+/// The buoys off Cornwall. They take the key in a header alone, and only for our domain.
+async fn coastal(
+    State(sources): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    assert_eq!(headers["x-api-key"], "test-key");
+    assert_eq!(headers["referer"], "https://kominick.com/");
+    assert_eq!(query.len(), 1, "nothing but the buoy: {query:?}");
+    let buoy = query["sensor"].clone();
+    let mut sources = sources.lock().unwrap();
+    sources.coastal.push(buoy.clone());
+    if let Some((status, wait)) = sources.refusal {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, [("retry-after", wait)]).into_response();
+    }
+    let at = Timestamp::now() - SignedDuration::from_mins(35);
+    let silent = sources.down.contains(&"nearest") && buoy == "107";
+    let (hs, sst) = match buoy.as_str() {
+        _ if silent || sources.down.contains(&"waves") => ("9999", "9999"),
+        "107" => ("1.800", "9.600"),
+        "75" => ("0.900", "9.400"),
+        other => panic!("{other}"),
+    };
+    Json(
+        json!({ "type": "FeatureCollection", "features": [{ "properties": {
+            "id": buoy, "date": at.strftime("%Y%m%d#%H%M%S").to_string(),
+            "hs": hs, "sst": sst, "pdir": "290.000", "QCflag": null,
+        }}]}),
+    )
+    .into_response()
+}
+
 /// The site without readings, and where they come from.
 async fn site() -> (TestServer, tidepool::State, Shared) {
     let sources = Shared::default();
@@ -161,6 +228,9 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         .route("/buoys/51202.txt", get(buoy))
         .route("/stations/KBHB/observations", get(weather))
         .route("/maine/{name}", get(off_maine))
+        .route("/metar", get(airfield))
+        .route("/agency/id/measures/{gauge}/readings", get(newlyn))
+        .route("/cco/observations/waves/latest.geojson", get(coastal))
         .with_state(sources.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let there = format!("http://{}", listener.local_addr().unwrap());
@@ -173,10 +243,14 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         buoy_url: format!("{there}/buoys"),
         neracoos_url: format!("{there}/maine"),
         usgs_url: format!("{there}/usgs"),
+        metar_url: format!("{there}/metar"),
+        agency_url: format!("{there}/agency"),
+        cco_url: format!("{there}/cco"),
+        cco_key: Some("test-key".to_string()),
         ..config
     };
     let state = service::init(config).await.expect("the test database");
-    for table in ["readings", "checkpoints"] {
+    for table in ["readings", "checkpoints", "asked"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
             .execute(&state.db)
             .await
@@ -261,7 +335,13 @@ async fn places_are_kept_apart() {
 
     // The rules in the database are the pond's. The others go by those that are built in.
     let span = format!("from={}&to={}", hour(0).as_second(), hour(4).as_second());
-    for (place, needs) in [("monterey", 2), ("oahu", 3), ("bar-harbor", 4)] {
+    let others = [
+        ("monterey", 2),
+        ("oahu", 3),
+        ("bar-harbor", 4),
+        ("porthleven", 8),
+    ];
+    for (place, needs) in others {
         let path = format!("/api/inputs?place={place}&{span}");
         let theirs = server.get(&path).await.json::<Value>();
         assert_eq!(theirs["rules"], json!([]), "{place}");
@@ -272,6 +352,7 @@ async fn places_are_kept_apart() {
         }
         let water = (&rows[0]["water"], rows[0].get("waterStation"));
         assert_eq!(water, (&json!(96), None), "{place}");
+        assert_eq!(rows[0].get("wavesStation"), None, "{place}");
         assert!(rows[0]["wavesAt"].as_i64().unwrap() < Timestamp::now().as_second());
     }
     let nowhere = server
@@ -308,6 +389,149 @@ async fn a_buoy_farther_away_stands_in() {
         let found = state.waves(&BAR_HARBOR, Timestamp::now()).await;
         assert_eq!(found.map(|w| (w.height, w.from)), waves);
     }
+}
+
+/// What is measured in Cornwall reads as it does in America.
+#[tokio::test]
+async fn porthleven_is_measured_too() {
+    let (server, state, _) = site().await;
+    let mut reading = Reading::default();
+    let now = Timestamp::now();
+    state.measure(&PORTHLEVEN, &mut reading, now).await;
+    assert!(state.keep(&PORTHLEVEN, hour(2), &reading).await.unwrap());
+    let shown = readings_of(&server, "place=porthleven&", hour(2), hour(3)).await;
+    for (name, value) in [
+        ("sky", json!("Light Rain")),
+        ("air", json!(80)),
+        ("wind", json!(426)),
+        ("gust", json!(611)),
+        ("windFrom", json!(300)),
+        ("cloud", json!(75)),
+        ("humidity", json!(66)),
+        ("pressure", json!(10050)),
+    ] {
+        assert_eq!(shown[0][name], value, "{name}");
+    }
+    // The tide is what the pool goes by, never more than 6.5 meters there.
+    let sea = reading.sea.unwrap();
+    assert!((0..6500).contains(&sea.predicted), "{sea:?}");
+    assert_eq!(sea.level, 9000);
+    assert_eq!(shown[0]["surge"], sea.level - sea.predicted);
+}
+
+/// The buoys measure once in half an hour, and are asked no more often than that by all servers
+/// together (SIDE-14).
+#[tokio::test]
+async fn a_buoy_off_cornwall_is_asked_once_for_all_servers() {
+    let (_, state, sources) = site().await;
+    let another = service::init(state.config.clone()).await.unwrap();
+    let now = Timestamp::now();
+    let (waves, water, theirs, theirs_too) = tokio::join!(
+        state.waves(&PORTHLEVEN, now),
+        state.water(&PORTHLEVEN, now),
+        another.waves(&PORTHLEVEN, now),
+        another.water(&PORTHLEVEN, now),
+    );
+    let found = waves.as_ref().map(|w| (w.height, w.from, w.station));
+    assert_eq!(found, Some((180, Some(290), None)));
+    let found = water.as_ref().map(|w| (w.degrees, w.station));
+    assert_eq!(found, Some((96, None)));
+    assert_eq!((waves, water), (theirs, theirs_too));
+    assert_eq!(sources.lock().unwrap().coastal, ["107"]);
+
+    // It is asked again when the time is over.
+    let sooner = "UPDATE asked SET again = now() - interval '1 second'";
+    sqlx::query(sooner).execute(&state.db).await.unwrap();
+    assert!(another.waves(&PORTHLEVEN, now).await.is_some());
+    assert_eq!(sources.lock().unwrap().coastal, ["107", "107"]);
+}
+
+/// The one off Penzance does when the nearest is silent, and the page says so.
+#[tokio::test]
+async fn another_buoy_off_cornwall_stands_in() {
+    let (server, state, sources) = site().await;
+    sources.lock().unwrap().down = vec!["nearest"];
+    let mut reading = Reading::default();
+    let now = Timestamp::now();
+    state.measure(&PORTHLEVEN, &mut reading, now).await;
+    assert!(state.keep(&PORTHLEVEN, hour(2), &reading).await.unwrap());
+    let shown = readings_of(&server, "place=porthleven&", hour(2), hour(3)).await;
+    for (name, value) in [
+        ("waves", json!(90)),
+        ("wavesStation", json!("75")),
+        ("water", json!(94)),
+        ("waterStation", json!("75")),
+    ] {
+        assert_eq!(shown[0][name], value, "{name}");
+    }
+    let mut asked = sources.lock().unwrap().coastal.clone();
+    asked.sort();
+    assert_eq!(asked, ["107", "75"]);
+}
+
+/// They have an end in mind when they say no, and no other buoy is asked for before it.
+#[tokio::test]
+async fn the_buoys_are_left_alone_when_they_say_so() {
+    let (_, state, sources) = site().await;
+    let now = Timestamp::now();
+    for (status, wait, seconds) in [
+        (429, "120", 120),
+        (429, "1", 60),
+        (503, "5", 3600),
+        (401, "", 86_400),
+        (403, "", 86_400),
+    ] {
+        sqlx::query("DELETE FROM asked")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        *sources.lock().unwrap() = Sources {
+            refusal: Some((status, wait)),
+            ..Sources::default()
+        };
+        assert!(state.waves(&PORTHLEVEN, now).await.is_none());
+        assert!(state.water(&PORTHLEVEN, now).await.is_none());
+        assert_eq!(sources.lock().unwrap().coastal, ["107"], "{status}");
+        let left: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM again - now())::float8 FROM asked WHERE what = 'cco'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        let seconds = f64::from(seconds);
+        assert!(
+            (seconds - 30.0..=seconds).contains(&left),
+            "{status}: {left}"
+        );
+    }
+}
+
+/// An answer that did not come leaves the one before it, for as long as that says something.
+#[tokio::test]
+async fn the_last_answer_of_a_buoy_stays() {
+    let (_, state, sources) = site().await;
+    let now = Timestamp::now();
+    let first = state.waves(&PORTHLEVEN, now).await;
+    assert!(first.is_some());
+    sources.lock().unwrap().refusal = Some((500, ""));
+    let sooner = "UPDATE asked SET again = now() - interval '1 second'";
+    sqlx::query(sooner).execute(&state.db).await.unwrap();
+    assert_eq!(state.waves(&PORTHLEVEN, now).await, first);
+    assert_eq!(sources.lock().unwrap().coastal, ["107", "107"]);
+    let later = now + SignedDuration::from_hours(3);
+    assert_eq!(state.waves(&PORTHLEVEN, later).await, None);
+}
+
+#[tokio::test]
+async fn no_buoy_off_cornwall_is_asked_without_a_key() {
+    let (_, state, sources) = site().await;
+    let config = Config {
+        cco_key: None,
+        ..state.config.clone()
+    };
+    let without = service::init(config).await.unwrap();
+    assert!(without.waves(&PORTHLEVEN, Timestamp::now()).await.is_none());
+    assert!(sources.lock().unwrap().coastal.is_empty());
 }
 
 /// It does so only until the other one answers again.
@@ -696,6 +920,28 @@ async fn states_are_worked_out_when_nothing_can_change_them() {
         next
     );
     assert!(states(&state, monterey).await == all);
+}
+
+/// Without a checkpoint it is the simulation that there was when the place was added.
+#[tokio::test]
+async fn a_pool_goes_on_by_the_simulation_it_began_by() {
+    let (_, state, _) = site().await;
+    for (key, simulation, needs) in [("monterey", 1, 2), ("porthleven", 4, 8)] {
+        let place = place(key);
+        let [second, _] = chapters(place);
+        state.settle(place, due(second.start)).await.unwrap();
+        let row: (i64, i32, i32, String) = sqlx::query_as(
+            "SELECT extract(epoch FROM starts)::bigint / 60, simulation, needs, how
+             FROM checkpoints WHERE place = $1",
+        )
+        .bind(key)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(row, (second.start, simulation, needs, "carried".into()));
+        let expected = by_hand(place, second.start, &[], &[]);
+        assert!(states(&state, place).await == [(second.start * 60, expected)]);
+    }
 }
 
 /// What the page does with the answers, for a chapter in which the pool was changed twice.

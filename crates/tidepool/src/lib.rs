@@ -1,8 +1,9 @@
 //! Tide pools in Quonochontaug Pond, at `/tidepool/`, in Monterey, at `/tidepool/monterey/`, on
-//! Oahu, at `/tidepool/oahu/`, and near Bar Harbor, at `/tidepool/bar-harbor/`, what is measured
-//! around them hour by hour, and the states they go on from.
-//! See `spec/side-projects.md` and `spec/tidepool-checkpoints.md`.
+//! Oahu, at `/tidepool/oahu/`, near Bar Harbor, at `/tidepool/bar-harbor/`, and in Porthleven, at
+//! `/tidepool/porthleven/`, what is measured around them hour by hour, and the states they go on
+//! from. See `spec/side-projects.md` and `spec/tidepool-checkpoints.md`.
 
+mod britain;
 pub mod checkpoints;
 pub mod readings;
 pub mod service;
@@ -17,6 +18,7 @@ pub struct Resources {
     pub config: Config,
     pub db: common::db::DbPool,
     pub http: reqwest::Client,
+    pub(crate) coastal: britain::Coastal,
 }
 
 #[derive(Clone)]
@@ -31,6 +33,13 @@ pub struct Config {
     pub buoy_url: String,
     pub neracoos_url: String,
     pub usgs_url: String,
+    /// The same for Porthleven: the Aviation Weather Center, the Environment Agency, and the coastal
+    /// monitoring programmes.
+    pub metar_url: String,
+    pub agency_url: String,
+    pub cco_url: String,
+    /// What the last of them know us by. Without it they are not asked. It is never logged.
+    pub cco_key: Option<String>,
 }
 
 impl Config {
@@ -55,6 +64,17 @@ impl Config {
                 "TIDEPOOL_USGS_URL",
                 "https://api.waterdata.usgs.gov/ogcapi/v1",
             ),
+            metar_url: env_or(
+                "TIDEPOOL_METAR_URL",
+                "https://aviationweather.gov/api/data/metar",
+            ),
+            agency_url: env_or(
+                "TIDEPOOL_AGENCY_URL",
+                "https://environment.data.gov.uk/flood-monitoring",
+            ),
+            cco_url: env_or("TIDEPOOL_CCO_URL", "https://coastalmonitoring.org"),
+            cco_key: Some(env_or("TIDEPOOL_CCO_KEY", "").trim().to_string())
+                .filter(|key| !key.is_empty()),
         }
     }
 }

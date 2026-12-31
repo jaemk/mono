@@ -221,6 +221,11 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         &mut tidepool.weather_url,
         &mut tidepool.gauge_url,
         &mut tidepool.buoy_url,
+        &mut tidepool.neracoos_url,
+        &mut tidepool.usgs_url,
+        &mut tidepool.metar_url,
+        &mut tidepool.agency_url,
+        &mut tidepool.cco_url,
     ] {
         *source = "http://127.0.0.1:1".to_string();
     }
@@ -1382,6 +1387,7 @@ async fn test_sites_of_files_serve() {
         ("monterey", "Monterey"),
         ("oahu", "Oahu"),
         ("bar-harbor", "Bar Harbor"),
+        ("porthleven", "Porthleven"),
     ] {
         let page = server.get(&format!("/tidepool/{place}/")).await;
         page.assert_status_ok();
@@ -1754,6 +1760,7 @@ async fn test_sites_can_be_installed() {
         (home, "/tidepool/monterey/", "", "/tidepool/"),
         (home, "/tidepool/oahu/", "", "/tidepool/"),
         (home, "/tidepool/bar-harbor/", "", "/tidepool/"),
+        (home, "/tidepool/porthleven/", "", "/tidepool/"),
     ] {
         let html = get(host, page).await;
         html.assert_status_ok();
