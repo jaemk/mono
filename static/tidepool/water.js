@@ -6,12 +6,14 @@ import { COLUMNS, HEIGHT, ROWS, WIDTH } from "./sim.js";
 /** Pixels of the baked rock for each millimeter. */
 const BAKED = 2;
 
+// No uniform may have the name of its input: Chromium's own check, where it is in use, refuses to
+// link such a program.
 const VERTEX = `#version 300 es
-in vec2 corner;
+in vec2 vertex;
 out vec2 at;
 void main() {
-  at = corner * 0.5 + 0.5;
-  gl_Position = vec4(corner, 0.0, 1.0);
+  at = vertex * 0.5 + 0.5;
+  gl_Position = vec4(vertex, 0.0, 1.0);
 }`;
 
 const NOISE = `
@@ -49,8 +51,7 @@ float rough(vec2 p) {
 // slate whose layers stand on edge, with veins of white quartz.
 //
 // Which of them it is, by the number of the ground, and the angle that the layers of slate run at are
-// constants, so that what the other pools need is left out. The drivers of some phones have trouble
-// with long programs.
+// constants, so that what the other pools need is left out.
 const rockOf = (ground, lean) => `#version 300 es
 precision highp float;
 in vec2 at;
@@ -575,7 +576,7 @@ export function createWater(canvas) {
       gl.attachShader(program, shader);
       gl.deleteShader(shader);
     }
-    gl.bindAttribLocation(program, 0, "corner");
+    gl.bindAttribLocation(program, 0, "vertex");
     gl.linkProgram(program);
     // Without this the program used before would go on drawing in its place.
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost())

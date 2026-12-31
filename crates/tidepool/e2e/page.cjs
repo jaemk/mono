@@ -589,6 +589,34 @@ test(
   ),
 );
 
+test("no program has an input and a uniform of the same name", () =>
+  visit(
+    [390, 844],
+    async (page) => {
+      const programs = await page.evaluate(() => window.programs);
+      assert.equal(programs.length, 2);
+      for (const { inputs, uniforms } of programs) {
+        assert.ok(inputs.length && uniforms.length);
+        assert.deepEqual(inputs.filter((name) => uniforms.includes(name)), []);
+      }
+    },
+    "porthleven/",
+    NOW,
+    () => {
+      window.programs = [];
+      const { linkProgram } = WebGL2RenderingContext.prototype;
+      WebGL2RenderingContext.prototype.linkProgram = function (program) {
+        linkProgram.call(this, program);
+        const names = (count, one) =>
+          Array.from({ length: this.getProgramParameter(program, count) }, (_, i) => one.call(this, program, i).name);
+        window.programs.push({
+          inputs: names(this.ACTIVE_ATTRIBUTES, this.getActiveAttrib),
+          uniforms: names(this.ACTIVE_UNIFORMS, this.getActiveUniform),
+        });
+      };
+    },
+  ));
+
 for (const [what, nth] of [
   ["water", 0],
   ["rock", 1],
