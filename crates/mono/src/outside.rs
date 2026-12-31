@@ -7,6 +7,7 @@
 mod alerts;
 mod hourly;
 mod kept;
+mod pace;
 pub mod places;
 pub mod radar;
 pub mod search;
@@ -22,6 +23,7 @@ use futures_util::future::{select_ok, FutureExt};
 use hourly::{Hour, HourRow, HOURS};
 use jiff::tz::TimeZone;
 use kept::Kept;
+use pace::Visit;
 use places::Places;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use spot::{Spot, Trouble, POINTS};
@@ -400,12 +402,16 @@ fn found(places: Option<&Places>, text: &str) -> Response {
     render(&context)
 }
 
+/// Said when there is no forecast to show.
+const NO_ANSWER: &str = "The National Weather Service did not answer. Try again in a few minutes.";
+
 /// How long the hours and the alerts are waited for once the forecast is there.
 const EXTRA: Duration = Duration::from_secs(2);
 
-/// What `kept` gets at `url`. When that takes much longer than `forecast`, it
-/// is what it had, however old.
+/// What `kept` gets at `url` for the visit. When that takes much longer than
+/// `forecast`, it is what it had, however old.
 async fn soon_after<T, E>(
+    visit: &Visit,
     forecast: impl Future,
     kept: &'static Kept<T, E>,
     url: Option<&str>,
@@ -420,7 +426,7 @@ where
         sleep(EXTRA).await;
     };
     tokio::select! {
-        found = kept.get(url) => found.ok(),
+        found = visit.get(kept, url) => found.and_then(Result::ok),
         () = late => kept.had(url),
     }
 }
@@ -442,15 +448,16 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
     let last = places.as_ref().and_then(Places::last);
     let spot = last.filter(|_| opened).unwrap_or(asked);
     let api = api_url();
-    let point = match POINTS.get(&spot.lookup(&api)).await {
-        Err(Trouble::Uncovered) if !spot.home => {
+    let visit = Visit::new(&headers, &spot);
+    let point = match visit.get(&POINTS, &spot.lookup(&api)).await {
+        Some(Err(Trouble::Uncovered)) if !spot.home => {
             return no_forecast(
                 places.as_ref(),
                 StatusCode::NOT_FOUND,
                 "The National Weather Service only has forecasts for land in the United States and its territories.",
             );
         }
-        point => point.ok(),
+        point => point.and_then(Result::ok),
     };
     // Charlestown's alerts can be told without the lookup. Another spot's
     // would have times in no known zone.
@@ -458,15 +465,19 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         .as_ref()
         .map(|p| p.zone.clone())
         .or_else(|| spot.zone());
-    let forecast = async { FORECASTS.get(&point.as_ref()?.forecast).await.ok() }.shared();
+    let forecast = async {
+        let url = &point.as_ref()?.forecast;
+        visit.get(&FORECASTS, url).await?.ok()
+    };
+    let forecast = forecast.shared();
     // plain text leaves the hours out
     let hours = point.as_ref().and_then(|p| p.grid.as_deref());
     let hours = hours.filter(|_| html);
     let alerts = zone.as_ref().map(|_| alerts::address(&api, &spot));
     let (forecast, hours, alerts) = tokio::join!(
         forecast.clone(),
-        soon_after(forecast.clone(), &HOURS, hours),
-        soon_after(forecast, &ALERTS, alerts.as_deref()),
+        soon_after(&visit, forecast.clone(), &HOURS, hours),
+        soon_after(&visit, forecast, &ALERTS, alerts.as_deref()),
     );
     let zone = zone.unwrap_or(TimeZone::UTC);
     let now = jiff::Timestamp::now();
@@ -475,6 +486,10 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         .filter(|f| !f.periods.is_empty());
     let hours = hourly::without_past(hours.unwrap_or_default(), now);
     let alerts = alerts::view(alerts.as_ref(), now, &zone);
+    let (missing, why) = match visit.refused() {
+        true => (StatusCode::TOO_MANY_REQUESTS, pace::TOO_MANY),
+        false => (StatusCode::BAD_GATEWAY, NO_ANSWER),
+    };
 
     let mut response = if let Some(places) = places {
         let place = places.name(&spot).unwrap_or_else(|| spot.name());
@@ -484,6 +499,7 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         let mut context = page_context(&places, Some(&spot));
         context.insert("view", &view);
         context.insert("alerts", &alerts);
+        context.insert("no_answer", why);
         context.insert("spot", &spot);
         context.insert("link", &spot.link());
         context.insert("radar_zone", &radar_zone(&spot, &zone));
@@ -494,13 +510,9 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
             None => page,
         }
     } else {
-        let forecast_text = forecast.as_ref().map_or_else(
-            || {
-                "The National Weather Service did not answer. Try again in a few minutes.\n"
-                    .to_string()
-            },
-            plain_text,
-        );
+        let forecast_text = forecast
+            .as_ref()
+            .map_or_else(|| format!("{why}\n"), plain_text);
         // the town, as only a latitude and a longitude were asked for
         let place = (!spot.home).then(|| spot.name());
         let alerts = Some(alerts::plain_text(&alerts)).filter(|a| !a.is_empty());
@@ -513,7 +525,11 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
             .into_response()
     };
     if forecast.is_none() && response.status() == StatusCode::OK {
-        *response.status_mut() = StatusCode::BAD_GATEWAY;
+        *response.status_mut() = missing;
+        if visit.refused() {
+            let wait = header::HeaderValue::from_static(pace::WAIT);
+            response.headers_mut().insert(header::RETRY_AFTER, wait);
+        }
     }
     response
 }
@@ -573,6 +589,7 @@ mod tests {
         let mut context = page_context(places, Some(&spot));
         context.insert("view", &view);
         context.insert("alerts", &alerts);
+        context.insert("no_answer", NO_ANSWER);
         context.insert("spot", &spot);
         context.insert("link", &spot.link());
         context.insert("radar_zone", &radar_zone(&spot, &eastern()));
@@ -624,7 +641,8 @@ mod tests {
         let part = |url| async move {
             let began = tokio::time::Instant::now();
             let forecast = sleep(Duration::from_millis(1500));
-            let found = soon_after(forecast, &KEPT, url).await;
+            let visit = Visit::new(&HeaderMap::new(), &Spot::home());
+            let found = soon_after(&visit, forecast, &KEPT, url).await;
             (found, began.elapsed().as_millis())
         };
         assert_eq!(part(Some("known")).await, (Some("found"), 3000));

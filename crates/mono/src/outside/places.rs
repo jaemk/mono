@@ -3,6 +3,7 @@
 
 use super::{
     api_url,
+    pace::Visit,
     spot::{Spot, Trouble, POINTS},
 };
 use axum::{
@@ -167,13 +168,15 @@ pub struct Change {
     located: Option<String>,
 }
 
-/// Whether weather.gov has no forecasts for it. It counts as having some when it can't say.
-async fn uncovered(place: &Place) -> bool {
+/// Whether weather.gov has no forecasts for it. It counts as having some when it can't say, or can't
+/// be asked.
+async fn uncovered(headers: &HeaderMap, place: &Place) -> bool {
     let Some(spot) = Spot::parse(&place.at) else {
         return true;
     };
-    let point = POINTS.get(&spot.lookup(&api_url())).await;
-    point.is_err_and(|trouble| trouble == Trouble::Uncovered)
+    let visit = Visit::new(headers, &spot);
+    let point = visit.get(&POINTS, &spot.lookup(&api_url())).await;
+    matches!(point, Some(Err(Trouble::Uncovered)))
 }
 
 /// Changes the cookie, and leads to the place (OUT-6).
@@ -199,7 +202,7 @@ pub async fn change(headers: HeaderMap, jar: CookieJar, Form(change): Form<Chang
                 return StatusCode::BAD_REQUEST.into_response();
             };
             let to = place.at.clone();
-            if !uncovered(&place).await {
+            if !uncovered(&headers, &place).await {
                 places.last = Some(place);
                 places.located = located.is_some();
             }
