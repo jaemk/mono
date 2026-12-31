@@ -47,13 +47,19 @@ float rough(vec2 p) {
 // holes that gas has left in it, and white sand of coral and shells. Near Bar Harbor, coarse
 // pink granite in blocks, and cobbles of it that the sea has rolled round. In Porthleven, dark
 // slate whose layers stand on edge, with veins of white quartz.
-const ROCK = `#version 300 es
+//
+// Which of them it is, by the number of the ground, and the angle that the layers of slate run at are
+// constants, so that what the other pools need is left out. The drivers of some phones have trouble
+// with long programs.
+const rockOf = (ground, lean) => `#version 300 es
 precision highp float;
 in vec2 at;
 out vec4 color;
 uniform sampler2D heights;
-uniform float ledge, lava, blocks, slate; // 1 where the rock is that. Boulders where it is none of them
-uniform float lean; // the angle that the layers of slate run at
+// 1 where the rock is that. Boulders where it is none of them.
+const float ledge = ${ground === 1 ? "1.0" : "0.0"}, lava = ${ground === 2 ? "1.0" : "0.0"};
+const float blocks = ${ground === 3 ? "1.0" : "0.0"}, slate = ${ground === 4 ? "1.0" : "0.0"};
+const float lean = ${lean.toFixed(4)};
 const float seed = 3.7; // The rocks stay the same, so this does too
 ${NOISE}
 // The pebble at p: how far inside, a number of its own, and how round it is there.
@@ -548,6 +554,9 @@ export function alongLayers(values, lean) {
   return { values: made, columns, rows };
 }
 
+/** The driver of the graphics card doesn't take a program. */
+export class CannotDraw extends Error {}
+
 export function createWater(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
   if (!gl) return null;
@@ -562,11 +571,15 @@ export function createWater(canvas) {
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
       if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost())
-        throw new Error(gl.getShaderInfoLog(shader));
+        throw new CannotDraw(`a shader didn't compile: ${gl.getShaderInfoLog(shader)}`);
       gl.attachShader(program, shader);
+      gl.deleteShader(shader);
     }
     gl.bindAttribLocation(program, 0, "corner");
     gl.linkProgram(program);
+    // Without this the program used before would go on drawing in its place.
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost())
+      throw new CannotDraw(`a program didn't link: ${gl.getProgramInfoLog(program)}`);
     const places = {};
     const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < count; i++) {
@@ -586,7 +599,6 @@ export function createWater(canvas) {
     return made;
   };
 
-  const rockProgram = build(ROCK);
   const water = build(WATER);
   const [rock, heights, film, animals] = [texture(), texture(), texture(), texture()];
   const corners = gl.createBuffer();
@@ -609,18 +621,15 @@ export function createWater(canvas) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, target);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rock, 0);
       gl.viewport(0, 0, w, h);
-      gl.useProgram(rockProgram.program);
+      const { program, places } = build(rockOf(ground, lean));
+      gl.useProgram(program);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, heights);
-      gl.uniform1i(rockProgram.places.heights, 0);
-      gl.uniform1f(rockProgram.places.ledge, ground === 1 ? 1 : 0);
-      gl.uniform1f(rockProgram.places.lava, ground === 2 ? 1 : 0);
-      gl.uniform1f(rockProgram.places.blocks, ground === 3 ? 1 : 0);
-      gl.uniform1f(rockProgram.places.slate, ground === 4 ? 1 : 0);
-      gl.uniform1f(rockProgram.places.lean, lean);
+      gl.uniform1i(places.heights, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(target);
+      gl.deleteProgram(program);
       gl.bindTexture(gl.TEXTURE_2D, rock);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);

@@ -588,3 +588,28 @@ test(
       ),
   ),
 );
+
+for (const [what, nth] of [
+  ["water", 0],
+  ["rock", 1],
+])
+  test(`a page says so when the driver doesn't take the program for the ${what}`, async () => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript((nth) => {
+        const { linkProgram } = WebGL2RenderingContext.prototype;
+        let count = 0;
+        WebGL2RenderingContext.prototype.linkProgram = function (program) {
+          // Nothing links without its second shader.
+          if (count++ === nth) this.detachShader(program, this.getAttachedShaders(program)[1]);
+          linkProgram.call(this, program);
+        };
+      }, nth);
+      await page.goto(`http://127.0.0.1:${server.address().port}/porthleven/`);
+      await page.locator("#trouble", { hasText: "This device can't draw the pool." }).waitFor();
+      assert.equal(await page.locator("#story").isVisible(), false);
+    } finally {
+      await context.close();
+    }
+  });

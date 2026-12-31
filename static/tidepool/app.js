@@ -3,7 +3,7 @@ import { drawAnimals, reachOf } from "./draw.js";
 import { aboutOf, sizeOf } from "./kinds.js";
 import { PLACES } from "./places.js";
 import { HEIGHT, KINDS, WIDTH, load } from "./sim.js";
-import { createWater } from "./water.js";
+import { CannotDraw, createWater } from "./water.js";
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -1398,5 +1398,9 @@ try {
   } else fail("This browser can't draw the pool because it doesn't support WebGL 2.");
 } catch (error) {
   console.error(error);
-  fail("The pool didn't load. Try reloading the page.");
+  fail(
+    error instanceof CannotDraw
+      ? "This device can't draw the pool. It may work in another browser."
+      : "The pool didn't load. Try reloading the page.",
+  );
 }
