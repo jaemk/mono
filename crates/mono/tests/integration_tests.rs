@@ -78,6 +78,10 @@ async fn get_app() -> Router {
         .await
         .expect("failed to initialize herring state");
 
+    let drift_state = drift::service::init(drift::Config::load())
+        .await
+        .expect("failed to initialize drift state");
+
     let state = AppState {
         spot_state,
         paste_state,
@@ -87,6 +91,7 @@ async fn get_app() -> Router {
         threeway_state: Some(threeway_state),
         tidepool_state: Some(tidepool_state),
         herring_state: Some(herring_state),
+        drift_state: Some(drift_state),
     };
     app(state, &Waiting::default())
 }
@@ -112,6 +117,7 @@ async fn test_every_site_with_a_database_says_whether_it_answers() {
         "sites": {
             "komino": true, "mapour": true, "nod": true, "paste": true,
             "spot": true, "threeway": true, "tidepool": true, "herring": true,
+            "drift": true,
         }
     }));
 }
@@ -222,6 +228,10 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     herring.database_url = through_a_door(&herring.database_url, &open).await;
     herring.usgs_url = "http://127.0.0.1:1".to_string();
     herring.weather_url = "http://127.0.0.1:1".to_string();
+    let mut drift = drift::Config::load();
+    drift.database_url = through_a_door(&drift.database_url, &open).await;
+    drift.marine_url = "http://127.0.0.1:1".to_string();
+    drift.flow_url = "http://127.0.0.1:1".to_string();
 
     let nod = nod::service::init(nod).await.unwrap();
     let state = AppState {
@@ -233,10 +243,11 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         threeway_state: Some(threeway::service::init(threeway).await.unwrap()),
         tidepool_state: Some(tidepool::service::init(tidepool).await.unwrap()),
         herring_state: Some(herring::service::init(herring).await.unwrap()),
+        drift_state: Some(drift::service::init(drift).await.unwrap()),
     };
     let sites = state.sites();
     let names: Vec<_> = sites.iter().map(|site| site.name).collect();
-    assert_eq!(names.len(), 8);
+    assert_eq!(names.len(), 9);
     let pools: Vec<_> = sites.iter().map(|s| (s.name, s.db.clone())).collect();
     let waiting = Waiting::on(&sites);
     let server = TestServer::new(mono::with_nod(app(state, &waiting), &nod, &waiting));
@@ -267,6 +278,7 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         "/unplugged/",
         "/split-brain/",
         "/herring/",
+        "/drift/",
     ] {
         server.get(path).await.assert_status_ok();
     }
@@ -274,6 +286,7 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     let from_databases = [
         "/threeway/api/days",
         "/herring/api/hours/2026",
+        "/drift/api/sea",
         "/tidepool/api/inputs?from=0&to=3600",
         "/tidepool/api/pool?place=oahu&from=0&to=3600",
         "/tidepool/api/checkpoints/oahu/0",
@@ -1050,6 +1063,7 @@ async fn test_homepage_host() {
         "https://kominick.com/tidepool/",
         "https://kominick.com/herring/",
         "https://kominick.com/fireflies/",
+        "https://kominick.com/drift/",
         "https://kominick.com/bells/",
         "https://kominick.com/unplugged/",
         "https://kominick.com/split-brain/",
@@ -1335,6 +1349,13 @@ async fn test_sites_of_files_serve() {
         ),
         ("herring", "Herring", "app.js", "text/javascript"),
         ("herring", "Herring", "days.json", "application/json"),
+        ("drift", "Drift", "app.js", "text/javascript"),
+        (
+            "drift",
+            "Drift",
+            "map/land110.bin",
+            "application/octet-stream",
+        ),
     ] {
         let page = server.get(&format!("/{name}/")).await;
         page.assert_status_ok();
@@ -1393,6 +1414,15 @@ async fn test_sites_of_files_serve() {
         .get("/herring/api/hours/2025")
         .await
         .assert_status_bad_request();
+    // The bottles are at sea, from whatever other tests left in the database.
+    let sea = server.get("/drift/api/sea").await;
+    sea.assert_status_ok();
+    sea.assert_header(header::CACHE_CONTROL, "no-store");
+    assert!(sea.json::<serde_json::Value>()["bottles"].is_array());
+    server
+        .get("/drift/api/bottles/999999")
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
     // Every puzzle was one file once, also under /static.
     for path in ["/threeway/puzzles.json", "/static/threeway/puzzles.json"] {
         server.get(path).await.assert_status(StatusCode::NOT_FOUND);
@@ -1477,6 +1507,7 @@ async fn test_mapour_disabled() {
         threeway_state: None,
         tidepool_state: None,
         herring_state: None,
+        drift_state: None,
     };
     let server = TestServer::new(app(state, &Waiting::default()));
 

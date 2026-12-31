@@ -106,11 +106,12 @@ test("a page that doesn't answer 200", () => {
 });
 
 test("a database that doesn't answer, and one whose site is missing", () => {
-  const { tidepool, herring, ...sites } = well().databases.value;
+  const { tidepool, herring, drift, ...sites } = well().databases.value;
   assert.equal(tidepool, true);
   assert.equal(herring, true);
+  assert.equal(drift, true);
   assert.deepEqual(wrong({ databases: { value: { ...sites, nod: false } } }), {
-    databases: "no answer, or no writes, from the database of nod, tidepool, herring",
+    databases: "no answer, or no writes, from the database of nod, tidepool, herring, drift",
   });
 });
 

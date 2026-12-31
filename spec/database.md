@@ -36,13 +36,13 @@ with that too. When the command fails, nothing is replaced. A site whose databas
 migrations from the first machine that starts once it is back.
 
 A site that isn't open answers 503 with `Retry-After`: a page that says "Back soon" and loads itself again,
-or JSON with `code` and `message` for what doesn't ask for html. threeway, tidepool, and herring still give their
+or JSON with `code` and `message` for what doesn't ask for html. threeway, tidepool, herring, and drift still give their
 files, and answer so only where they need the database. The program tries again every five seconds, and opens
 the site when it works. Sites without a database don't notice.
 
 A database that answers but turns the site down (its user, password, or name is wrong), or a migration that
 fails, three times in a row, is no passing trouble. The program ends then, so a release that breaks a site
-fails and the old one stays. threeway, tidepool, and herring are never needed: they stay shut, and are tried again
+fails and the old one stays. threeway, tidepool, herring, and drift are never needed: they stay shut, and are tried again
 every minute.
 
 ## Backups

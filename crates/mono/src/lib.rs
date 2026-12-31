@@ -71,6 +71,8 @@ pub struct AppState {
     pub tidepool_state: Option<tidepool::State>,
     // None when the stream has no measurements (HERRING_ENABLED != true)
     pub herring_state: Option<herring::State>,
+    // None when the bottles have no database (DRIFT_ENABLED != true)
+    pub drift_state: Option<drift::State>,
 }
 
 impl AppState {
@@ -111,6 +113,11 @@ impl AppState {
         if let Some(state) = self.herring_state.clone() {
             sites.push(Site::new("herring", &state.db.clone(), false, move || {
                 herring::service::start(&state)
+            }));
+        }
+        if let Some(state) = self.drift_state.clone() {
+            sites.push(Site::new("drift", &state.db.clone(), false, move || {
+                drift::service::start(&state)
             }));
         }
         sites
@@ -176,6 +183,11 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
         herring::service::router(state.herring_state.clone()),
         files_only(herring::service::router(None)),
     );
+    let drift = waiting.gate(
+        "drift",
+        drift::service::router(state.drift_state.clone()),
+        files_only(drift::service::router(None)),
+    );
     let mut router = Router::new()
         .nest(
             "/spot",
@@ -203,6 +215,7 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
         .merge(flip::router())
         .merge(pages("threeway", threeway))
         .merge(pages("herring", herring))
+        .merge(pages("drift", drift))
         .merge(pages("tidepool", tidepool))
         .merge(pages(
             "bells",

@@ -18,6 +18,7 @@ members = [
     "crates/herring",
     "crates/places",
     "crates/split-brain",
+    "crates/drift",
 ]
 resolver = "2"
 
@@ -86,6 +87,7 @@ tidepool = { path = "crates/tidepool" }
 tidepool-sim = { path = "crates/tidepool-sim" }
 herring = { path = "crates/herring" }
 places = { path = "crates/places" }
+drift = { path = "crates/drift" }
 
 # Its tests live through months, a minute at a time.
 [profile.dev.package.tidepool-sim]

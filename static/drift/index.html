@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drift</title>
+<meta name="description" content="Bottles at sea on a chart of the world, carried by the real ocean currents. Drop one of your own and follow it.">
+<meta property="og:title" content="Drift">
+<meta property="og:description" content="Bottles at sea on a chart of the world, carried by the real ocean currents. Drop one of your own and follow it.">
+<meta name="theme-color" content="#FBFBF6">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%23FBFBF6'/%3E%3Cg transform='rotate(28 32 32)'%3E%3Cpath d='M28 8h8v4h-8z' fill='%236F6547'/%3E%3Cpath d='M28.500 12h7v14c0 4 8 4 8 12v14c0 4-3 6-7 6h-8c-4 0-7-2-7-6V38c0-8 7-8 7-12z' fill='%233E7D5A' stroke='%2323303B' stroke-width='2.500'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<link rel="preload" href="alegreya-sans-regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="alegreya-sans-italic.woff2" as="font" type="font/woff2" crossorigin>
+<script type="module" src="app.js"></script>
+<script type="module" src="drop.js"></script>
+<script type="module" src="play.js"></script>
+</head>
+<body>
+<div id="chart" tabindex="0" role="group" aria-label="Chart of the oceans. Drag to move it, scroll or pinch to zoom. The arrow keys move it, plus and minus zoom."></div>
+
+<div id="top">
+  <header id="head" class="panel">
+    <h1>Drift</h1>
+    <p id="sentence"><span class="long">Bottles at sea, carried by the real ocean currents.</span><span class="short">Bottles at sea, carried by the real ocean currents.</span></p>
+    <div id="actions">
+      <div id="buttons">
+        <button id="drop" class="primary" type="button" hidden>Drop a bottle</button>
+        <button id="play-all" type="button" hidden><span class="long">Play all trips</span><span class="short">Play all</span></button>
+        <button id="open-list" class="quiet" type="button">All bottles</button>
+        <button id="open-about" class="quiet" type="button"><span class="long">About this</span><span class="short">About</span></button>
+      </div>
+      <section id="yours" aria-labelledby="yours-title" hidden>
+        <h2 id="yours-title">Your bottles</h2>
+        <div id="yours-rows"></div>
+        <button id="yours-all" class="quiet" type="button" hidden>All of yours</button>
+      </section>
+    </div>
+  </header>
+  <div id="problem" class="panel" role="alert" hidden>
+    <p>The sea can't be reached right now. The chart still works. Try again in a few minutes.</p>
+    <button id="retry" type="button">Try again</button>
+  </div>
+</div>
+
+<aside id="panel" aria-labelledby="panel-title" hidden>
+  <button id="panel-handle" type="button" aria-label="Make this higher" aria-expanded="false"><span></span></button>
+  <div id="panel-bar">
+    <h2 id="panel-title" tabindex="-1"></h2>
+    <button id="panel-close" type="button" aria-label="Close"></button>
+  </div>
+  <div id="panel-body"></div>
+</aside>
+
+<section id="play-bar" class="panel" aria-label="Playing trips" hidden>
+  <span id="play-who" class="pb-who" hidden></span>
+  <span id="play-date" class="pb-date"><span class="now"></span></span>
+  <span id="play-count" class="pb-count"></span>
+  <div class="pb-controls">
+    <button id="play-toggle" class="pb-toggle" type="button" data-state="play">
+      <span class="pb-stack pb-icons" aria-hidden="true">
+        <svg class="s-pause" viewBox="0 0 20 20"><path d="M5 3h3.500v14H5zM11.500 3H15v14h-3.500z"/></svg>
+        <svg class="s-play" viewBox="0 0 20 20"><path d="M6 3.500v13l11-6.500z"/></svg>
+        <svg class="s-again" viewBox="0 0 20 20"><path d="M16.200 10a6.200 6.200 0 1 1-1.900-4.400M15 2.500v3.600h-3.600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg class="s-retry" viewBox="0 0 20 20"><path d="M16.200 10a6.200 6.200 0 1 1-1.900-4.400M15 2.500v3.600h-3.600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <span class="pb-stack pb-words"><span class="w-pause">Pause</span><span class="w-play">Play</span><span class="w-again">Play again</span><span class="w-retry">Try again</span></span>
+    </button>
+    <input id="play-slider" type="range" min="0" max="1" step="1" value="0" aria-label="Date">
+  </div>
+  <p id="play-line" class="pb-line"></p>
+  <button id="play-close" class="pb-close" type="button" aria-label="Close"></button>
+</section>
+
+<div id="zoom" role="group" aria-label="Zoom">
+  <button id="zoom-in" type="button" aria-label="Zoom in"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+  <button id="zoom-out" type="button" aria-label="Zoom out"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg></button>
+</div>
+
+<div id="corner">
+  <div id="km" aria-hidden="true"><span id="km-text"></span><i id="km-bar"></i></div>
+  <p id="credit"><a href="https://open-meteo.com/" rel="noopener">Currents by Open-Meteo.com</a></p>
+</div>
+
+<p id="status" class="sr" role="status" aria-live="polite"></p>
+
+<template id="about">
+  <div class="notes">
+    <h3>What this is</h3>
+    <p>On January 1, 2022, 100 bottles were dropped into the oceans, and visitors have dropped more since. The bottles are imaginary. The water is real: each hour, every bottle that is still at sea is moved with the current that an ocean model has for its place.</p>
+    <p>Press a bottle to see where it has been, a log of its trip, and where it is expected to go in the next week.</p>
+
+    <h3>Reading the chart</h3>
+    <ul class="key">
+      <li><svg viewBox="0 0 30 30" aria-hidden="true"><g transform="translate(15 15) rotate(18) scale(1.45)" stroke="#23303B" stroke-width="0.8" stroke-linejoin="round"><path d="M-1.7 -8.6H1.7V-4.4C1.7 -2.6 4.5 -2.6 4.5 0.6V7Q4.5 10 1.5 10H-1.5Q-4.5 10 -4.5 7V0.6C-4.5 -2.6 -1.7 -2.6 -1.7 -4.4Z" fill="#3E7D5A"/><rect x="-2" y="-10.4" width="4" height="2.2" fill="#6F6547"/></g></svg><span>A bottle at sea. The thin gray line behind it is where it was in the last 30 days.</span></li>
+      <li><svg viewBox="0 0 30 30" aria-hidden="true"><g opacity="0.6" transform="translate(15 15) rotate(82) scale(1.45)" stroke="#23303B" stroke-width="0.8" stroke-linejoin="round"><path d="M-1.7 -8.6H1.7V-4.4C1.7 -2.6 4.5 -2.6 4.5 0.6V7Q4.5 10 1.5 10H-1.5Q-4.5 10 -4.5 7V0.6C-4.5 -2.6 -1.7 -2.6 -1.7 -4.4Z" fill="#B5702A"/><rect x="-2" y="-10.4" width="4" height="2.2" fill="#6F6547"/></g></svg><span>A bottle that washed ashore or got stuck. It lies down and is paler.</span></li>
+      <li><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="5" cy="23" r="3.5" fill="#fff" stroke="#B01F6E" stroke-width="2"/><path d="M8 21C13 16 12 12 17 10S25 6 28 4" fill="none" stroke="#B01F6E" stroke-width="2.5" stroke-linecap="round"/></svg><span>The trip of the bottle that is open, from the small circle where it was dropped to where it is now. It is paler where it is older.</span></li>
+      <li><svg viewBox="0 0 30 30" aria-hidden="true"><path d="M2 15H28" stroke="#B01F6E" stroke-width="2.5" stroke-linecap="round"/><path d="M15 9.500V20.500" stroke="#23303B" stroke-width="1.500"/></svg><span>A tick on a trip, at the first of a month, with the month written beside it where there is room.</span></li>
+      <li><svg viewBox="0 0 30 30" aria-hidden="true"><path d="M3 15H28" stroke="#B01F6E" stroke-width="3" stroke-linecap="round" stroke-dasharray="0.1 6.500"/></svg><span>The dotted line is where the bottle is expected to go in the next week.</span></li>
+      <li><svg viewBox="0 0 30 30" aria-hidden="true"><path d="M3 21C9 21 12 9 18 9M10 26C15 26 19 19 26 17M6 12C10 11 12 5 16 5" fill="none" stroke="#7FA9BC" stroke-width="2" stroke-linecap="round"/></svg><span>The moving lines are the large currents of the day.</span></li>
+    </ul>
+    <p>Drag the chart to move it. Zoom with the wheel, two fingers, the buttons, or the plus and minus keys.</p>
+
+    <h3>How a step is taken</h3>
+    <p>A step is ten minutes. In it, a bottle moves with the current at its place, taken from the model's hourly values for the nearest point of a grid with a spacing of about <span data-km="9">9 km</span>. The model's currents include tides, waves, and the wind's pull on the water.</p>
+    <p>A bottle that comes onto land has washed ashore, and its trip ends there. A bottle that has no current within <span data-km="15">15 km</span> for a week has got stuck, in ice or in a harbor.</p>
+
+    <h3>What is left out</h3>
+    <p>The wind's push on the part of a bottle that is out of the water is left out, and so is everything smaller than <span data-km="9">9 km</span>: small eddies, harbors, surf, and the shape of a coast. A real bottle would land in other places.</p>
+
+    <h3>The moving lines</h3>
+    <p>They are the large surface currents of the day, from satellite measurements of the height of the sea, without tides. They are for looking at. The bottles do not use them. <span data-flow-date></span></p>
+    <label class="switch"><input type="checkbox" data-lines> <span>Show the moving lines</span></label>
+
+    <h3>Units</h3>
+    <fieldset class="units">
+      <legend class="sr">Units</legend>
+      <label><input type="radio" name="units" value="imperial"> <span>Miles and feet</span></label>
+      <label><input type="radio" name="units" value="metric"> <span>Kilometers and meters</span></label>
+    </fieldset>
+
+    <h3>Where it comes from</h3>
+    <ul class="sources">
+      <li>Currents, waves, and their forecasts: <a href="https://open-meteo.com/" rel="noopener">Open-Meteo.com</a>'s marine API, from the ocean model of M&eacute;t&eacute;o-France, with data from <a href="https://marine.copernicus.eu/" rel="noopener">E.U. Copernicus Marine Service</a>, under <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener">CC BY 4.0</a> (<a href="https://open-meteo.com/en/licence" rel="noopener">license</a>). The paths of the bottles are worked out here from these currents. They are not part of the data of Open-Meteo.</li>
+      <li>The moving lines: <a href="https://coastwatch.noaa.gov/" rel="noopener">NOAA CoastWatch</a>.</li>
+      <li>Coasts and names of seas: <a href="https://www.naturalearthdata.com/" rel="noopener">Natural Earth</a> (public domain).</li>
+      <li>Towns and their names: <a href="https://www.geonames.org/" rel="noopener">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener">CC BY 4.0</a>).</li>
+      <li>Type: Alegreya Sans (SIL Open Font License).</li>
+    </ul>
+
+    <h3>Your privacy</h3>
+    <p>There are no ads, no accounts, and no cookies. Your browser remembers the bottles you dropped and your choice of units. To hold everybody to 3 bottles a day, the server keeps your internet address in a scrambled form for one day.</p>
+  </div>
+</template>
+
+<noscript><p class="panel" id="no-script">The chart needs JavaScript.</p></noscript>
+</body>
+</html>

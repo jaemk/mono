@@ -19,6 +19,7 @@ threeway.workspace = true
 tidepool.workspace = true
 herring.workspace = true
 places.workspace = true
+drift.workspace = true
 tokio.workspace = true
 axum.workspace = true
 axum-extra.workspace = true

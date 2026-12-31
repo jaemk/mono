@@ -145,6 +145,7 @@ const SITES = [
   "https://kominick.com/tidepool/",
   "https://kominick.com/herring/",
   "https://kominick.com/fireflies/",
+  "https://kominick.com/drift/",
   "https://kominick.com/bells/",
   "https://kominick.com/unplugged/",
   "https://kominick.com/split-brain/",
@@ -594,6 +595,39 @@ test("herring has a row for this hour, in order", async (t) => {
   assert.ok(starts.includes(hour), "a row for this hour");
   assert.ok(latest.temp <= Date.now() / 1000 && latest.flow <= Date.now() / 1000);
   await expectStatus(await c.get("/herring/api/hours/2025"), 400, "a year before the first");
+});
+
+test("drift serves its page", async () => {
+  const c = new Client();
+  expectRedirect(await c.get("/drift"), "/drift/", "/drift");
+  const page = await expectStatus(await c.get("/drift/"), 200, "drift");
+  assert.ok(page.includes("<title>Drift</title>"));
+});
+
+test("drift has its bottles at sea, and reads only", async (t) => {
+  const c = new Client();
+  const resp = await c.get("/drift/api/sea");
+  if (resp.status === 404 && !HOSTS) {
+    await resp.text();
+    return t.skip("DRIFT_ENABLED is not set");
+  }
+  assert.equal(resp.headers.get("cache-control"), "no-store");
+  const { now, bottles } = JSON.parse(await expectStatus(resp, 200, "sea"));
+  assert.ok(Math.abs(now - Date.now() / 1000) < 3600, "the time of the server");
+  assert.ok(bottles.length >= 100, `${bottles.length} bottles`);
+  for (const b of bottles) {
+    assert.ok(Math.abs(b.lat) <= 90 && Math.abs(b.lon) <= 180, `bottle ${b.id}`);
+    assert.ok(b.tail.length >= 1);
+  }
+  const one = JSON.parse(await expectStatus(await c.get(`/drift/api/bottles/${bottles[0].id}`), 200, "bottle"));
+  assert.equal(one.id, bottles[0].id);
+  assert.ok(Array.isArray(one.track) && one.track.length > 0);
+  const tracks = await c.get("/drift/api/tracks");
+  assert.equal(tracks.status, 200);
+  assert.equal(Buffer.from(await tracks.arrayBuffer()).subarray(0, 4).toString(), "DTRK");
+  const words = JSON.parse(await expectStatus(await c.get("/drift/api/words"), 200, "words"));
+  assert.ok(words.first.length > 0 && words.second.length > 0);
+  await expectStatus(await c.get("/drift/api/bottles/0"), 404, "no bottle 0");
 });
 
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {
