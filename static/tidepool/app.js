@@ -38,7 +38,8 @@ const named = new Intl.DateTimeFormat(place.speaks ?? "en-US", { ...zone, timeZo
 function clockWithZone(time) {
   if (localTime.format(time * 1000) === placeTime(time)) return clockTime(time);
   const { value } = named.formatToParts(time * 1000).find((part) => part.type === "timeZoneName");
-  return `${clockTime(time)}\u00a0${value}`;
+  // Newer versions of Chrome call the winter time in England "GMT+0".
+  return `${clockTime(time)}\u00a0${value === "GMT+0" ? "GMT" : value}`;
 }
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
