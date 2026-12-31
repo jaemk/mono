@@ -4,6 +4,7 @@
 
 import { TAU, dice, flower, mix, pick, speckle, sprite, stamp, starArms, starShape, surge } from "./brush.js";
 import { coast } from "./coast.js";
+import { TOPSHELL, SHELLS as CORNWALL, cornwall } from "./cornwall.js";
 import { DOGWHELK, SHELLS as MAINE, SMOOTH, lobster, maine } from "./maine.js";
 import { DRUPE, NERITE, SNAILS, aama, opihi, reef } from "./reef.js";
 
@@ -28,9 +29,10 @@ const SHELLS = {
   drupe: DRUPE,
   dogwhelk: DOGWHELK,
   smooth: SMOOTH,
+  topshell: TOPSHELL,
 };
 /** Shells that have a drawing of their own. */
-const OWN = { ...SNAILS, ...MAINE };
+const OWN = { ...SNAILS, ...MAINE, ...CORNWALL };
 // Oyster drills.
 const WHELK = [
   ["#8f8877", "#c4bda9", "#565042"],
@@ -451,12 +453,16 @@ const COATS = {
   "bar-harbor": {
     hermit: ["#8f4a30", "#b87048", "#a5613b", "#a8623e", null, "#c98a5c"],
   },
+  porthleven: {
+    hermit: ["#a4492a", "#cf7a4a", "#b86238", "#b5603a", "#e4c3a0", "#d98a5c"],
+  },
 };
 
 const draw = {
   ...coast,
   ...reef,
   ...maine,
+  ...cornwall,
 
   barnacle(c, a, scene) {
     c.rotate(dice(a.id, 2) * TAU);
@@ -1604,6 +1610,8 @@ const STRIPED = [
 const ORDER = [
   "crumb",
   "coral",
+  // Stiff and low, so what crawls goes over it.
+  "coralweed",
   "borer",
   "barnacle",
   "mussel",
@@ -1613,6 +1621,8 @@ const ORDER = [
   "cluster",
   "green",
   "dahlia",
+  "beadlet",
+  "snakelocks",
   "urchin",
   "greenurchin",
   "helmet",
@@ -1622,6 +1632,7 @@ const ORDER = [
   "cucumber",
   "periwinkle",
   "smooth",
+  "topshell",
   "turban",
   "nerite",
   "cowrie",
@@ -1631,16 +1642,20 @@ const ORDER = [
   "drupe",
   "star",
   "bloodstar",
+  "cushion",
   "brittle",
   "slug",
   "opal",
   "rose",
   "hermit",
   "shrimp",
+  "sucker",
   "gunnel",
   "fish",
   "sculpin",
   "blenny",
+  "goby",
+  "shanny",
   "octopus",
   "moray",
   "lobster",
@@ -1650,6 +1665,7 @@ const ORDER = [
   "striped",
   "aama",
   "moss",
+  "fork",
   "kelp",
   "weed",
   "grass",
@@ -1697,6 +1713,9 @@ const REACH = {
   kelp: 0.2,
   lobster: 0.4,
   gunnel: 0.3,
+  coralweed: 0.35,
+  fork: 0.25,
+  goby: 0.4,
 };
 
 /** How far from its middle an animal can be tapped. */

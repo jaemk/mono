@@ -34,12 +34,15 @@ const THERE = {
   monterey: { needs: 2, air: 128, water: 151, waves: 210, wavesFrom: 296 },
   oahu: { needs: 3, air: 242, water: 239, waves: 210, wavesFrom: 68 },
   "bar-harbor": { needs: 4, air: -62, water: 51, sky: "Snow", cloud: 100, waves: 210, wavesFrom: 117 },
+  // Its own buoy is silent.
+  porthleven: { needs: 8, air: 93, water: 111, waves: 210, wavesFrom: 242, waterStation: "75", wavesStation: "75" },
 };
 const checkpoint = (from, how = "carried") => ({ from, simulation: 3, needs: 6, how });
 /** An answer of api/pool from before any state was saved, with two changes of the simulation. */
 const first = (place) => ({
   base: null,
-  checkpoints: [
+  // The pool in Porthleven came later than those, and has had none.
+  checkpoints: place === "porthleven" ? [] : [
     { ...checkpoint(Date.parse("2026-12-18T10:17Z") / 1000), simulation: 2, needs: 5 },
     checkpoint(Date.parse("2026-12-20T10:17Z") / 1000),
   ],
@@ -148,8 +151,9 @@ for (const [place, sizes] of [
   ["", [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]]],
   ["monterey/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
   ["oahu/", [[1280, 720], [390, 844], [667, 375]]],
-  // It has the longest name.
+  // These have the longest names.
   ["bar-harbor/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
+  ["porthleven/", [[1280, 720], [390, 844], [360, 640], [667, 375]]],
 ])
 for (const size of sizes)
   test(`every button of /${place} can be pressed at ${size.join("x")}`, () =>
@@ -200,13 +204,27 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     await page.waitForFunction(() => document.title === "Bar Harbor tide pool");
     await page.locator("#meet").waitFor();
     await page.locator("#weather", { hasText: "Snow, 21" }).waitFor();
+    // Five hours ahead of the pond, with the buoy that stands in, and the credit that its owners ask for.
+    await page.locator("#elsewhere a", { hasText: "Porthleven" }).click();
+    await page.waitForFunction(() => document.title === "Porthleven tide pool");
+    await page.locator("#meet").waitFor();
+    await page.waitForFunction(() => /^December 27, 2:0\d.PM.GMT$/.test(document.getElementById("when").textContent));
+    await page.locator("#weather", { hasText: "water 52" }).click();
+    const there = await page.locator("#conditions dl").innerText();
+    for (const words of ["7 feet from the southwest", "Penzance buoy", "Culdrose airfield", "Newlyn"])
+      assert.ok(there.includes(words), `${words} in ${there}`);
+    const credit = page.locator("#conditions p", { hasText: "National Network of Regional Coastal Monitoring Programmes" });
+    assert.match(await credit.innerText(), /^Real time data displayed on this page are from .* not quality-controlled in real-time\.$/s);
+    const licence = "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/";
+    assert.equal(await credit.locator("a").getAttribute("href"), licence);
+    await page.locator("#conditions .close").click();
     await page.locator("#elsewhere a", { hasText: "Quonnie" }).click();
     await page.waitForFunction(() => document.title === "Quonnie tide pool");
     await page.locator("#meet").waitFor();
     // Where the clock is that of the visitor, it needs no zone.
     await page.waitForFunction(() => /^December 27, 9:0\d.AM$/.test(document.getElementById("when").textContent));
     const links = await page.locator("#elsewhere a").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
-    assert.deepEqual(links, ["monterey/", "oahu/", "bar-harbor/"]);
+    assert.deepEqual(links, ["monterey/", "oahu/", "bar-harbor/", "porthleven/"]);
   }, "monterey/"));
 
 /** Waits until the chosen animal is in the open, not under a box. */

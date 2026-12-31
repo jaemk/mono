@@ -94,8 +94,11 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
 - The tide, from constituents fitted to two years of levels from the gauge at Newlyn, 10 miles to the
   west, in meters above chart datum. `tests/newlyn-2026-12.txt` has the hourly levels of December 2026,
   and a test in `src/tide.rs` compares the two. The range is up to about 5 m.
+- The weather from Culdrose airfield, 3 miles east, and the height of the sea from the gauge in Newlyn.
+- The waves and the temperature of the water, from a buoy a mile and a half off Porthleven, or from one
+  off Penzance while that one is silent.
 - The rock is slate, whose layers stand on edge and run across the pool in ridges and gullies
-  (`Ground::Slate`).
+  (`Ground::Slate`), with veins of white quartz.
 - The animals are those of rock pools in Cornwall: beadlet and snakelocks anemones, purple topshells,
   limpets, dogwhelks, barnacles, mussels, cushion stars, shore crabs, hermit crabs, prawns, shannies,
   rock gobies, and now and then a Cornish sucker, with coral weed, tuning fork weed, and turnstones.
@@ -200,8 +203,8 @@ stops.
 2. Add it at the end of `PLACES` in `src/place.rs`, its new animals at the end of `KINDS`, and its numbers
    to `Rules::first`. Raise `VERSION`.
 3. Draw the new animals, say something about each in `static/tidepool/kinds.js`, and add the place to
-   `places.js` and `sim.js`, with an `index.html` of its own. What `kinds.js` says of an animal has to be
-   true of every place it lives in.
+   `places.js` and `sim.js`, with an `index.html` of its own. What `ABOUT` in `kinds.js` says of an animal
+   has to be true of every place it lives in, but for those that `ELSEWHERE` has another text for.
 4. Say who measures there in `SITES` of `crates/tidepool/src/sources.rs`, and add its key to the table
    `places` in a migration.
 
@@ -218,7 +221,7 @@ pins for the new place.
 - `src/pool.rs` goes from checkpoint to checkpoint, and keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
   animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, those of Oahu
-  in `reef.js`, and those of Bar Harbor in `maine.js`. Those of Porthleven are not drawn yet.
+  in `reef.js`, those of Bar Harbor in `maine.js`, and those of Porthleven in `cornwall.js`.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.

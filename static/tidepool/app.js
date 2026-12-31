@@ -1,6 +1,6 @@
 import { conditions, inShort, nextAsk, rain, snow, wavesFrom, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
-import { ABOUT, sizeOf } from "./kinds.js";
+import { aboutOf, sizeOf } from "./kinds.js";
 import { PLACES } from "./places.js";
 import { HEIGHT, KINDS, WIDTH, load } from "./sim.js";
 import { createWater } from "./water.js";
@@ -33,7 +33,7 @@ const now = () => Date.now() / 1000;
 
 const localTime = new Intl.DateTimeFormat("en-US", { day: "numeric", hour: "numeric", minute: "2-digit" });
 const placeTime = format({ day: "numeric", hour: "numeric", minute: "2-digit" });
-const named = new Intl.DateTimeFormat("en-US", { ...zone, timeZoneName: "short" });
+const named = new Intl.DateTimeFormat(place.speaks ?? "en-US", { ...zone, timeZoneName: "short" });
 /** "3:19 AM HST", or without the zone when the visitor's clock shows the same. */
 function clockWithZone(time) {
   if (localTime.format(time * 1000) === placeTime(time)) return clockTime(time);
@@ -690,8 +690,12 @@ const TOUR = [
   "blenny",
   "tang",
   "gunnel",
+  "shanny",
+  "goby",
+  "sucker",
   "star",
   "bloodstar",
+  "cushion",
   "ochre",
   "brittle",
   "cucumber",
@@ -700,6 +704,8 @@ const TOUR = [
   "rose",
   "green",
   "dahlia",
+  "snakelocks",
+  "beadlet",
   "urchin",
   "greenurchin",
   "helmet",
@@ -714,6 +720,7 @@ const TOUR = [
   "chiton",
   "periwinkle",
   "smooth",
+  "topshell",
   "turban",
   "nerite",
   "anemone",
@@ -723,6 +730,8 @@ const TOUR = [
   "mussel",
   "barnacle",
   "kelp",
+  "coralweed",
+  "fork",
   "moss",
   "weed",
   "grass",
@@ -737,6 +746,8 @@ const ALIKE = [
   "cluster",
   "crumb",
   "kelp",
+  "coralweed",
+  "fork",
   "moss",
   "weed",
   "grass",
@@ -750,7 +761,7 @@ const ALIKE = [
 ];
 
 /** What is large, and lies over or under the rest. */
-const COVER = ["weed", "grass", "limu", "coral", "kelp", "moss", "crumb"];
+const COVER = ["weed", "grass", "limu", "coral", "kelp", "moss", "crumb", "coralweed", "fork"];
 
 /** Whether an animal is off the screen or under a box. */
 const isCovered = (animal) =>
@@ -821,7 +832,7 @@ function showCard() {
   const name = called ? `${called} the ${kind}` : kind[0].toUpperCase() + kind.slice(1);
   $("card").querySelector("h2").textContent = name;
   $("mark").querySelector("span").textContent = called || kind;
-  $("card-kind").textContent = ABOUT[KINDS[is]];
+  $("card-kind").textContent = aboutOf(KINDS[is], key);
   if (about) {
     $("card-now").textContent = about.doing;
     $("card-facts").textContent = `${sizeOf(about.size)}. Here since ${since(about.came)}. ${about.shell}`;
@@ -1192,7 +1203,7 @@ function begin(time) {
   opened.clear();
   cardStory = "";
   choose(0);
-  water.setRock(sim.rock(), place.ground);
+  water.setRock(sim.rock(), place);
   drawTide();
   showReplay();
   lookAt(HEIGHT / 2);

@@ -174,6 +174,9 @@ impl Event {
                     format!("{who} drilled into {other} and ate it.")
                 }
                 Some(Kind::Octopus) => format!("{who} pounced on {other} and ate it."),
+                Some(Kind::Shanny) if self.other.is_some_and(|w| w.kind == Kind::Barnacle) => {
+                    format!("{who} picked {other} off the rock and ate it.")
+                }
                 Some(
                     Kind::Anemone
                     | Kind::Green

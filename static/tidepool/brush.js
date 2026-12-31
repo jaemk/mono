@@ -1,4 +1,4 @@
-// What the drawings in draw.js, coast.js, reef.js, and maine.js share.
+// What the drawings in draw.js, coast.js, reef.js, maine.js, and cornwall.js share.
 
 export const TAU = Math.PI * 2;
 const { sin, cos, PI } = Math;
@@ -20,6 +20,14 @@ export function surge(scene, x, y) {
     scene.surge *
     (0.7 * sin(t * 0.62 + x * 0.004 + y * 0.003) + 0.3 * sin(t * 1.13 + x * 0.009 - y * 0.006))
   );
+}
+
+/** Where the water takes the tips of something that grows, in millimeters. */
+export function rushOf(a, scene, still, strong) {
+  const [wx, wy] = scene.way;
+  const phase = scene.time * 0.95 - (a.x * wx + a.y * wy) * 0.006;
+  const by = still * surge(scene, a.x, a.y) + scene.waves * (0.3 + strong * sin(phase));
+  return [wx * by * a.size, wy * by * a.size];
 }
 
 // ---- things that do not change get painted once
@@ -64,9 +72,10 @@ export function speckle(c, seed, count, reach, color, size) {
 /**
  * An anemone. `coat` has the colors of its foot, arms, and mouth. Each of `rings` has the number of
  * arms, how far they reach, and how wide they are. `disc` is how much of it the middle takes,
- * `tips` a color for the ends of the arms, and `grit` whether bits of shell stick to its side.
+ * `tips` a color for the ends of the arms, `grit` whether bits of shell stick to its side, and
+ * `beads` a color for what is in a ring under the arms. Returns how open it is.
  */
-export function flower(c, a, scene, { coat: [foot, arm, mouth], edge, rings, disc = 0.3, tips, grit }) {
+export function flower(c, a, scene, { coat: [foot, arm, mouth], edge, rings, disc = 0.3, tips, grit, beads }) {
   const r = a.size / 2;
   const open = scene.openness(a.id, a.doing === "shut" ? 0 : 1);
   const wet = a.doing === "shut" && open < 0.3 ? 0.5 : 0.62;
@@ -89,7 +98,7 @@ export function flower(c, a, scene, { coat: [foot, arm, mouth], edge, rings, dis
     c.beginPath();
     c.arc(0, 0, base * 0.16, 0, TAU);
     c.stroke();
-    return;
+    return open;
   }
   const push = surge(scene, a.x, a.y);
   const lean = [push * r * 0.32, push * r * 0.14];
@@ -113,6 +122,19 @@ export function flower(c, a, scene, { coat: [foot, arm, mouth], edge, rings, dis
       ends.push([mix(mx, ex, 0.72), mix(my, ey, 0.72), ex, ey]);
     }
     c.stroke();
+    if (beads && !ring) {
+      // Under all but the outer arms, so that they show between those.
+      c.globalAlpha = 1;
+      c.fillStyle = beads;
+      c.beginPath();
+      for (let i = 0; i < 26; i++) {
+        const turn = (i / 26) * TAU + a.id;
+        const [px, py] = [cos(turn) * base * 1.04, sin(turn) * base * 1.04];
+        c.moveTo(px + r * 0.05, py);
+        c.arc(px, py, r * 0.05, 0, TAU);
+      }
+      c.fill();
+    }
     if (!tips) continue;
     c.strokeStyle = tips;
     c.beginPath();
@@ -145,6 +167,7 @@ export function flower(c, a, scene, { coat: [foot, arm, mouth], edge, rings, dis
   c.beginPath();
   c.ellipse(x, y, r * 0.12 * open, r * 0.05 * open, dice(a.id) * PI, 0, TAU);
   c.stroke();
+  return open;
 }
 
 /** The head and feelers of a snail that is out of its shell, which goes on top. */

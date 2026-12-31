@@ -210,7 +210,8 @@ The coastal monitoring programmes ask for these, and the site keeps to them:
   this page are from the National Network of Regional Coastal Monitoring Programmes, made freely available
   under the terms of the Open Government Licence. Please note that data are not quality-controlled in
   real-time." The Environment Agency, which has the same licence, is credited there too: "This uses
-  Environment Agency flood and river level data from the real-time data API (Beta)".
+  Environment Agency flood and river level data from the real-time data API (Beta)". On the pool's page both
+  are under the readings, in the panel "Conditions".
 - No logos, and nothing that looks as if they had a part in the page.
 
 What they send is not checked in advance, so the server checks it: the time of a record (`date`, in GMT),
@@ -237,7 +238,9 @@ text there (green crabs are shore crabs, and have always lived there). New ones:
 | Cornish sucker | 35 to 65 mm | a flat fish with two blue spots, which clings to the underside of stones. It is seen now and then |
 
 The numbers of each in a pool are guesses, as no count of a pool near Porthleven was found. The sizes and
-what they do are from the pages of the Marine Life Information Network (marlin.ac.uk) on each kind.
+what they do are from the pages of the Marine Life Information Network (marlin.ac.uk) on each kind. The
+shanny eats barnacles rather than prawns when it has the choice, as MarLIN has snails and barnacles as most
+of its food.
 
 The sea is at 9 to 10 degrees in late winter and at 16 to 18 in late summer, so no animal there has numbers
 for the winter (SIDE-11). Common prawns are said to go to deeper water in winter, but at how many degrees

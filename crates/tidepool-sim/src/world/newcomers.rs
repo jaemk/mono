@@ -19,11 +19,16 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        let mut bench = Self::with_everyone();
+        bench.world.animals.clear();
+        bench
+    }
+
+    fn with_everyone() -> Self {
         let chapter = Chapter::first(&PORTHLEVEN);
         let around = Surroundings::new(&PORTHLEVEN, 1, chapter.start, &chapter);
         let weather = around.weather(Simulation::LATEST.logic(), 5, chapter.start + 1);
-        let mut world = World::new(5, chapter.start, 1, &weather);
-        world.animals.clear();
+        let world = World::new(5, chapter.start, 1, &weather);
         Self {
             around,
             world,
@@ -198,6 +203,38 @@ fn a_shanny_is_back_in_its_nook_before_low_water() {
     assert!(
         home * 10 >= cut_off * 9,
         "{home} of {cut_off} minutes at home"
+    );
+}
+
+#[test]
+fn shannies_eat_more_barnacles_than_anything_else() {
+    let mut bench = Bench::with_everyone();
+    bench.run(30 * 1_440, |_, _| {});
+    let eaten: Vec<&Event> = bench
+        .log
+        .iter()
+        .filter(|e| e.what == What::Ate && e.who.is_some_and(|w| w.kind == Kind::Shanny))
+        .collect();
+    let barnacles = |e: &&&Event| e.other.is_some_and(|w| w.kind == Kind::Barnacle);
+    let first = eaten.iter().find(barnacles).expect("they ate barnacles");
+    let text = first.text_in(&PORTHLEVEN);
+    assert!(
+        text.ends_with(" the shanny picked a barnacle off the rock and ate it."),
+        "{text}"
+    );
+    let (count, all) = (eaten.iter().filter(barnacles).count(), eaten.len());
+    assert!(all > 30, "{all} in a month");
+    assert!(count * 2 > all, "{count} of {all} were barnacles");
+    // Not all of the barnacles, though.
+    let left = |world: &World| {
+        let mine = world.animals.iter();
+        mine.filter(|a| a.kind() == Kind::Barnacle).count()
+    };
+    let before = left(&Bench::with_everyone().world);
+    assert!(
+        left(&bench.world) * 2 > before,
+        "{count} of {all}, {} of {before} left",
+        left(&bench.world)
     );
 }
 

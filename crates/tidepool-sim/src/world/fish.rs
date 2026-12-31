@@ -193,10 +193,11 @@ impl World {
             a.target = self.pick(a, weather, |prey| {
                 let far = prey.at.dist(a.at);
                 match prey.kind() {
-                    Shrimp if far < 260.0 => far,
-                    // A shanny also picks barnacles under water, and small crabs.
-                    Barnacle if shanny && far < 150.0 && weather.depth(prey.at) > 15.0 => far * 2.0,
+                    // A shanny would rather pick barnacles that are under water. It takes small
+                    // crabs too.
+                    Barnacle if shanny && far < 260.0 && weather.depth(prey.at) > 15.0 => far * 0.5,
                     Crab if shanny && far < 200.0 && prey.size < 40.0 => far * 1.5,
+                    Shrimp if far < 260.0 => far,
                     _ => f32::MAX,
                 }
             });

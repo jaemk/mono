@@ -353,7 +353,8 @@ h1 {
   min-height: 1.75rem;
 }
 
-#about a {
+#about a,
+#conditions a {
   color: var(--note);
   font-weight: 700;
 }
@@ -771,6 +772,12 @@ footer {
    buttons between them. */
 @media (min-width: 40.01rem) and (max-height: 54rem), (max-width: 40rem) and (max-height: 46rem) {
   body:has(#card:not([hidden])) :is(#sky, #hint, #news) {
+    display: none;
+  }
+}
+
+@media (max-width: 40rem) and (max-height: 46rem) {
+  body:has(#card:not([hidden])) #elsewhere {
     display: none;
   }
 }

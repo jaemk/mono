@@ -45,13 +45,15 @@ float rough(vec2 p) {
 // that coast and people piled up beside the breachway. In Monterey, a ledge of
 // granodiorite, which has crystals of feldspar as long as a thumb. On Oahu, dark lava full of
 // holes that gas has left in it, and white sand of coral and shells. Near Bar Harbor, coarse
-// pink granite in blocks, and cobbles of it that the sea has rolled round.
+// pink granite in blocks, and cobbles of it that the sea has rolled round. In Porthleven, dark
+// slate whose layers stand on edge, with veins of white quartz.
 const ROCK = `#version 300 es
 precision highp float;
 in vec2 at;
 out vec4 color;
 uniform sampler2D heights;
-uniform float ledge, lava, blocks; // 1 where the rock is that. Boulders where it is none of them
+uniform float ledge, lava, blocks, slate; // 1 where the rock is that. Boulders where it is none of them
+uniform float lean; // the angle that the layers of slate run at
 const float seed = 3.7; // The rocks stay the same, so this does too
 ${NOISE}
 // The pebble at p: how far inside, a number of its own, and how round it is there.
@@ -100,6 +102,16 @@ vec3 coarse(vec2 p, float n) {
   made = mix(made, vec3(0.55, 0.54, 0.55), 0.8 * smoothstep(0.56, 0.61, quartz));
   float dark = 0.6 * noise(q * 0.33 + n * 17.0 + 40.0) + 0.4 * noise(p * 0.60 + n * 29.0 + 5.0);
   made = mix(made, vec3(0.15, 0.145, 0.15), 0.85 * smoothstep(0.65, 0.69, dark));
+  return made * (0.88 + 0.22 * fract(n * 7.3));
+}
+// Slate, from its layers: q.x is along them and q.y across. Mud and sand settled in turn, so some
+// layers are paler and coarser. n is as above.
+vec3 slated(vec2 q, float n) {
+  vec3 made = mix(vec3(0.235, 0.255, 0.29), vec3(0.37, 0.385, 0.41), noise(vec2(q.x * 0.004, q.y * 0.075) + n * 31.0));
+  float sandy = noise(vec2(q.x * 0.003, q.y * 0.042) + n * 17.0 + 9.0);
+  made = mix(made, vec3(0.50, 0.475, 0.42), 0.55 * smoothstep(0.64, 0.74, sandy));
+  made = mix(made, vec3(0.31, 0.37, 0.34), 0.5 * smoothstep(0.60, 0.75, noise(vec2(q.x * 0.005, q.y * 0.03) + n * 23.0 + 50.0)));
+  made *= 0.76 + 0.46 * noise(vec2(q.x * 0.022, q.y * 0.85) + n * 40.0);
   return made * (0.88 + 0.22 * fract(n * 7.3));
 }
 // The large crystals: how far inside, and a number of its own.
@@ -172,11 +184,33 @@ void main() {
     base = mix(base, vec3(dot(base, vec3(0.33))) * 0.92, 0.6 * smoothstep(0.46, 0.66, rough(p * 0.008 + seed + 95.0)));
     bump = 0.40 + 0.09 * rough(p * 0.10) + 0.05 * noise(p * 0.3);
   }
+  vec2 lay = vec2(dot(p, vec2(cos(lean), sin(lean))), dot(p, vec2(-sin(lean), cos(lean))));
+  if (slate > 0.0) {
+    lay.y += 26.0 * (rough(p * 0.0042 + seed) - 0.5) + 3.0 * noise(p * 0.03);
+    base = slated(lay, 0.3) * (0.74 + 0.46 * rough(p * 0.02 + seed));
+    // Rusty where water has run between the layers.
+    float rust = smoothstep(0.50, 0.74, rough(vec2(lay.x * 0.006, lay.y * 0.016) + seed + 5.0));
+    base = mix(base, base * vec3(1.42, 1.02, 0.70), 0.8 * rust);
+    // Broken layers: each rises to an edge and drops to the next.
+    float edges = lay.y * 0.058 + 1.6 * noise(vec2(lay.x * 0.007, lay.y * 0.035) + 3.0);
+    float up = fract(edges);
+    float strong = 0.35 + 0.65 * dice(vec2(floor(edges), 5.0));
+    bump = 0.36 + 0.16 * up * strong + 0.05 * noise(vec2(lay.x * 0.03, lay.y * 0.7)) + 0.06 * rough(p * 0.09);
+    base *= 1.0 - 0.42 * strong * smoothstep(0.12, 0.0, up);
+    // Quartz fills what were cracks: long ones between the layers, and short ones across them.
+    float between = abs(noise(vec2(lay.x * 0.0035, lay.y * 0.013) + seed + 31.0) + 0.03 * noise(p * 0.09) - 0.52);
+    float gash = abs(noise(vec2(lay.x * 0.017 + lay.y * 0.006, lay.y * 0.004) + seed + 71.0) + 0.03 * noise(p * 0.08) - 0.52);
+    float vein = smoothstep(0.013, 0.004, between) * smoothstep(0.50, 0.62, noise(p * 0.006 + seed + 17.0));
+    vein = max(vein, smoothstep(0.016, 0.005, gash) * smoothstep(0.60, 0.70, noise(p * 0.009 + seed + 57.0)));
+    base = mix(base, vec3(0.80, 0.78, 0.74) * (0.80 + 0.28 * noise(p * 0.45)), 0.88 * vein);
+    bump += 0.05 * vein;
+    split = 0.0;
+  }
   base *= 1.0 - 0.6 * split;
   bump -= 0.12 * split;
   // Cobbles lie in the hollows. Large ones last, on top.
-  float deep = 60.0 * ledge + 85.0 * lava + 75.0 * blocks;
-  float hollow = smoothstep(-20.0 - deep, -85.0 - deep + 15.0 * (lava + blocks), z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
+  float deep = 60.0 * ledge + 85.0 * lava + 75.0 * blocks + 70.0 * slate;
+  float hollow = smoothstep(-20.0 - deep, -85.0 - deep + 15.0 * (lava + blocks + slate), z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
   for (int i = 0; i < 3; i++) {
     float scale = i == 0 ? 0.070 : i == 1 ? 0.030 : 0.0125;
     vec3 cobble = pebbles(p * scale + float(i) * 17.0, i == 2 ? 0.55 : 0.8);
@@ -191,11 +225,17 @@ void main() {
     // Most are of the same granite, and some of darker stone from elsewhere.
     if (blocks > 0.0 && fract(cobble.y * 9.1) < 0.7)
       its = coarse(p, cobble.y) * (0.8 + 0.3 * rough(p * 0.07 + cobble.y * 90.0));
+    if (slate > 0.0 && fract(cobble.y * 9.1) < 0.82) {
+      // Mostly chips of the slate itself, each lying its own way, and some of quartz.
+      float turn = cobble.y * 6.3;
+      its = slated(mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * p, cobble.y) * (0.95 + 0.3 * rough(p * 0.07));
+      if (fract(cobble.y * 23.0) > 0.86) its = vec3(0.76, 0.74, 0.70) * (0.78 + 0.3 * noise(p * 0.3));
+    }
     base = mix(base * (1.0 - 0.4 * smoothstep(-0.2, 0.0, cobble.x) * hollow), its, edge);
     bump = mix(bump, 0.35 + 0.5 * cobble.z, edge);
   }
   // Coralline algae, pink, where it never dries.
-  float crust = smoothstep(0.50 - 0.10 * ledge - 0.03 * lava, 0.62 - 0.10 * ledge, rough(p * 0.021 + 40.0 + seed));
+  float crust = smoothstep(0.50 - 0.10 * ledge - 0.03 * lava - 0.05 * slate, 0.62 - 0.10 * ledge - 0.04 * slate, rough(p * 0.021 + 40.0 + seed));
   crust *= smoothstep(-25.0, -55.0, z) * smoothstep(-165.0, -140.0, z);
   vec3 pink = mix(vec3(0.70, 0.44, 0.50), vec3(0.86, 0.68, 0.70), noise(p * 0.35));
   pink = mix(pink, pink * vec3(1.02, 0.84, 0.95), ledge);
@@ -204,9 +244,9 @@ void main() {
   // Sand with broken shell in the deepest part.
   float sandy = smoothstep(-152.0, -163.0, z + 14.0 * (rough(p * 0.05) - 0.5));
   // Between cobbles there is only a patch of it here and there.
-  sandy *= 1.0 - blocks * smoothstep(0.36, 0.44, rough(p * 0.0075 + seed + 70.0));
+  sandy *= 1.0 - (blocks + slate) * smoothstep(0.36, 0.44, rough(p * 0.0075 + seed + 70.0));
   float ripple = 0.5 + 0.5 * sin(p.y * 0.22 + 5.0 * rough(p * 0.014 + seed));
-  ripple = mix(ripple, 0.5, blocks);
+  ripple = mix(ripple, 0.5, blocks + slate);
   if (lava > 0.0) {
     // Fainter, and bent around the rock.
     float bent = sin(dot(p, vec2(0.05, 0.17)) + 26.0 * rough(p * 0.0055 + seed) + 3.0 * rough(p * 0.03));
@@ -475,6 +515,39 @@ void main() {
   color = vec4(pow(seen, vec3(1.0 / 1.45)), 1.0);
 }`;
 
+/** How much finer the heights of slate are than those of the simulation. */
+const FINER = 3;
+
+/**
+ * The heights of slate on a finer grid, each the mean of some along its layer. The steps between
+ * the layers run diagonally and would show the grid.
+ */
+export function alongLayers(values, lean) {
+  const [columns, rows] = [COLUMNS * FINER, ROWS * FINER];
+  const cell = WIDTH / COLUMNS;
+  const at = (x, y) => {
+    const u = Math.min(COLUMNS - 1, Math.max(0, x / cell - 0.5));
+    const v = Math.min(ROWS - 1, Math.max(0, y / cell - 0.5));
+    const [i, j] = [Math.min(COLUMNS - 2, Math.floor(u)), Math.min(ROWS - 2, Math.floor(v))];
+    const [s, t] = [u - i, v - j];
+    const k = j * COLUMNS + i;
+    return (
+      (values[k] * (1 - s) + values[k + 1] * s) * (1 - t) +
+      (values[k + COLUMNS] * (1 - s) + values[k + COLUMNS + 1] * s) * t
+    );
+  };
+  const way = [Math.cos(lean), Math.sin(lean)];
+  const made = new Float32Array(columns * rows);
+  for (let row = 0; row < rows; row++)
+    for (let column = 0; column < columns; column++) {
+      const [x, y] = [((column + 0.5) * cell) / FINER, ((row + 0.5) * cell) / FINER];
+      let sum = 0;
+      for (let i = -3; i <= 3; i++) sum += at(x + way[0] * i * 6, y + way[1] * i * 6);
+      made[row * columns + column] = sum / 7;
+    }
+  return { values: made, columns, rows };
+}
+
 export function createWater(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
   if (!gl) return null;
@@ -524,10 +597,11 @@ export function createWater(canvas) {
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
   return {
-    /** Paints the rock of a pool, once: boulders, a ledge, lava, or blocks, by the number of its ground. */
-    setRock(values, ground) {
+    /** Paints the rock of a pool, once: boulders, a ledge, lava, blocks, or slate, by the number of its ground. */
+    setRock(values, { ground, lean = 0 }) {
       gl.bindTexture(gl.TEXTURE_2D, heights);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, COLUMNS, ROWS, 0, gl.RED, gl.FLOAT, values);
+      const grid = ground === 4 ? alongLayers(values, lean) : { values, columns: COLUMNS, rows: ROWS };
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, grid.columns, grid.rows, 0, gl.RED, gl.FLOAT, grid.values);
       const [w, h] = [WIDTH * BAKED, HEIGHT * BAKED];
       gl.bindTexture(gl.TEXTURE_2D, rock);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -542,6 +616,8 @@ export function createWater(canvas) {
       gl.uniform1f(rockProgram.places.ledge, ground === 1 ? 1 : 0);
       gl.uniform1f(rockProgram.places.lava, ground === 2 ? 1 : 0);
       gl.uniform1f(rockProgram.places.blocks, ground === 3 ? 1 : 0);
+      gl.uniform1f(rockProgram.places.slate, ground === 4 ? 1 : 0);
+      gl.uniform1f(rockProgram.places.lean, lean);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(target);
