@@ -1,5 +1,5 @@
-//! `GET /places?q=TEXT`: the search of the `places` crate, for any page or program to ask
-//! (PLACE-9).
+//! `GET /places?q=TEXT` and `GET /places?at=LAT,LONG`: the search of the `places` crate, for any page
+//! or program to ask (PLACE-9).
 
 use axum::{
     extract::Query,
@@ -32,7 +32,8 @@ static ASKING: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(BURST, REFILL_S
 const CREDIT: &str = "Place names are from GeoNames (https://www.geonames.org), CC BY 4.0.";
 
 const HOW: &str = "Ask with ?q=TEXT: a town, a town and its state, a state, or a ZIP code. \
-                   &limit=N gives up to that many places, from 1 to 50.";
+                   &limit=N gives up to that many places, from 1 to 50. \
+                   Or ask with ?at=LAT,LONG for the town of a spot, like ?at=41.49,-71.31.";
 
 pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     let anyone = CorsLayer::new()
@@ -44,8 +45,49 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
 
 #[derive(Deserialize)]
 struct Asked {
-    q: String,
+    q: Option<String>,
+    at: Option<String>,
     limit: Option<usize>,
+}
+
+impl Asked {
+    /// The places asked for, or None when it isn't said well which.
+    fn places(self) -> Option<Vec<Town>> {
+        let limit = self.limit.unwrap_or(USUAL);
+        if !(1..=MOST).contains(&limit) {
+            return None;
+        }
+        match (self.q, self.at) {
+            // bytes that aren't UTF-8 are decoded as U+FFFD
+            (Some(q), None) if !q.contains('\u{FFFD}') => {
+                let found = places::search(&q, limit);
+                Some(found.into_iter().map(Town::from).collect())
+            }
+            (None, Some(at)) => {
+                let (lat, long) = spot(&at)?;
+                let near = places::near(lat, long).map(|place| {
+                    let miles = place.miles_from(lat, long);
+                    Town {
+                        // more would say that the middle of a town is known to a few yards
+                        distance_miles: Some((miles * 10.0).round() / 10.0),
+                        ..Town::from(place)
+                    }
+                });
+                Some(near.into_iter().collect())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The latitude and longitude in `LAT,LONG`.
+fn spot(at: &str) -> Option<(f64, f64)> {
+    let degrees = |text: &str, most: f64| {
+        let n: f64 = text.trim().parse().ok()?;
+        (n.abs() <= most).then_some(n)
+    };
+    let (lat, long) = at.split_once(',')?;
+    Some((degrees(lat, 90.0)?, degrees(long, 180.0)?))
 }
 
 #[derive(Serialize)]
@@ -64,6 +106,8 @@ struct Town {
     lat: f64,
     long: f64,
     population: Option<u32>,
+    /// From the spot that was asked with, to `lat` and `long`.
+    distance_miles: Option<f64>,
 }
 
 impl From<Place> for Town {
@@ -76,6 +120,7 @@ impl From<Place> for Town {
             lat: place.lat,
             long: place.long,
             population: Some(place.population).filter(|people| *people > 0),
+            distance_miles: None,
         }
     }
 }
@@ -92,23 +137,14 @@ async fn find(headers: HeaderMap, uri: Uri) -> Response {
         return ([(RETRY_AFTER, "5")], refused).into_response();
     }
     let asked = Query::<Asked>::try_from_uri(&uri).ok();
-    // bytes that aren't UTF-8 are decoded as U+FFFD
-    let asked = asked.filter(|Query(asked)| !asked.q.contains('\u{FFFD}'));
-    let Some(Query(Asked { q, limit })) = asked else {
+    let Some(places) = asked.and_then(|Query(asked)| asked.places()) else {
         return refuse(StatusCode::BAD_REQUEST, HOW);
     };
-    let limit = limit.unwrap_or(USUAL);
-    if !(1..=MOST).contains(&limit) {
-        return refuse(StatusCode::BAD_REQUEST, HOW);
-    }
     let found = Found {
-        places: places::search(&q, limit)
-            .into_iter()
-            .map(Town::from)
-            .collect(),
+        places,
         credit: CREDIT,
     };
-    // the same text has the same answer until a release has newer places
+    // the same has the same answer until a release has newer places
     ([(CACHE_CONTROL, "public, max-age=86400")], Json(found)).into_response()
 }
 
@@ -170,7 +206,7 @@ mod tests {
             serde_json::to_value(town).unwrap(),
             json!({
                 "name": "Nowhere", "state": "GU", "county": null, "zip": null,
-                "lat": 13.4, "long": 144.75, "population": null,
+                "lat": 13.4, "long": 144.75, "population": null, "distance_miles": null,
             })
         );
     }
@@ -190,6 +226,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_a_spot_has_its_town() {
+        for query in ["?at=41.49,-71.31", "?at=41.4901%2C%20-71.3128&limit=3"] {
+            let (status, headers, found) = ask(query, "192.0.2.5").await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            is_for_anyone(&headers);
+            assert_eq!(found["credit"], CREDIT);
+            let places = found["places"].as_array().unwrap();
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0]["name"], "Newport");
+            assert_eq!(places[0]["state"], "RI");
+            assert_eq!(places[0]["zip"], Value::Null);
+            assert!(places[0]["distance_miles"].as_f64().unwrap() < 1.0);
+        }
+        // a third of a degree of latitude south of Block Island, to one decimal
+        let (_, _, found) = ask("?at=40.84,-71.558", "192.0.2.5").await;
+        let place = &found["places"][0];
+        assert_eq!(place["name"], "New Shoreham");
+        let south = place["lat"].as_f64().unwrap() - 40.84;
+        let miles = place["distance_miles"].as_f64().unwrap();
+        assert!((miles - south * 69.1).abs() < 0.2, "{miles}");
+        assert_eq!((miles * 10.0).round() / 10.0, miles);
+        // London has none, which is no mistake
+        let (status, _, found) = ask("?at=51.51,-0.13", "192.0.2.5").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(found["places"], json!([]));
+    }
+
+    #[tokio::test]
     async fn test_what_is_no_search_is_told_how() {
         for query in [
             "",
@@ -198,6 +262,15 @@ mod tests {
             "?q=Newport&limit=0",
             "?q=Newport&limit=51",
             "?q=Newport&limit=few",
+            "?q=Newport&at=41.49,-71.31",
+            "?at=",
+            "?at=Newport",
+            "?at=41.49",
+            "?at=90.1,0",
+            "?at=0,-180.1",
+            "?at=NaN,0",
+            "?at=0,inf",
+            "?at=41.49,-71.31&limit=0",
         ] {
             let (status, headers, said) = ask(query, "192.0.2.3").await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");

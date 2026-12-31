@@ -1,7 +1,7 @@
 //! Where the weather is for: Charlestown, or the spot asked for with
 //! `?at=LAT,LONG`.
 
-use super::{fetch, kept::Kept};
+use super::{fetch, kept::Kept, search::name_of};
 use axum::extract::Query;
 use axum::http::Uri;
 use futures_util::FutureExt;
@@ -78,12 +78,16 @@ impl Spot {
         format!("https://forecast.weather.gov/MapClick.php?lat={lat}&lon={long}")
     }
 
-    /// What to call it when weather.gov doesn't name a town.
+    /// What to call it when the visitor has no name for it: its town, if there is one (OUT-10).
     pub fn name(&self) -> String {
         if self.home {
             return "Charlestown, RI".to_string();
         }
-        format!("{}, {}", self.lat, self.long)
+        let town = || places::near(self.lat.parse().ok()?, self.long.parse().ok()?);
+        town().map_or_else(
+            || format!("{}, {}", self.lat, self.long),
+            |town| name_of(&town),
+        )
     }
 
     /// Whether the radar covers it: the lower 48 states and a bit around them.
@@ -113,18 +117,6 @@ struct Properties {
     forecast: Option<String>,
     forecast_grid_data: Option<String>,
     time_zone: String,
-    relative_location: Option<RelativeLocation>,
-}
-
-#[derive(Deserialize)]
-struct RelativeLocation {
-    properties: Town,
-}
-
-#[derive(Deserialize)]
-struct Town {
-    city: String,
-    state: String,
 }
 
 /// What weather.gov knows of a spot.
@@ -134,7 +126,6 @@ pub struct Point {
     pub forecast: String,
     /// Where its forecast by the hour is.
     pub grid: Option<String>,
-    pub place: Option<String>,
     pub zone: TimeZone,
 }
 
@@ -176,10 +167,6 @@ async fn get_point(url: &str) -> anyhow::Result<Option<Point>> {
     Ok(Some(Point {
         forecast,
         grid: found.properties.forecast_grid_data,
-        place: found
-            .properties
-            .relative_location
-            .map(|l| format!("{}, {}", l.properties.city, l.properties.state)),
         zone: TimeZone::get(&found.properties.time_zone)?,
     }))
 }
@@ -214,6 +201,16 @@ mod tests {
         assert_eq!(at("39.7,-105"), "39.7,-105");
         assert_eq!(at("-0.001,0.001"), "0,0");
         assert_eq!(at("-90,180"), "-90,180");
+    }
+
+    #[test]
+    fn test_a_spot_is_called_after_its_town() {
+        let name = |at: &str| Spot::parse(at).unwrap().name();
+        assert_eq!(Spot::home().name(), "Charlestown, RI");
+        assert_eq!(name("39.74,-104.99"), "Denver, CO");
+        assert_eq!(name("13.44,144.79"), "Mangilao Village, GU");
+        // London has none that we know
+        assert_eq!(name("51.51,-0.13"), "51.51, -0.13");
     }
 
     #[test]

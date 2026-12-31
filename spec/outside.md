@@ -43,10 +43,10 @@ it is, if the browser allows that without asking. When that is more than 0.02 de
 a forecast is for a square of 1.5) it goes there, but not while a search is being typed.
 
 ### OUT-8
-While a search is typed, the page lists what it would find under the field, from
-`GET /outside/places?q=TEXT`, JSON with up to 8 places. It starts at two characters, or at three when they are
-digits, as fewer say too little of a ZIP code. That includes a word that a keyboard is still composing. A place in
-the list is chosen (OUT-4) by a click or a tap, or with the arrow keys and Enter; Enter without one opens the search
+While a search is typed, the page lists what it would find under the field, up to 8 places from
+`GET /places?q=TEXT`, the search for any service (PLACE-9). The browser doesn't keep the answers. It starts at two
+characters, or at three when they are digits, as fewer say too little of a ZIP code. That includes a word that a
+keyboard is still composing. A place in the list is chosen (OUT-4) by a click or a tap, or with the arrow keys and Enter; Enter without one opens the search
 as before. Only the first click counts, and the list stays until the next page is
 there, so a double click can't press what is under it.
 
@@ -76,3 +76,8 @@ checked if that is more than 15 minutes.
 - The answers for Quonnie, the spot in Charlestown that `/` opens at, are renewed in the background from the start of
   the server on, before they are old, so its page waits for nothing. That is the only spot that is polled. Any other,
   saved ones included, is asked for only when someone opens it.
+
+### OUT-10
+A spot with no name of the visitor's own (OUT-5), as from `?at=` or the browser's location, is called after its town by
+`places::near` (PLACE-10), and by its latitude and longitude where there is none. weather.gov is only asked where the
+forecast for a spot is, and its time zone.

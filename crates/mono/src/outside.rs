@@ -475,10 +475,9 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         .filter(|f| !f.periods.is_empty());
     let hours = hourly::without_past(hours.unwrap_or_default(), now);
     let alerts = alerts::view(alerts.as_ref(), now, &zone);
-    let place = point.and_then(|p| p.place).unwrap_or_else(|| spot.name());
 
     let mut response = if let Some(places) = places {
-        let place = places.name(&spot).unwrap_or(place);
+        let place = places.name(&spot).unwrap_or_else(|| spot.name());
         let view = forecast
             .as_ref()
             .and_then(|f| view(f, &hours, place, &zone));
@@ -503,7 +502,7 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
             plain_text,
         );
         // the town, as only a latitude and a longitude were asked for
-        let place = (!spot.home).then_some(place);
+        let place = (!spot.home).then(|| spot.name());
         let alerts = Some(alerts::plain_text(&alerts)).filter(|a| !a.is_empty());
         place
             .into_iter()

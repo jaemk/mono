@@ -1,6 +1,6 @@
 // The weather page's search field, as an editable combobox with a list (OUT-8):
-// the places that /outside/places finds are listed under the field while a
-// search is typed. Without this script the field is a plain search field.
+// the places that /places finds are listed under the field while a search is
+// typed. Without this script the field is a plain search field.
 
 (() => {
   const input = document.querySelector(".find input[name=q]");
@@ -10,6 +10,8 @@
   const WAIT = 120;
   // letters before a search is asked for
   const LEAST = 2;
+  // letters of a name that are kept, as `LONGEST_NAME` in places.rs
+  const LONGEST = 60;
   const LIST = "place-list";
 
   const make = (tag, className) => Object.assign(document.createElement(tag), { className });
@@ -146,6 +148,13 @@
 
   const display = (places) => (places.length ? show(places) : showNone());
 
+  // "Newport, RI", or "Charlestown, RI 02813" when it was found by its ZIP code, as `name_of` in
+  // search.rs: a name that is too long is cut before its state
+  const nameOf = ({ name, state, zip }) => {
+    const tail = `, ${state}${zip ? ` ${zip}` : ""}`;
+    return [...name].slice(0, LONGEST - tail.length).join("").trimEnd() + tail;
+  };
+
   const ask = async (text) => {
     sent += 1;
     const mine = sent;
@@ -153,11 +162,15 @@
     waiting = text;
     let places;
     try {
-      const response = await fetch(`/outside/places?q=${encodeURIComponent(text)}`, {
-        headers: { accept: "application/json" },
-      });
+      // what is typed is not kept by the browser
+      const response = await fetch(`/places?q=${encodeURIComponent(text)}`, { cache: "no-store" });
       if (!response.ok) throw new Error(String(response.status));
-      ({ places } = await response.json());
+      const found = await response.json();
+      places = found.places.map((place) => ({
+        name: nameOf(place),
+        at: `${place.lat},${place.long}`,
+        county: place.county,
+      }));
     } catch {
       if (waiting === text) waiting = null;
       return;

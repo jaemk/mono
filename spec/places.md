@@ -1,6 +1,6 @@
 # Places
 
-A search for towns in the United States and its territories by name, state, and ZIP code
+A search for towns in the United States and its territories by name, state, and ZIP code, or by a spot
 (`crates/places`), for any site here to use, and for other services at `/places` (PLACE-9). It asks nobody, has no
 database, and never fails. The weather page is the first to use it (`spec/outside.md`, OUT-3 and OUT-8).
 
@@ -95,7 +95,7 @@ takes no key, and pages of any other site can read the answer. `&limit=N` asks f
       "places": [
         {
           "name": "Charlestown", "state": "RI", "county": "Washington County", "zip": "02813",
-          "lat": 41.401, "long": -71.661, "population": 8421
+          "lat": 41.401, "long": -71.661, "population": 8421, "distance_miles": null
         }
       ],
       "credit": "Place names are from GeoNames (https://www.geonames.org), CC BY 4.0."
@@ -105,9 +105,31 @@ What isn't known is null. `zip` is only there when a ZIP code was searched for, 
 that is. A search that finds nothing, or an empty one, has no places. Whoever shows a place has to credit GeoNames,
 with a link.
 
+`GET https://kominick.com/places?at=LAT,LONG` is the other way around: the town of a spot (PLACE-10), in the same form,
+with one place or none. Its `lat` and `long` are the town's and not the spot's, and `distance_miles` is how far the spot
+is from there, straight over the ground and to one decimal. In the answer to a `q` it is null.
+
 - An address (an IPv6 /64) has 60 searches at once and gets four more each second. One too many is a 429 with
   `Retry-After`.
-- An address without `q`, or with a `limit` that is none, is a 400. Both have `{"error": "..."}` that says what to do.
-- An answer can be cached for a day. Only the path is logged, never the search.
+- An address without `q` or `at`, with both, with an `at` that is no spot, or with a `limit` that is none, is a 400.
+  Both have `{"error": "..."}` that says what to do.
+- An answer can be cached for a day. Only the path is logged, never the search or the spot.
 
-The weather page keeps its own list (OUT-8), with names and spots as it stores them.
+The weather page lists places from it while a search is typed (OUT-8).
+
+### PLACE-10
+`places::near(lat, long)` gives the town that a spot is in or near, with no other service asked. The nearest place is
+often a street of houses or a trailer park, so how many people live in a place counts too:
+
+- The state is that of the nearest place of all.
+- In that state, each place with people is taken for a circle as wide as such a town usually is (0.02 km times the
+  square root of its people from the middle to the edge, 15 km at most). The spot is in the one whose middle it is
+  nearest to for the size of the circle, so Hoboken isn't Jersey City. When it is in none, it is near the one with the
+  nearest edge.
+- A place whose people aren't known has no circle, and counts as 2 km farther than it is. So it is only the answer where
+  no town is close.
+- When the nearest place is more than 80 km (50 miles) away, there is no answer. A spot abroad that is closer gets the
+  nearest town on this side of the border, as there are no others in the data.
+
+Of the spots of the ZIP codes, three in four get the town that the post office names, and 999 in 1000 its state. The
+others mostly get a part of that town or a neighbor. It looks at every place once, which takes about a millisecond.

@@ -207,7 +207,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Make the page's own fetch of the lists record what it asks for, and `answer` some of them: a
- * function of the text that gives a list to answer with after `after` milliseconds, or "fail".
+ * function of the text that gives a list to answer with after `after` milliseconds, or "fail". Its
+ * places are as the page has them, `{ name: "A, XX", at: "1,1", county }`.
  */
 const spy = (page, answer = () => null) =>
   page.evaluateOnNewDocument(`{
@@ -216,12 +217,17 @@ const spy = (page, answer = () => null) =>
     window.asked = [];
     window.fetch = (url, ...rest) => {
       const text = decodeURIComponent(String(url).split("q=")[1] ?? "");
-      if (!String(url).startsWith("/outside/places?")) return fetch(url, ...rest);
+      if (!String(url).startsWith("/places?")) return fetch(url, ...rest);
       window.asked.push(text);
       const made = answer(text);
       if (made === "fail") return Promise.reject(new TypeError("offline"));
       if (!made) return fetch(url, ...rest);
-      return new Promise((resolve) => setTimeout(() => resolve(Response.json({ places: made.places })), made.after));
+      const places = made.places.map((place) => {
+        const [name, state] = place.name.split(", ");
+        const [lat, long] = place.at.split(",").map(Number);
+        return { name, state, county: place.county ?? null, zip: null, lat, long, population: null };
+      });
+      return new Promise((resolve) => setTimeout(() => resolve(Response.json({ places })), made.after));
     };
   }`);
 const asked = (page) => page.evaluate(() => window.asked);
@@ -335,6 +341,18 @@ async function holdChoices(page) {
   page.on("request", (request) => request.method() === "POST" && posts.push(request.url()));
   return { chosen: () => page.evaluate(() => window.chosen), posts };
 }
+
+test("outside cuts a name that is too long to keep before its state", async (t) => {
+  const long = (text) => ({ after: 10, places: [{ name: `${text} ${"x".repeat(80)}, RI`, at: "41.491,-71.309" }] });
+  const page = await searching(t, long);
+  const held = await holdChoices(page);
+  await page.type(INPUT, "newport");
+  await opened(page);
+  await page.click(`${LIST} li`);
+  const [go] = await held.chosen();
+  assert.equal(go, `41.491,-71.309 newport ${"x".repeat(48)}, RI`);
+  assert.equal(go.length - "41.491,-71.309 ".length, 60);
+});
 
 /** Double click on `selector`. */
 async function doubleClick(page, selector) {
@@ -842,7 +860,7 @@ test("outside sends what is typed as it is typed, and the server reads it so", a
   const page = await searching(t);
   const seen = [];
   page.on("response", async (response) => {
-    if (new URL(response.url()).pathname === "/outside/places") seen.push([response.url(), response.status()]);
+    if (new URL(response.url()).pathname === "/places") seen.push([response.url(), response.status()]);
   });
   await page.type(INPUT, "a&b#c%");
   await wait(600);
