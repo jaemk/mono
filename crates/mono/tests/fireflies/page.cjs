@@ -632,72 +632,89 @@ for (const [label, viewport, touch] of [
   });
 }
 
-test("a frame of the meadow with the tray open is drawn in a few milliseconds", async () => {
-  await visit(JUNE, async (page) => {
-    await followOne(page);
-    const ms = await page.evaluate(() => {
-      const f = window.fireflies;
-      const start = performance.now();
-      for (let i = 0; i < 60; i++) {
-        f.advance(1 / 60);
-        f.draw();
+/** The size and the number of the pictures that a frame puts on the meadow, and what it makes anew. */
+const workOf = (page, frames) =>
+  page.evaluate((frames) => {
+    const f = window.fireflies;
+    f.advance(1 / 60);
+    f.draw();
+    const { canvas } = f.scene;
+    const kind = CanvasRenderingContext2D.prototype;
+    const drawImage = kind.drawImage;
+    const create = document.createElement;
+    const out = { blits: 0, screens: 0, made: 0 };
+    kind.drawImage = function (image, ...rest) {
+      if (this.canvas === canvas) {
+        const [x, y, w = image.width, h = image.height] = rest.length > 4 ? rest.slice(-4) : rest;
+        const k = this.getTransform();
+        // the part that is on the screen
+        const across = Math.min(canvas.width, (x + w) * k.a) - Math.max(0, x * k.a);
+        const down = Math.min(canvas.height, (y + h) * k.d) - Math.max(0, y * k.d);
+        if (across > 0 && down > 0) {
+          out.blits++;
+          out.screens += (across * down) / (canvas.width * canvas.height);
+        }
       }
-      return (performance.now() - start) / 60;
-    });
-    console.log(`milliseconds a frame: ${ms.toFixed(2)}`);
-    assert.ok(ms < 12, `${ms} ms a frame`);
-  });
-});
+      return drawImage.call(this, image, ...rest);
+    };
+    document.createElement = function (name) {
+      if (name === "canvas") out.made++;
+      return create.call(document, name);
+    };
+    const start = performance.now();
+    for (let i = 0; i < frames; i++) {
+      f.advance(1 / 60);
+      f.draw();
+    }
+    const ms = (performance.now() - start) / frames;
+    kind.drawImage = drawImage;
+    document.createElement = create;
+    return { blits: out.blits / frames, screens: out.screens / frames, made: out.made, ms };
+  }, frames);
 
-test("a phone at scale 3, the processor slowed four times, in the evening with the most lights", async () => {
-  await visit(
-    "seed=1&now=2026-07-01T12:00:00&date=7-1&minutes=20",
-    async (page) => {
-      const session = await page.context().newCDPSession(page);
-      await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-      await page.waitForTimeout(800);
-      const ms = await page.evaluate(
-        () =>
-          new Promise((done) => {
-            const times = [];
-            let last = performance.now();
-            const tick = (now) => {
-              times.push(now - last);
-              last = now;
-              if (times.length < 120) requestAnimationFrame(tick);
-              else done(times.slice(10).reduce((a, b) => a + b, 0) / (times.length - 10));
-            };
-            requestAnimationFrame(tick);
-          }),
-      );
-      console.log(`milliseconds a frame, phone at scale 3, 4x slowdown: ${ms.toFixed(1)}`);
-      assert.ok(ms < 34, `${ms} ms a frame`);
-    },
-    { viewport: PHONE, touch: true, scale: 3 },
-  );
-});
-
-test("it still draws smoothly with the processor slowed four times", async () => {
-  await visit("seed=1&now=2026-06-28T12:00:00", async (page) => {
-    const session = await page.context().newCDPSession(page);
-    await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-    await page.waitForTimeout(500);
-    const frames = await page.evaluate(
-      () =>
-        new Promise((done) => {
-          let n = 0;
-          const start = performance.now();
-          const tick = () => {
-            n++;
-            if (performance.now() - start < 2000) requestAnimationFrame(tick);
-            else done(n / ((performance.now() - start) / 1000));
-          };
-          requestAnimationFrame(tick);
-        }),
+// How long a frame takes depends on the machine, and on what else it does. What it draws does not.
+for (const [label, viewport, touch, scale] of [
+  ["desktop", DESKTOP, false, 2],
+  ["phone", PHONE, true, 3],
+]) {
+  test(`${label}: a frame in the evening with the most lights is a bounded amount of drawing`, async () => {
+    await visit(
+      "manual&seed=1&now=2026-07-01T12:00:00&date=7-1&minutes=20",
+      async (page) => {
+        const work = await workOf(page, 120);
+        console.log(`${label}: ${work.blits.toFixed(0)} pictures, ${work.screens.toFixed(1)} screens of pixels, ${work.ms.toFixed(1)} ms a frame`);
+        assert.ok(work.made <= 8, `${work.made} canvases made in 120 frames: at most the glow of each color, once`);
+        assert.ok(work.blits < 150, `${work.blits} pictures a frame`);
+        assert.ok(work.screens < 6, `${work.screens} screens of pixels a frame`);
+        const sharp = await page.evaluate(() => window.fireflies.scene.dpr);
+        assert.equal(sharp, label === "phone" ? 1.25 : 1.5);
+      },
+      { viewport, touch, scale },
     );
-    console.log(`frames per second at 4x slowdown: ${frames.toFixed(1)}`);
-    // headless Chrome draws on the processor with no graphics card, so this is a floor
-    assert.ok(frames >= 20, `${frames} frames a second`);
+  });
+}
+
+test("a machine that is too slow draws with fewer pixels, and the meadow stays", async () => {
+  await visit("seed=1&now=2026-06-28T12:00:00", async (page) => {
+    // each frame takes as long as its pixels do, on a machine that needs 120 ms for the finest
+    await page.evaluate(() => {
+      const f = window.fireflies;
+      const draw = f.scene.draw.bind(f.scene);
+      f.scene.draw = (time) => {
+        const until = performance.now() + 120 * (f.scene.dpr / f.first) ** 2;
+        draw(time);
+        while (performance.now() < until);
+      };
+      f.first = f.scene.dpr;
+    });
+    await page.waitForFunction(() => window.fireflies.scene.level === 2, null, { timeout: 60000 });
+    const { width, clientWidth } = await page.evaluate(() => {
+      const { canvas } = window.fireflies.scene;
+      return { width: canvas.width, clientWidth: canvas.clientWidth };
+    });
+    assert.equal(width, Math.round(clientWidth * 0.55));
+    const bright = await brightnessAt(page, 640, 150);
+    assert.ok(bright > 20, "the sky is drawn");
   });
 });
 

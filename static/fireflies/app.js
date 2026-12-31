@@ -2,7 +2,8 @@
 
 import { KINDS, kindById, SOURCES, ESTIMATES } from "./species.js";
 import { World } from "./world.js";
-import { Scene } from "./scene.js";
+import { Scene, SHARPNESS } from "./scene.js";
+import { Pace } from "./pace.js";
 import { drawStrip, drawChoice, drawLine, PAST } from "./strip.js";
 import { flashTrain } from "./flight.js";
 import { answerWindow, MAX_HOLD } from "./answer.js";
@@ -498,9 +499,12 @@ function drawFlying(e) {
     const dot = document.createElement("span");
     dot.className = "dot";
     dot.style.background = kind.color;
-    box.append(dot, words.plural(kind));
     const left = kinds.length - 1 - i;
-    box.append(left === 0 ? "." : left === 1 ? (kinds.length > 2 ? ", and " : " and ") : ", ");
+    // a dot stays on the line of its name
+    const one = document.createElement("span");
+    one.className = "one";
+    one.append(dot, words.plural(kind), left === 0 ? "." : left === 1 && kinds.length === 2 ? "" : ",");
+    box.append(one, left === 0 ? "" : left === 1 ? " and " : " ");
   });
 }
 
@@ -801,6 +805,7 @@ let last = 0;
 let running = !manual;
 let raf = 0;
 let inView = true;
+const pace = new Pace(SHARPNESS.length);
 
 function draw() {
   scene.draw(world.time);
@@ -810,8 +815,14 @@ function draw() {
 function frame(ts) {
   raf = 0;
   if (!running) return;
-  const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0;
+  const passed = last ? ts - last : 0;
+  const dt = Math.min(0.1, passed / 1000);
   last = ts;
+  const level = pace.frame(passed);
+  if (level !== null) {
+    scene.level = level;
+    scene.resize(innerWidth, innerHeight, devicePixelRatio);
+  }
   advance(dt);
   draw();
   raf = requestAnimationFrame(frame);

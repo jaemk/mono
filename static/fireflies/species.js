@@ -27,7 +27,7 @@ export const SOURCES = [
 ];
 
 export const ESTIMATES =
-  "The height of the candle firefly and all of the predator's times and heights are estimates.";
+  "How many there are of each kind, the height of the candle firefly, and all of the predator's times and heights are estimates.";
 
 // start: the minutes at which males begin to fly, evenly from `from` to `to`. Each flies for
 // `stay[0]` to `stay[1]` minutes, one in seven for up to `stay[2]`.
@@ -96,7 +96,7 @@ export const KINDS = [
     flash: { count: 1, dur: 0.16, gap: 0, refF: 52 },
     interval: { mean: 5.1, sd: 0.08, refF: 54 },
     flight: { style: "level", speed: [0.4, 0.6], height: [1.0, 2.0], depth: [5, 24] },
-    start: { from: 35, to: 45, stay: [60, 90, 150], count: 18 },
+    start: { from: 35, to: 45, stay: [60, 90, 150], count: 40 },
     season: { first: [6, 1], peak: [6, 15], last: [7, 15] },
     answer: { dur: 0.24, delay: 3.06, refF: 57 },
     status: "Recorded in Rhode Island.",
@@ -114,7 +114,7 @@ export const KINDS = [
     flash: { count: 1, dur: [0.5, 1.0], gap: 0, refF: 68, flicker: true },
     interval: { mean: [2, 4], sd: 0, refF: 68 },
     flight: { style: "drift", speed: [0.3, 0.5], height: [2, 5], depth: [22, 29] },
-    start: { from: 100, to: 180, stay: [60, 120, 150], count: 10 },
+    start: { from: 100, to: 180, stay: [60, 120, 150], count: 16 },
     season: { first: [6, 1], peak: [6, 15], last: [6, 30] },
     answer: null,
     status: "Recorded in Rhode Island.",
@@ -132,7 +132,7 @@ export const KINDS = [
     flash: { count: [3, 6], dur: 0.14, gap: 0.32, refF: 70, rising: true },
     interval: { mean: 3.5, sd: 0.1, refF: 70 },
     flight: { style: "fast", speed: [2, 3], height: [1, 4], depth: [5, 24] },
-    start: { from: 45, to: 110, stay: [60, 100, 150], count: 10 },
+    start: { from: 45, to: 110, stay: [60, 100, 150], count: 18 },
     season: { first: [6, 1], peak: [7, 1], last: [7, 31] },
     answer: null,
     status: "Photuris fairchildi is in Connecticut; the page takes it for the kind that flies here.",

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { kindById, answerOf } from "../../../../static/fireflies/species.js";
 import { Male, LAND_AFTER } from "../../../../static/fireflies/flight.js";
 import { World } from "../../../../static/fireflies/world.js";
-import { project } from "../../../../static/fireflies/camera.js";
+import { project, LIGHT_DEPTH, LIGHT_HEIGHT } from "../../../../static/fireflies/camera.js";
 import { mulberry32 } from "../../../../static/fireflies/random.js";
 
 const JUNE = { y: 2026, m: 6, d: 28, minutes: 15, tempF: 72 };
@@ -165,6 +165,26 @@ test("after four answers in a row he lands next to the light and glows, in a bou
     // he stays
     world.step(1);
     assert.equal(male.state, "landed");
+  }
+});
+
+test("after the landing the view moves to the middle of his flashes and the lights of the visitor", () => {
+  for (const [w, h] of [[390, 844], [844, 390], [1280, 800]]) {
+    for (const [kindId, x, d] of [["marginellus", 3, 9], ["pyralis", -4, 14], ["consanguineus", 5, 16]]) {
+      const world = meadow({ ...JUNE, minutes: 20 });
+      world.setViewport(w, h);
+      const male = put(world, kindId, x, d);
+      assert.ok(run(world, () => male.cycle));
+      world.follow("test");
+      assert.ok(callOver(world, male, 100), `${kindId} lands`);
+      for (let i = 0; i < 300; i++) world.step(DT);
+      const { samples, light } = world.picture;
+      const spots = [...samples.filter((s) => s.b > 0.03), { x: light.x, d: LIGHT_DEPTH, h: LIGHT_HEIGHT }];
+      const across = spots.map((s) => project(world.cam, s.x, s.d, s.h).x);
+      const left = Math.min(...across);
+      const right = world.cam.safeRight - Math.max(...across);
+      assert.ok(Math.abs(left - right) < 6, `${kindId} on ${w} by ${h}: ${left} px at the left and ${right} at the right`);
+    }
   }
 });
 

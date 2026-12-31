@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { skyColors, treeHeight } from "../../../../static/fireflies/scene.js";
+import { treeHeight } from "../../../../static/fireflies/plants.js";
+import { skyColors } from "../../../../static/fireflies/scene.js";
 
 const light = ([r, g, b]) => r + g + b;
 

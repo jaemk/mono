@@ -14,7 +14,7 @@ import {
 } from "./answer.js";
 import { population, headcount, dayOfYear, inSeason, warmEnough, whoFlies } from "./evening.js";
 import { mulberry32, between } from "./random.js";
-import { createCamera, focal, project, onScreen, clampPan, LIGHT_DEPTH, LIGHT_HEIGHT } from "./camera.js";
+import { createCamera, focal, project, onScreen, clampPan, LIGHT_DEPTH, LIGHT_HEIGHT, PAN_LIMIT } from "./camera.js";
 
 /** How long the trail of the followed firefly lasts, in seconds. */
 export const TRAIL_SECONDS = 10;
@@ -332,9 +332,8 @@ export class World {
   landed(male) {
     const samples = this.pictureSamples.slice();
     const flat = { ...this.cam, lift: 0 };
-    const spots = [...samples, { x: this.light.x, d: LIGHT_DEPTH, h: LIGHT_HEIGHT }];
+    const spots = [...samples.filter((s) => s.b > 0.03), { x: this.light.x, d: LIGHT_DEPTH, h: LIGHT_HEIGHT }];
     const ys = spots.map((s) => project(flat, s.x, s.d, s.h).y);
-    const xs = spots.map((s) => s.x);
     this.picture = {
       id: male.id,
       kind: male.kind.id,
@@ -343,8 +342,8 @@ export class World {
       x: this.cam.x,
       at: this.time,
       answers: male.answers,
-      // where the whole of it is, for the view: meters across, and rows of pixels without a lift
-      cx: (Math.min(...xs) + Math.max(...xs)) / 2,
+      // where the whole of it is, for the view: where to stand, and rows of pixels without a lift
+      cx: this.middleOf(spots),
       yMin: Math.min(...ys),
       yMax: Math.max(...ys),
       light: { x: this.light.x },
@@ -352,6 +351,22 @@ export class World {
     if (this.reduced) this.cam.x = clampPan(this.picture.cx);
     const answer = answerOf(male.kind, male.tempF);
     this.emit({ type: "landed", id: male.id, kind: male.kind.id, delay: answer.delay });
+  }
+
+  /** Where the view has to be for all `spots` to be in the middle of the free part of the screen. */
+  middleOf(spots) {
+    const f = focal(this.cam);
+    const off = this.cam.w / 2 - this.cam.safeRight / 2;
+    let lo = -PAN_LIMIT;
+    let hi = PAN_LIMIT;
+    // the farther a spot is, the less it moves with the view, so the middle is found by halving
+    for (let i = 0; i < 24; i++) {
+      const x = (lo + hi) / 2;
+      const across = spots.map((s) => ((s.x - x) * f) / s.d);
+      if (Math.min(...across) + Math.max(...across) + 2 * off > 0) lo = x;
+      else hi = x;
+    }
+    return (lo + hi) / 2;
   }
 
   eaten(male) {
@@ -403,16 +418,15 @@ export class World {
       if (male.answers > 0 && this.picture === null && this.pictureSamples.length < 6000) {
         this.pictureSamples.push({ x: male.x, d: male.d, h: male.h, b: light });
       }
-      if (!this.reduced) {
+      if (this.picture) {
+        const goal = clampPan(this.picture.cx);
+        cam.x = this.reduced ? goal : cam.x + (goal - cam.x) * Math.min(1, dt * 3);
+      } else if (!this.reduced) {
         const at = project(cam, male.x, male.d, male.h);
         const lo = cam.w * 0.25;
         const hi = Math.max(lo + 40, Math.min(cam.w * 0.75, cam.safeRight - 40));
         const over = at.x < lo ? at.x - lo : at.x > hi ? at.x - hi : 0;
         if (over !== 0) cam.x = clampPan(cam.x + ((over * male.d) / focal(cam)) * Math.min(1, dt * 6));
-      }
-      if (this.picture) {
-        const goal = clampPan(this.picture.cx);
-        cam.x = this.reduced ? goal : cam.x + (goal - cam.x) * Math.min(1, dt * 3);
       }
     }
     this.liftView(dt, male);

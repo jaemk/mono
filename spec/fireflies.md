@@ -34,8 +34,8 @@ measurements of the four *Photinus*; R. Joyce, *Firefly Species of Connecticut*,
 and the pattern of the predator (*Photuris fairchildi*); the Xerces Society's *State of the Fireflies*
 list, 2021, for what has been recorded in Rhode Island (the big dipper, double cousin, ignited, and
 candle firefly have, the little gray is likely); NatureServe, after Faust 2017, for the candle firefly.
-The height of the candle firefly and all of the predator's times and heights are estimates, and the
-page says so. The big dipper is at the eastern edge of where it is common.
+How many there are of each kind, the height of the candle firefly, and all of the predator's times and
+heights are estimates, and the page says so. The big dipper is at the eastern edge of where it is common.
 
 ### FIREFLY-3
 All times get shorter when it is warmer: a time measured at one temperature is multiplied by
@@ -71,8 +71,9 @@ catch (*Science* 187, 1975).
 
 ### FIREFLY-7
 The meadow fills the window: the sky from dusk to night by the minutes after sunset, stars, a line of
-trees in two layers (rounded crowns and white pines, hazy at the foot), eleven rows of grass in front
-that move a little, with seed heads and umbels in the nearest, and the lights, drawn on a canvas. A
+trees in two layers (leafy crowns and white pines, bare branches in winter), mist where the meadow
+begins, eleven rows of grass in front that move a little, with timothy, redtop, and Queen Anne's lace in
+the nearest, and the lights, drawn on a canvas. A
 flash lights the air and the grass around it, a third of the halo in front of the next row. Each light
 leaves a faint line behind it for two seconds. Everything but the lights is dark and quiet, and yellow
 on the page is only ever light. The view can be moved to the sides, with a finger, the mouse, or the
@@ -140,8 +141,9 @@ where they are), and that a flashlight disturbs them, so that this is best tried
 It works from 320 px wide, on a phone held either way, and by keyboard, where Tab goes through those that
 fly now by kind. A screen reader hears what is followed, the time between his flashes, and what an
 answer did. With reduced motion the grass and the view are still. Nothing on the page flashes over
-more than a small part of the screen. It draws 60 frames a second on a phone of the last five years and
-rests when it is not in view.
+more than a small part of the screen. It draws 60 frames a second on a phone of the last five years,
+draws with fewer pixels when half of the last 50 frames took longer than 26 ms and that helps, and rests
+when it is not in view.
 
 ## Tests
 
@@ -151,4 +153,5 @@ of FIREFLY-2, and at others those of FIREFLY-3; who flies when; sunset against p
 answers of FIREFLY-5 at both edges of the window; the predator; and that a male who is answered lands in
 a bounded time. Browser tests, with a fixed date, time, and random numbers, follow a firefly, name it
 wrongly and rightly, call it over with the space bar and by touch, change the date and the temperature,
-and look at tonight in December and in July, at a phone's width as well.
+and look at tonight in December and in July, at a phone's width as well. A frame is held to a number of
+pictures and of pixels to copy, and not to a time, which depends on the machine.

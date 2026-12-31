@@ -53,7 +53,7 @@ export function drawStrip(canvas, { now, pulses, color, presses, mark, named = t
   // before he is named there is no lane for the visitor, and the strip ends at `now`
   const span = named ? PAST + FUTURE : PAST;
   const toX = (t) => left + ((t - (now - PAST)) / span) * (w - left - right);
-  const axis = h - 18;
+  const axis = h - 21;
   const him = named ? { top: 4, height: Math.round((axis - 10) * 0.62) } : { top: 4, height: axis - 10 };
   const you = { top: him.top + him.height + 6, height: axis - him.top - him.height - 8 };
   c.font = '13px Rosario, serif';
@@ -75,7 +75,7 @@ export function drawStrip(canvas, { now, pulses, color, presses, mark, named = t
   c.stroke();
   c.fillStyle = SECOND;
   c.textAlign = "center";
-  for (let s = 3; s <= PAST; s += 3) c.fillText(String(s), toX(now - s), axis + 12);
+  for (let s = 3; s < PAST; s += 3) c.fillText(String(s), toX(now - s), axis + 12);
   const nowX = toX(now);
   // the now line
   c.strokeStyle = TEXT;
@@ -84,8 +84,10 @@ export function drawStrip(canvas, { now, pulses, color, presses, mark, named = t
   c.lineTo(Math.round(nowX) + 0.5, axis + 4);
   c.stroke();
   c.fillStyle = TEXT;
-  c.fillText("now", nowX, axis + 12);
+  c.fillText("now", Math.min(nowX, w - 2 - c.measureText("now").width / 2), axis + 12);
   c.textAlign = "left";
+  c.fillStyle = SECOND;
+  c.fillText(`${PAST} s ago`, left, axis + 12);
   // his flashes
   c.save();
   c.beginPath();

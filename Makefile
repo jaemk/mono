@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js test-tidepool test-bells test-firefliestest-unplugged test-herring test-bin tidepool-wasm unplugged-wasm acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-herring test-bin tidepool-wasm unplugged-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
