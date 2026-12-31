@@ -17,14 +17,18 @@ impl World {
         let speed = if star { 18.0 } else { 6.5 };
         if a.doing == Eat {
             if self.minute >= a.until {
+                let prey = self.find(a.target).map(|j| self.animals[j].kind());
                 self.finish_eating(a, weather, log);
                 a.doing = Rest;
-                a.until = self.minute
-                    + if star {
-                        self.rng.minutes(8 * HOUR, 26 * HOUR)
-                    } else {
-                        self.rng.minutes(4 * HOUR, 14 * HOUR)
-                    };
+                let hours = match (star, prey) {
+                    (true, _) => (8, 26),
+                    (false, Some(Mussel)) => weather.place.drilling.after_mussel,
+                    (false, _) => weather.place.drilling.after,
+                };
+                a.until = self.minute + self.rng.minutes(hours.0 * HOUR, hours.1 * HOUR);
+                if !star && weather.place.drilling.through_tides {
+                    a.shy = a.until;
+                }
             }
             return;
         }
@@ -37,6 +41,10 @@ impl World {
             a.until = self.minute + 1;
             return;
         }
+        if self.minute < a.shy {
+            a.doing = Rest;
+            return;
+        }
         match a.doing {
             Leave => return self.leave(a, weather, speed * 2.0, log),
             Seek => match self.chase(a, weather, speed) {
@@ -45,7 +53,7 @@ impl World {
                     let hours = match (star, prey) {
                         (true, Some(Mussel)) => (5, 9),
                         (true, _) => (3, 6),
-                        (false, Some(Mussel)) => (28, 48),
+                        (false, Some(Mussel)) => weather.place.drilling.mussel,
                         (false, _) => (5, 10),
                     };
                     let minutes = self.rng.minutes(hours.0 * HOUR, hours.1 * HOUR);
@@ -74,7 +82,8 @@ impl World {
             a.target = self.pick(a, weather, |prey| {
                 let far = prey.at.dist(a.at);
                 match prey.kind() {
-                    Mussel => far * if star { 1.0 } else { 2.2 },
+                    Mussel if star => far,
+                    Mussel => far * weather.place.drilling.farther,
                     Barnacle if !star => far,
                     Barnacle | Turban if ochre => far * 2.2,
                     Chiton if ochre => far * 3.0,

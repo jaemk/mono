@@ -229,19 +229,50 @@ text there (green crabs are shore crabs, and have always lived there). New ones:
 |------|------|--------------|
 | coral weed | tufts of 50 to 110 mm | pink, stiff, and jointed. It covers much of the pool below the waterline |
 | tuning fork weed | 100 to 200 mm | yellow brown, and forks again and again |
-| beadlet anemone | 20 to 45 mm | red, with a ring of blue beads. Out of the water it is a blob of jelly. It fights others that come too close, and the one that loses crawls away |
-| snakelocks anemone | 70 to 160 mm across | green with purple tips. It can hardly pull its tentacles in, so it lives where the pool stays full, and where the sun gets to |
+| beadlet anemone | 14 to 45 mm | red, with a ring of blue beads. Out of the water it is a blob of jelly. It lives on what the waves bring. It fights others that come too close, and the one that loses crawls away |
+| snakelocks anemone | 70 to 160 mm across | green with purple tips. It can hardly pull its tentacles in, so it lives where the pool stays full, and where the sun gets to. A large one splits in two now and then |
 | purple topshell | 12 to 22 mm | a snail with purple stripes, which grazes on the film on the rock |
 | cushion star | 18 to 45 mm | five short arms. It hides by day, and comes out at night to eat crumbs and film |
-| shanny | 50 to 130 mm | a fish without scales that goes out with the tide to eat barnacles, shrimp, and young crabs, and is back in its crevice before low water. It can wait out of the water under wet weed |
-| rock goby | 60 to 110 mm | a dark fish that sits on the bottom and keeps to its pool for months |
-| Cornish sucker | 35 to 65 mm | a flat fish with two blue spots, which clings to the underside of stones. It is seen now and then |
+| shanny | 40 to 90 mm | a fish without scales that comes out with the tide to eat barnacles, and is back in its crevice soon after high water. It can wait out of the water under wet weed |
+| rock goby | 40 to 90 mm | a dark fish that sits on the bottom and keeps to its pool for months |
+| Cornish sucker | 35 to 65 mm | a flat fish with two blue spots, which clings to the underside of stones and dashes out for food. One comes in about three months |
 
-The numbers of each in a pool are guesses, as no count of a pool near Porthleven was found. The sizes and
-what they do are from the pages of the Marine Life Information Network (marlin.ac.uk) on each kind. The
-shanny eats barnacles rather than prawns when it has the choice, as MarLIN has snails and barnacles as most
-of its food.
+What this is from (the pages of the Marine Life Information Network, marlin.ac.uk, where nothing else is
+named):
 
-The sea is at 9 to 10 degrees in late winter and at 16 to 18 in late summer, so no animal there has numbers
-for the winter (SIDE-11). Common prawns are said to go to deeper water in winter, but at how many degrees
-wasn't found, so they stay here.
+- Which kinds live there: the biotope "Bifurcaria bifurcata in shallow eulittoral rockpools" of the JNCC,
+  for exposed shores in the southwest. It has coral weed, tuning fork weed, beadlet and snakelocks
+  anemones, purple topshells, limpets, and kelp. The others are in rock pools there by their own pages.
+- Shannies feed while the tide comes in and at high water, hardly while it goes out, and go to their
+  shelter while there is still water. They eat barnacles, limpets, and algae (Faria and Almada 2008). Most
+  of it is by day (FishBase). At about 8 cm they change their food and leave the pools for crevices farther
+  down (Monteiro et al. 2005), so there are only young ones here. They eat no prawns or crabs.
+- Rock gobies stay in one pool for two to three months, and none were found in another one, in a study that
+  marked 530 fish near Lisbon. They eat mostly amphipods and copepods, which are too small to be drawn. Only
+  a prawn of less than 0.4 of its own length is taken.
+- Cornish suckers spend three quarters of the time in their shelter, and dash out and back to feed
+  (Goncalves et al. 1998). They live near the low tide mark, at most 1.3 m over chart datum, and the pool is
+  2 m farther up, so they are rare here.
+- Beadlet anemones have a base of 1 to 51 mm on Anglesey, 15 on average, and there are about 8 in a square
+  meter (Peck 2024). They wait for dead or broken animals, and small ones (Davenport et al. 2011). The one
+  that loses a fight draws back by 2 to 3 cm in a few minutes. How fast it goes on is a guess.
+- Snakelocks anemones split lengthwise. How often is a guess. They eat crustaceans, but how many isn't
+  said, so a prawn is caught about twice a week.
+- Of the purple topshells only a few move at any time, mostly under water.
+- Cushion stars come out at night and graze on the film on the rock. Young ones are male.
+- Dogwhelks take 2 to 4 days over a mussel, rest for 7 to 9 tides after one, and for 2 to 4 after
+  barnacles, which they like better.
+- Shore crabs on the shore are up to 59 mm wide, 12 on average (Peck 2024). A small one opens only small
+  shells.
+- Barnacles are 5 to 11 mm, as *Chthamalus* is the common one there. Each one stands for many, so a
+  dogwhelk eats fewer than the 10 a week that were counted at 15 degrees.
+- Limpets are up to 60 mm, and most of those here are 18 to 42.
+- Turnstones eat amphipods, periwinkles, and barnacles (Whitfield 1985), and winter there.
+- In winter mostly large prawns go to deeper water, and small ones stay in the pools (Janas and Spicer
+  2008). At how many degrees isn't said, so a third are gone at 9.5 degrees, which is a guess.
+
+The sea is at 9 to 10 degrees in late winter and at 16 to 18 in late summer, so none of the other animals
+there have numbers for the winter (SIDE-11).
+
+The numbers of each in a pool are guesses, as no count of a pool near Porthleven was found. So is how often
+each kind comes. Tuning fork weed and kelp get longer than they are drawn, and would hide the pool.

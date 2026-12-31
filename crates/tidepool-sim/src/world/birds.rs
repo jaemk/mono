@@ -138,6 +138,7 @@ impl World {
                     Mussel if !small => far,
                     Limpet | Chiton if !small => far * 0.7,
                     _ if !small => f32::MAX,
+                    Barnacle if a.kind() == Turnstone => far * 1.2,
                     Periwinkle if prey.size < 17.0 => far,
                     Topshell if prey.size < 15.0 => far * 1.2,
                     Mussel if prey.size < 24.0 => far * 1.2,

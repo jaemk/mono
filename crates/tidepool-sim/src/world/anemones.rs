@@ -13,6 +13,18 @@ use Kind::*;
 const FIGHT: f32 = 60_000.0;
 /// Two beadlets closer than this may fight, in mm.
 pub(super) const FIGHT_REACH: f32 = 60.0;
+/// The one that lost is left alone for this many minutes.
+const LEFT_ALONE: u32 = 2 * DAY;
+
+/// From what size a kind splits in two, and in about how many minutes when it is well fed.
+fn splits(kind: Kind) -> Option<(f32, f32)> {
+    match kind {
+        Anemone => Some((36.0, 8_000.0)),
+        Cluster => Some((22.0, 8_000.0)),
+        Snakelocks => Some((100.0, 90_000.0)),
+        _ => None,
+    }
+}
 
 impl World {
     pub(super) fn anemone(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
@@ -23,10 +35,12 @@ impl World {
         }
         let kind = a.kind();
         if kind == Beadlet && a.doing == Wander {
-            // The one that lost a fight, on its way to a new spot, a little at a time. It stops for
-            // good where the tide leaves it dry.
+            // The one that lost a fight, on its way to a new spot. It draws back by 25 mm in the
+            // first minutes, and then goes on a little at a time. It stops for good where the tide
+            // leaves it dry.
+            let since = self.minute + LEFT_ALONE - a.shy;
             if a.at.dist(a.home) > 2.0 {
-                self.go_to(a, weather, a.home, 0.4);
+                self.go_to(a, weather, a.home, if since <= 5 { 5.0 } else { 0.4 });
             } else {
                 a.doing = Open;
             }
@@ -42,6 +56,10 @@ impl World {
             let light = smooth(5.0, 40.0, weather.sun) * (1.0 - 0.6 * weather.cloud);
             a.food = (a.food + light / (4.0 * DAY as f32)).min(1.0);
         }
+        if kind == Beadlet && !weather.cut_off() {
+            // Most of its food is what the waves wash onto it: dead animals, and small ones.
+            a.food = (a.food + weather.pace() / (7.0 * DAY as f32)).min(1.0);
+        }
         if weather.grows(a) {
             a.size += a.food * large / (40.0 * DAY as f32);
         }
@@ -51,11 +69,13 @@ impl World {
             .iter()
             .map(|i| &self.animals[*i as usize])
             .filter(|b| b.held == 0 || !weather.logic.eaten_once)
-            .find(|b| !b.gone && b.at.dist(a.at) < reach);
-        // The large ones reach far, and most of what brushes past them gets away.
+            .find(|b| !b.gone && b.at.dist(a.at) < reach && (kind != Beadlet || b.size < a.size));
+        // The large ones reach far, and most of what brushes past them gets away. Prawns nearly always
+        // do.
         let luck = match kind {
             Green => 0.04,
-            Snakelocks => 0.08,
+            Snakelocks => 0.001,
+            Beadlet => 0.01,
             _ => 0.25,
         };
         if let Some(shrimp) = near.map(Animal::id)
@@ -68,18 +88,24 @@ impl World {
             a.until = self.minute + self.rng.minutes(40, 100);
         } else if kind == Beadlet && self.rng.chance(1.0 / FIGHT) {
             self.fight(a, weather, log);
-        } else if !matches!(kind, Green | Dahlia | Beadlet | Snakelocks)
+        } else if let Some((size, minutes)) = splits(kind)
             && a.food > 0.8
-            && a.size > if kind == Anemone { 36.0 } else { 22.0 }
-            && self.count(kind) < weather.rules.count(kind, Trait::Room) + 3
-            && self.rng.chance(1.0 / 8000.0)
+            && a.size > size
+            && self.count(kind)
+                < weather.rules.count(kind, Trait::Room) + if kind == Snakelocks { 0 } else { 3 }
+            && self.rng.chance(1.0 / minutes)
         {
+            // A snakelocks comes apart lengthwise, in two of the same size.
+            let (new, old, lowest) = match kind {
+                Snakelocks => (0.7, 0.7, -80.0),
+                _ => (0.4, 0.85, -30.0),
+            };
             let at = a.at + V2::polar(self.rng.range(0.0, TAU), a.size * 0.95);
-            if inside(at) && weather.rock.at(at) < -30.0 {
+            if inside(at) && weather.rock.at(at) < lowest {
                 let young = self.add(weather, kind, at);
                 if let Some(b) = self.animals.last_mut() {
-                    b.size = a.size * 0.4;
-                    a.size *= 0.85;
+                    b.size = a.size * new;
+                    a.size *= old;
                     a.food = 0.5;
                 }
                 log.push(event(
@@ -122,7 +148,7 @@ impl World {
             let b = &mut self.animals[loser];
             b.home = to;
             b.doing = Wander;
-            b.shy = self.minute + 2 * DAY;
+            b.shy = self.minute + LEFT_ALONE;
             let (winner, beaten) = (a.who, b.who);
             log.push(event(
                 self.minute,

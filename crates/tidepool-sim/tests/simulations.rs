@@ -38,7 +38,7 @@ const PINS: &[&[(&Place, [u64; 3])]] = &[
         (&MONTEREY, [0x18d8_df68_1ea6_f592, 0xb75f_76bd_f2af_7741, 0xd93c_b989_2213_365a]),
         (&OAHU, [0xaa16_b9ea_4b8b_5d27, 0x652a_9220_a55e_18c3, 0x6e7b_1b8f_82cd_b6f8]),
         (&BAR_HARBOR, [0xc303_30e1_ff9c_adac, 0x5343_672a_8c60_1a5b, 0x2e5d_2352_6eff_b179]),
-        (&PORTHLEVEN, [0x9a16_3ec8_3bce_fb82, 0x8120_abad_66b0_f211, 0xe825_b3c6_5447_6fea]),
+        (&PORTHLEVEN, [0x85cf_661c_ea99_262e, 0xbbe7_557d_4c1b_4fd4, 0x1626_8b0e_3da9_9d88]),
     ],
 ];
 

@@ -45,8 +45,14 @@ impl World {
             return;
         }
         if self.minute >= a.until {
-            // Out at night, more at rest by day, and busier with an empty stomach.
-            let lazy = if weather.dark() { 0.25 } else { 0.55 } * (0.4 + a.food);
+            // Out at night, more at rest by day, and busier with an empty stomach. Of the topshells
+            // only a few move at any time.
+            let still = match a.kind() {
+                Topshell => 0.8,
+                _ if weather.dark() => 0.25,
+                _ => 0.55,
+            };
+            let lazy = still * (0.4 + a.food);
             a.doing = if self.rng.chance(lazy) { Rest } else { Graze };
             a.until = self.minute + self.rng.minutes(40, 160);
         }

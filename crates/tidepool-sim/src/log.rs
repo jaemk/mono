@@ -118,12 +118,7 @@ impl Event {
                 let male = self.other.and_then(Who::name).unwrap_or("a male");
                 format!("{who} came in with the tide, towing {male} behind her.")
             }
-            What::Came
-                if matches!(
-                    kind,
-                    Some(Kind::Octopus | Kind::Moray | Kind::Lobster | Kind::Sucker)
-                ) =>
-            {
+            What::Came if matches!(kind, Some(Kind::Octopus | Kind::Moray | Kind::Lobster)) => {
                 format!("{who} came in with the tide after dark.")
             }
             What::Laid if kind == Some(Kind::Rose) => format!("{who} laid a pink ribbon of eggs."),
@@ -174,9 +169,7 @@ impl Event {
                     format!("{who} drilled into {other} and ate it.")
                 }
                 Some(Kind::Octopus) => format!("{who} pounced on {other} and ate it."),
-                Some(Kind::Shanny) if self.other.is_some_and(|w| w.kind == Kind::Barnacle) => {
-                    format!("{who} picked {other} off the rock and ate it.")
-                }
+                Some(Kind::Shanny) => format!("{who} picked {other} off the rock and ate it."),
                 Some(
                     Kind::Anemone
                     | Kind::Green
@@ -186,7 +179,6 @@ impl Event {
                     | Kind::Gunnel
                     | Kind::Beadlet
                     | Kind::Snakelocks
-                    | Kind::Shanny
                     | Kind::Goby,
                 ) => {
                     format!("{who} caught and ate {other}.")
@@ -206,7 +198,9 @@ impl Event {
             What::Clawed => format!("{who} fought {other}, who lost a claw and ran."),
             What::GullTook => format!("A gull flew off with {other}."),
             What::GullLooked => "A gull came by but didn't catch anything.".into(),
-            What::Split if kind == Some(Kind::Cluster) => format!("{who} split in two."),
+            What::Split if matches!(kind, Some(Kind::Cluster | Kind::Snakelocks)) => {
+                format!("{who} split in two.")
+            }
             What::Split => {
                 format!("{who} left a piece of its foot behind, and it grew into {other}.")
             }

@@ -1,5 +1,6 @@
 //! What the animals of Porthleven do that those of the other pools don't: beadlet anemones that
-//! fight, snakelocks that stay in deep water, shannies and suckers in their nooks, and the words.
+//! fight, snakelocks that stay in deep water and split in two, shannies that feed as the tide comes
+//! in, suckers that dash out of their nooks, dogwhelks that rest for days, and the words.
 
 use super::{Weather, World};
 use crate::animal::{Doing, Kind, NAMELESS, Who};
@@ -68,6 +69,11 @@ impl Bench {
 
 /// A point on rock that is wet at low tide.
 fn wet_spot(bench: &Bench) -> V2 {
+    spot(bench, -130.0..-60.0)
+}
+
+/// A point on rock of such a height.
+fn spot(bench: &Bench, height: std::ops::Range<f32>) -> V2 {
     let weather = bench.weather();
     (0..)
         .map(|i| {
@@ -76,7 +82,7 @@ fn wet_spot(bench: &Bench) -> V2 {
                 200.0 + (i / 60) as f32 * 10.0,
             )
         })
-        .find(|p| (-130.0..-60.0).contains(&weather.rock.at(*p)))
+        .find(|p| height.contains(&weather.rock.at(*p)))
         .unwrap()
 }
 
@@ -108,15 +114,21 @@ fn the_loser_of_a_beadlet_fight_crawls_away() {
     let nameless = format!("A beadlet anemone stung another beadlet anemone {how}");
     assert_eq!(event.text_in(&PORTHLEVEN), nameless);
 
-    // Slowly, and over hours, to a spot 80 to 200 mm from where it was.
+    // It draws back in the first minutes, and then goes on slowly and over hours, to a spot 80 to
+    // 200 mm from where it was.
     let mut loser = world.animals[world.find(small).unwrap()];
     let from = loser.at;
     assert_eq!(loser.doing, Doing::Wander);
     assert!((80.0..=200.0).contains(&loser.home.dist(from)));
     let mut minutes = 0;
     while loser.doing == Doing::Wander && minutes < 20_000 {
+        world.minute += 1;
         world.anemone(&mut loser, &weather, log);
         minutes += 1;
+        if minutes == 5 {
+            let back = loser.at.dist(from);
+            assert!((15.0..35.0).contains(&back), "{back} mm in five minutes");
+        }
     }
     assert_eq!(loser.doing, Doing::Open);
     let moved = loser.at.dist(from);
@@ -167,22 +179,189 @@ fn snakelocks_settle_where_the_water_stays() {
 }
 
 #[test]
+fn a_large_snakelocks_splits_into_two_of_the_same_size() {
+    for (size, splits) in [(140.0, true), (90.0, false)] {
+        let mut bench = Bench::new();
+        let minute = bench.world.unix_minute() + 1;
+        let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
+        let at = bench.world.find_place(Kind::Snakelocks, &weather).unwrap();
+        let (world, log) = (&mut bench.world, &mut bench.log);
+        let id = world.add(&weather, Kind::Snakelocks, at).id;
+        let mut a = world.animals[world.find(id).unwrap()];
+        (a.size, a.until) = (size, 0);
+        // A year of being well fed.
+        for _ in 0..365 * 1_440 {
+            a.food = 1.0;
+            a.size = a.size.min(size);
+            world.anemone(&mut a, &weather, log);
+            if world.count(Kind::Snakelocks) > 1 {
+                break;
+            }
+        }
+        assert_eq!(world.count(Kind::Snakelocks), if splits { 2 } else { 1 });
+        if splits {
+            let young = world.animals.last().unwrap();
+            assert_eq!(young.size, a.size);
+            assert!(weather.rock.at(young.at) < -80.0);
+            let text = log.last().unwrap().text_in(&PORTHLEVEN);
+            assert!(
+                text.ends_with(" the snakelocks anemone split in two."),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_beadlet_lives_on_what_the_waves_bring() {
+    let mut bench = Bench::new();
+    let here = wet_spot(&bench);
+    let id = bench.put(Kind::Beadlet, here);
+    bench.world.animals[0].food = 0.5;
+    for _ in 0..12 * 1_440 {
+        bench.run(1, |_, _| {});
+        // Without a prawn to catch.
+        bench.world.animals.retain(|a| a.id() == id);
+    }
+    // A full stomach would be empty by now.
+    let food = bench.world.animals[0].food;
+    assert!((0.25..0.6).contains(&food), "{food}");
+}
+
+#[test]
+fn a_dogwhelk_rests_for_days_after_a_mussel() {
+    // From how many hours to how many over a mussel, and then at rest, and how much of it is that
+    // after a barnacle.
+    for (kind, eats, rests) in [
+        (Kind::Mussel, 48..100, 87..112),
+        (Kind::Barnacle, 5..10, 25..50),
+    ] {
+        let mut bench = Bench::new();
+        let here = wet_spot(&bench);
+        let prey = bench.put(kind, here);
+        let id = bench.put(Kind::Dogwhelk, here);
+        let minute = bench.world.unix_minute() + 1;
+        let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
+        let (world, log) = (&mut bench.world, &mut bench.log);
+        let mut a = world.animals[world.find(id).unwrap()];
+        (a.doing, a.target, a.until) = (Doing::Seek, prey, 60);
+        world.slow_hunter(&mut a, &weather, log);
+        assert_eq!(a.doing, Doing::Eat);
+        assert!(eats.contains(&((a.until - world.minute) / 60)), "{kind:?}");
+        world.minute = a.until;
+        world.slow_hunter(&mut a, &weather, log);
+        assert_eq!(a.doing, Doing::Rest);
+        assert!(rests.contains(&((a.until - world.minute) / 60)), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_dogwhelk_rests_through_the_tides() {
+    let mut bench = Bench::new();
+    // Among barnacles that are dry at low water.
+    let here = spot(&bench, 5.0..40.0);
+    for i in 0..6 {
+        let id = bench.put(Kind::Barnacle, here + V2::new(8.0 * i as f32, 0.0));
+        bench.world.animals[i].size = 9.0;
+        assert!(id > 0);
+    }
+    let id = bench.put(Kind::Dogwhelk, here);
+    let i = bench.world.find(id).unwrap();
+    bench.world.animals[i].food = 0.1;
+    let mut ends = Vec::new();
+    let mut was = Doing::Rest;
+    bench.run(9 * 1_440, |world, _| {
+        let Some(i) = world.find(id) else { return };
+        let now = world.animals[i].doing;
+        if (was == Doing::Eat) != (now == Doing::Eat) {
+            ends.push(world.minute);
+        }
+        was = now;
+    });
+    // The beginning of a meal, its end, the beginning of the next one, and so on.
+    assert!(ends.len() > 3, "{ends:?}");
+    for rest in ends[1..].chunks(2).filter(|rest| rest.len() == 2) {
+        assert!(rest[1] - rest[0] >= 25 * 60, "{ends:?}");
+    }
+}
+
+#[test]
+fn a_small_crab_leaves_large_mussels_alone() {
+    for (size, eats) in [(16.0, false), (48.0, true)] {
+        let mut bench = Bench::new();
+        let here = wet_spot(&bench);
+        let mussel = bench.put(Kind::Mussel, here);
+        bench.set(mussel, 30.0);
+        let id = bench.put(Kind::Crab, here);
+        let minute = bench.world.unix_minute() + 1;
+        let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
+        let (world, log) = (&mut bench.world, &mut bench.log);
+        let mut crab = world.animals[world.find(id).unwrap()];
+        crab.size = size;
+        let mut went = false;
+        for _ in 0..5_000 {
+            (crab.food, crab.doing) = (0.2, Doing::Wander);
+            world.crab(&mut crab, &weather, log);
+            went |= crab.target == mussel;
+        }
+        assert_eq!(went, eats, "a crab of {size} mm");
+    }
+}
+
+#[test]
+fn a_turnstone_eats_barnacles() {
+    let mut bench = Bench::new();
+    // On rock that is dry at low water.
+    let here = spot(&bench, 5.0..40.0);
+    let barnacle = bench.put(Kind::Barnacle, here);
+    let id = bench.put(Kind::Turnstone, here + V2::new(0.0, 60.0));
+    // At low water, by day.
+    let weather = (1..)
+        .map(|minute| {
+            let minute = bench.world.unix_minute() + minute;
+            bench.around.weather(Simulation::LATEST.logic(), 5, minute)
+        })
+        .find(|weather| weather.cut_off() && weather.sun > 5.0)
+        .unwrap();
+    let (world, log) = (&mut bench.world, &mut bench.log);
+    let mut bird = world.animals[world.find(id).unwrap()];
+    bird.until = 5_000;
+    let mut minutes = 0;
+    while world.animals.iter().any(|a| a.id() == barnacle && !a.gone) && minutes < 200 {
+        world.minute += 1;
+        minutes += 1;
+        world.wader(&mut bird, &weather, log);
+        // It holds on to its prey only as long as it is seen to eat it.
+        let i = world.find(id).unwrap();
+        world.animals[i] = bird;
+    }
+    let meal = log.iter().find(|e| e.what == What::Ate);
+    let text = meal.expect("it ate").text_in(&PORTHLEVEN);
+    assert!(text.ends_with("urnstone ate a barnacle."), "{text}");
+}
+
+#[test]
 fn a_shanny_in_a_nook_lives_through_low_water() {
     let mut bench = Bench::new();
-    let nook = bench.around.rock.nooks[0];
-    let id = bench.put(Kind::Shanny, nook);
     let mut low = 0;
     let mut away = 0.0_f32;
-    bench.run(2 * 1_440, |world, weather| {
-        let Some(i) = world.find(id) else { return };
-        if weather.cut_off() {
-            low += 1;
-            away = away.max(world.animals[i].at.dist(world.animals[i].home));
-        }
-    });
-    let i = bench.world.find(id).expect("it was still there");
-    assert!(!bench.world.animals[i].gone);
-    assert!(low > 600, "{low} minutes of low water");
+    // One after the other, a day each.
+    for i in 0..5 {
+        let nook = bench.around.rock.nooks[i];
+        let id = bench.put(Kind::Shanny, nook);
+        bench.run(1_440, |world, weather| {
+            let Some(i) = world.find(id) else { return };
+            if weather.cut_off() {
+                low += 1;
+                away = away.max(world.animals[i].at.dist(world.animals[i].home));
+            }
+        });
+        let left = |e: &Event| e.what == What::Left && e.who.is_some_and(|w| w.id == id);
+        let there = bench.world.find(id).is_some();
+        assert!(there || bench.log.iter().any(left), "it died in nook {i}");
+        bench.world.animals.clear();
+    }
+    assert!(low > 1_500, "{low} minutes of low water");
     assert!(away < 150.0, "{away} mm from its nook at low water");
 }
 
@@ -215,6 +394,16 @@ fn shannies_eat_more_barnacles_than_anything_else() {
         .iter()
         .filter(|e| e.what == What::Ate && e.who.is_some_and(|w| w.kind == Kind::Shanny))
         .collect();
+    for event in &eaten {
+        let prey = event.other.map(|w| w.kind);
+        assert!(
+            matches!(
+                prey,
+                Some(Kind::Barnacle | Kind::Topshell | Kind::Limpet | Kind::Mussel)
+            ),
+            "{prey:?}"
+        );
+    }
     let barnacles = |e: &&&Event| e.other.is_some_and(|w| w.kind == Kind::Barnacle);
     let first = eaten.iter().find(barnacles).expect("they ate barnacles");
     let text = first.text_in(&PORTHLEVEN);
@@ -238,37 +427,69 @@ fn shannies_eat_more_barnacles_than_anything_else() {
     );
 }
 
+/// It eats while the tide comes in and around high water, and mostly by day.
 #[test]
-fn a_sucker_stays_hidden_and_goes_out_at_night() {
-    let mut bench = Bench::new();
-    let nook = bench.around.rock.nooks[2];
-    let id = bench.put(Kind::Sucker, nook);
-    let (mut present, mut hidden, mut out, mut far) = (0, 0, 0, 0.0_f32);
-    let mut was_out = false;
-    // Two weeks of nights, or until it goes out with the tide.
-    bench.run(14 * 1_440, |world, weather| {
-        let Some(i) = world.find(id) else { return };
-        let a = &world.animals[i];
-        present += 1;
-        hidden += i32::from(a.doing == Doing::Hide);
-        let is_out = a.doing == Doing::Wander && a.until > world.minute;
-        if is_out {
-            assert!(was_out || weather.dark(), "it went out by day");
-            out += 1;
-            far = far.max(a.at.dist(a.home));
+fn a_shanny_feeds_as_the_tide_comes_in() {
+    let mut bench = Bench::with_everyone();
+    let mut meals = Vec::new();
+    let mut eating = std::collections::HashSet::new();
+    bench.run(60 * 1_440, |world, weather| {
+        for a in &world.animals {
+            if a.kind() != Kind::Shanny || a.doing != Doing::Eat {
+                eating.remove(&a.id());
+            } else if eating.insert(a.id()) {
+                meals.push((weather.ebbing, weather.level, weather.dark()));
+            }
         }
-        was_out = is_out;
     });
-    assert!(present > 3 * 1_440, "it stayed {present} minutes");
+    assert!(meals.len() > 40, "{} meals in two months", meals.len());
+    for (ebbing, level, _) in &meals {
+        assert!(!ebbing || *level > 1_200.0, "a meal on the ebb, at {level}");
+    }
+    // Just after high water.
+    let ebb = meals.iter().filter(|(ebbing, ..)| *ebbing).count();
+    assert!(ebb * 3 < meals.len(), "{ebb} of {} on the ebb", meals.len());
+    let night = meals.iter().filter(|(.., dark)| *dark).count();
     assert!(
-        hidden * 10 > present * 9,
-        "{hidden} of {present} minutes hidden"
+        night * 2 < meals.len(),
+        "{night} of {} at night",
+        meals.len()
     );
+}
+
+#[test]
+fn a_sucker_dashes_out_of_its_nook_when_the_tide_is_in() {
+    let mut bench = Bench::new();
+    let (mut covered, mut out, mut far) = (0, 0, 0.0_f32);
+    let mut by_day = 0;
+    // One after the other, for a week each, or until it goes out with the tide.
+    for i in 0..4 {
+        let nook = bench.around.rock.nooks[i];
+        let id = bench.put(Kind::Sucker, nook);
+        bench.run(7 * 1_440, |world, weather| {
+            let Some(i) = world.find(id) else { return };
+            let a = &world.animals[i];
+            if weather.cut_off() {
+                assert_eq!(a.doing, Doing::Hide, "out at low water");
+            } else {
+                covered += 1;
+                if a.doing == Doing::Wander {
+                    out += 1;
+                    by_day += i32::from(!weather.dark());
+                    far = far.max(a.at.dist(a.home));
+                }
+            }
+        });
+        bench.world.animals.clear();
+    }
+    assert!(covered > 3 * 1_440, "{covered} minutes with the tide in");
+    // Three quarters of the time or more in its nook.
     assert!(
-        out > 0 && out * 20 < present,
-        "{out} of {present} minutes out"
+        (covered / 20..covered / 4).contains(&out),
+        "{out} of {covered} minutes out"
     );
-    assert!(far < 120.0, "{far} mm from its nook");
+    assert!(by_day > 0 && by_day < out, "{by_day} of {out} by day");
+    assert!(far < 150.0, "{far} mm from its nook");
 }
 
 #[test]

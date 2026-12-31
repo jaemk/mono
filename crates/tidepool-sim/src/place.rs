@@ -68,7 +68,31 @@ pub struct Place {
     pub(crate) gulls: bool,
     /// Kinds that go by another word there than `Kind::word`, for the log and the cards.
     pub(crate) words: &'static [(Kind, &'static str)],
+    /// How long the snails that drill take.
+    pub(crate) drilling: Drilling,
 }
+
+/// From how many hours to how many.
+#[derive(Debug)]
+pub(crate) struct Drilling {
+    /// How many times as far one goes for a barnacle as for a mussel.
+    pub(crate) farther: f32,
+    /// Over a mussel.
+    pub(crate) mussel: (u32, u32),
+    /// The rest after one, and the rest after anything else.
+    pub(crate) after_mussel: (u32, u32),
+    pub(crate) after: (u32, u32),
+    /// Whether the rest goes on when the tide has left it dry in between.
+    pub(crate) through_tides: bool,
+}
+
+const DRILLING: Drilling = Drilling {
+    farther: 2.2,
+    mussel: (28, 48),
+    after_mussel: (4, 14),
+    after: (4, 14),
+    through_tides: false,
+};
 
 /// Quonochontaug Pond in Charlestown, Rhode Island. The breachway lets through only so
 /// much water, so the pond's tide is smaller than the sea's, and later. `filling` makes
@@ -101,6 +125,7 @@ pub static QUONNIE: Place = Place {
     usual: 12.0,
     gulls: true,
     words: &[],
+    drilling: DRILLING,
 };
 
 /// Pacific Grove, at the south end of Monterey Bay in California, on the open coast.
@@ -153,6 +178,7 @@ pub static MONTEREY: Place = Place {
     usual: 12.0,
     gulls: true,
     words: &[],
+    drilling: DRILLING,
 };
 
 /// Makapuu, the eastern corner of Oahu in Hawaii, where the trade wind blows ashore. The
@@ -186,6 +212,7 @@ pub static OAHU: Place = Place {
     usual: 24.0,
     gulls: false,
     words: &[],
+    drilling: DRILLING,
 };
 
 /// Otter Point on Mount Desert Island in Maine, a few miles south of Bar Harbor and open
@@ -263,12 +290,13 @@ pub static BAR_HARBOR: Place = Place {
     usual: 9.0,
     gulls: true,
     words: &[],
+    drilling: DRILLING,
 };
 
 /// The shelf of slate northwest of the harbor of Porthleven in Cornwall, on a shore that is open
 /// to the swell of the Atlantic. The tide has a range of more than 5 meters at the springs, and
 /// its zero is chart datum, so the rim is at about mean sea level, which is 3.28 m above it. The
-/// water is at 9 to 18 degrees through the year, so no kind has numbers for the winter.
+/// water is at 9 to 18 degrees through the year, so all but some of the prawns stay for the winter.
 pub static PORTHLEVEN: Place = Place {
     key: "porthleven",
     zone: "Europe/London",
@@ -298,6 +326,14 @@ pub static PORTHLEVEN: Place = Place {
     usual: 13.0,
     gulls: true,
     words: &[(Crab, "shore crab"), (Shrimp, "prawn")],
+    // 7 to 9 tides after a mussel, and 2 to 4 after barnacles.
+    drilling: Drilling {
+        farther: 6.0,
+        mussel: (48, 100),
+        after_mussel: (87, 112),
+        after: (25, 50),
+        through_tides: true,
+    },
 };
 
 /// In the order that the page counts them. New ones go last.

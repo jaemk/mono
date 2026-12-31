@@ -843,7 +843,7 @@ fn life_goes_on_in_bar_harbor() {
 
 /// How many of each there are at any hour of Porthleven's pool, from least to most.
 const LIMITS: [(Kind, usize, usize); 15] = [
-    (Kind::Barnacle, 15, 75),
+    (Kind::Barnacle, 20, 100),
     (Kind::Mussel, 4, 40),
     (Kind::Coralweed, 4, 14),
     (Kind::Fork, 2, 8),
@@ -869,7 +869,8 @@ fn life_goes_on_in_porthleven() {
     use tidepool_sim::checkpoint::Checkpoint;
     let mut happened = std::collections::HashSet::new();
     let (mut covered, mut hours) = (0, 0);
-    let mut fought = 0;
+    let (mut fought, mut suckers) = (0, 0);
+    let mut meals = std::collections::BTreeMap::new();
     let mut fed = [(0.0, 0_u32); tidepool_sim::animal::KINDS.len()];
     let mut range = [(usize::MAX, 0); tidepool_sim::animal::KINDS.len()];
     for start in [0, 45, 100, 200, 300] {
@@ -942,11 +943,17 @@ fn life_goes_on_in_porthleven() {
                     "{text}"
                 );
                 fought += i32::from(event.what == What::Fought);
+                let sucker = event.who.is_some_and(|w| w.kind == Kind::Sucker);
+                suckers += i32::from(sucker && event.what == What::Came);
                 let hungry = matches!(
                     event.who.map(|w| w.kind),
                     Some(Kind::Topshell | Kind::Cushion)
                 );
                 assert!(!(hungry && event.what == What::Starved), "{text}");
+                if let (What::Ate, Some(who), Some(other)) = (event.what, event.who, event.other) {
+                    let meal = format!("{:?} ate {:?}", who.kind, other.kind);
+                    *meals.entry(meal).or_insert(0) += 1;
+                }
                 happened.insert((
                     event.who.map(|w| w.kind as u8),
                     std::mem::discriminant(&event.what),
@@ -956,6 +963,20 @@ fn life_goes_on_in_porthleven() {
             chapter = chapter.next(&PORTHLEVEN);
         }
     }
+    println!("in fifteen months: {meals:?}, {suckers} suckers came");
+    let ate = |who: Kind, other: Kind| *meals.get(&format!("{who:?} ate {other:?}")).unwrap_or(&0);
+    // Prawns are fast, so an anemone doesn't catch many of them.
+    for (kind, most) in [(Kind::Snakelocks, 1_000), (Kind::Beadlet, 400)] {
+        let prawns = ate(kind, Kind::Shrimp);
+        assert!((20..most).contains(&prawns), "{kind:?} ate {prawns} prawns");
+    }
+    // Barnacles before mussels, and for a shanny before anything else.
+    assert!(ate(Kind::Dogwhelk, Kind::Barnacle) > 3 * ate(Kind::Dogwhelk, Kind::Mussel));
+    assert_eq!(
+        ate(Kind::Shanny, Kind::Shrimp) + ate(Kind::Shanny, Kind::Crab),
+        0
+    );
+    assert!(suckers < 12, "{suckers} suckers came");
     let wrong: Vec<String> = LIMITS
         .into_iter()
         .map(|(kind, least, most)| (kind, least, most, range[kind as usize]))
@@ -985,6 +1006,7 @@ fn life_goes_on_in_porthleven() {
         (Kind::Crab, What::Molted),
         (Kind::Topshell, What::Came),
         (Kind::Shanny, What::Ate),
+        (Kind::Turnstone, What::Ate),
     ] {
         let one = (Some(kind as u8), std::mem::discriminant(&what));
         assert!(happened.contains(&one), "{kind:?} never {what:?}");
@@ -1001,7 +1023,7 @@ fn life_goes_on_in_porthleven_in_any_weather() {
         let mut pool = measured_in(&PORTHLEVEN, CHRISTMAS + time * DAY, mixed(water));
         pool.go(pool.chapter.minutes(), u32::MAX);
         for (kind, least, most) in [
-            (Kind::Barnacle, 8, 75),
+            (Kind::Barnacle, 8, 100),
             (Kind::Mussel, 3, 40),
             (Kind::Coralweed, 4, 14),
             (Kind::Topshell, 2, 22),

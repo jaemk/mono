@@ -104,9 +104,9 @@ impl World {
         // Little but algae for those of Hawaii.
         let hunts = if a.kind() == Aama { 0.008 } else { 0.03 };
         if self.rng.chance(hunts) {
-            // The small kind opens only small shells.
+            // The small kind opens only small shells, and so does a young one.
             let strong = match a.kind() {
-                Crab => 1.0,
+                Crab => (a.size / 34.0).min(1.0),
                 Lobster => 1.4,
                 _ => 0.8,
             };
@@ -116,7 +116,7 @@ impl World {
                 match prey.kind() {
                     Mussel if prey.size < 34.0 * strong => far * 2.0,
                     Periwinkle if prey.size < 18.0 * strong => far * 1.3,
-                    Shrimp => far * 1.5,
+                    Shrimp if a.kind() != Crab || prey.size < 33.0 * strong => far * 1.5,
                     Barnacle => far * 1.8,
                     Hermit if prey.shell < 16.0 * strong => far * 5.0,
                     Limpet if prey.size < 24.0 * strong && prey.shy <= now => far * 2.5,

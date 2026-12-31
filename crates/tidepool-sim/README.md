@@ -103,9 +103,11 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
   limpets, dogwhelks, barnacles, mussels, cushion stars, shore crabs, hermit crabs, prawns, shannies,
   rock gobies, and now and then a Cornish sucker, with coral weed, tuning fork weed, and turnstones.
 - Beadlet anemones that are close to each other fight now and then, and the smaller one crawls away.
-  Snakelocks anemones settle where the water stays, as they can't pull in their tentacles. A shanny
-  waits for the tide in a crevice.
-- The sea is at 9 to 18 degrees through the year, so no kind has numbers for the winter.
+  Snakelocks anemones settle where the water stays, as they can't pull in their tentacles, and a large
+  one splits in two now and then. A shanny waits for the tide in a crevice, and feeds on barnacles as it
+  comes in. Dogwhelks rest for days after a meal.
+- The sea is at 9 to 18 degrees through the year, so all but some of the prawns stay for the winter.
+- `spec/side-projects.md` says what each of this is from, and what is a guess.
 - It is the same species of crab and nearly the same shrimp as in Quonnie, by the names they have
   there: `Kind::word_in` and `Event::text_in` say "shore crab" and "prawn".
 
