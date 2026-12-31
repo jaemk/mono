@@ -17,7 +17,9 @@ fn set_workspace_root() {
 /// cookie jar against the same underlying state.
 async fn get_state() -> State {
     set_workspace_root();
-    let state = service::init(Config::load())
+    let mut config = Config::load();
+    config.database_url = common::test_utils::own_database(&config.database_url);
+    let state = service::init(config)
         .await
         .expect("failed to initialize mapour state");
     service::start(&state);

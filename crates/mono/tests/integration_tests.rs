@@ -7,12 +7,23 @@ use mono::{
     startup::{self, Pace, Site, Waiting},
     AppState, CONFIG,
 };
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 
+thread_local! {
+    static TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
+/// Goes to the root of the workspace, and has the other tests that do wait until this one ends:
+/// some change settings in the environment, or take a migration back.
 fn set_workspace_root() {
+    static TURNS: Mutex<()> = Mutex::new(());
+    TURN.with_borrow_mut(|turn| {
+        turn.get_or_insert_with(|| TURNS.lock().unwrap_or_else(PoisonError::into_inner));
+    });
     let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent() // crates/
         .unwrap()
@@ -1175,6 +1186,7 @@ async fn test_nod_app_serves() {
 /// others are as they were.
 #[tokio::test]
 async fn test_nod_has_its_own_host() {
+    set_workspace_root();
     let config = nod::Config {
         own_origin: "https://needanod.test".to_string(),
         ..nod::Config::load()
@@ -1363,6 +1375,7 @@ async fn test_sites_of_files_serve() {
 /// STRATA-2
 #[tokio::test]
 async fn test_strata_moves_to_its_host_with_a_sign_in() {
+    set_workspace_root();
     let config = strata::Config {
         enabled: true,
         origin: "https://strata.example".into(),

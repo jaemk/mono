@@ -29,6 +29,7 @@ fn create(server: &TestServer) -> axum_test::TestRequest {
 async fn get_server_with_token(token: Option<&str>) -> (TestServer, State) {
     set_workspace_root();
     let mut config = Config::load();
+    config.database_url = common::test_utils::own_database(&config.database_url);
     config.write_token = token.map(String::from);
     get_server_with(config).await
 }

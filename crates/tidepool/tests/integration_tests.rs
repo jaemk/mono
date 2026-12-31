@@ -165,13 +165,15 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let there = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let config = Config::load();
     let config = Config {
+        database_url: common::test_utils::own_database(&config.database_url),
         weather_url: there.clone(),
         gauge_url: format!("{there}/gauge"),
         buoy_url: format!("{there}/buoys"),
         neracoos_url: format!("{there}/maine"),
         usgs_url: format!("{there}/usgs"),
-        ..Config::load()
+        ..config
     };
     let state = service::init(config).await.expect("the test database");
     for table in ["readings", "checkpoints"] {

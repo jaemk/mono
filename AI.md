@@ -44,6 +44,11 @@ from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepo
 `make test-herring` herring's model, fish, and seasons (`crates/herring/tests/*.test.mjs`), and
 `make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The seven can be run apart.
 
+Rust tests run side by side. One that uses a database gets its URL from `common::test_utils::own_database`: a copy
+made by `bin/test-db.sh` that no other test uses until it ends. It has what tests before left in it, so a
+test empties the tables it needs first. `crates/mono`'s tests take turns instead (`set_workspace_root`), as they
+change settings in the environment and use every site's database.
+
 `bin/santa-css.sh` rebuilds the santa-run page's `page.css` from the Tailwind classes on the page;
 run it after changing one.
 

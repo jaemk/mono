@@ -87,6 +87,10 @@ herring = { path = "crates/herring" }
 [profile.dev.package.tidepool-sim]
 opt-level = 3
 
+# A password hash takes a second without it, and the tests sign in often.
+[profile.dev.package.ring]
+opt-level = 3
+
 # The checker tries every way to lose power.
 [profile.dev.package.unplugged]
 opt-level = 3
