@@ -110,7 +110,7 @@
   // the ways in, for someone who isn't in yet
   const WAYS_IN = ["signin", "start", "recover"];
   // the pages `more` leads to (NOD-64)
-  const UNDER_MORE = ["wants", "bought", "history", "stats", "spent", "gifts", "goal", "no_buy", "settings", "account", "agents"];
+  const UNDER_MORE = ["wants", "bought", "stats", "spent", "gifts", "goal", "no_buy", "settings", "account", "agents"];
   // the pages for someone without a partner, and those with what is theirs once
   // one left (NOD-76); the rest are between two people
   const ALONE = ["account", "settings", "connect", "agents"];
@@ -2060,7 +2060,7 @@
     // more (NOD-64)
     // -----------------------------------------------------------------------
 
-    /** Everything that isn't asking or deciding. */
+    /** Every page that isn't in the bar. */
     function morePage() {
       const p = partnerName();
       const row = (path, name, about) => nav(BASE + path, el("span", { class: "k" }, name, el("small", {}, about)), { class: "setting" });
@@ -2069,7 +2069,6 @@
         el("nav", { class: "panel", "aria-label": "Looking back and ahead" },
           row("/wants", "Things you want", "a list to keep, without asking"),
           row("/bought", "Already bought something?", "record it, or add a subscription you have"),
-          row("/history", "History", "what was asked for, and how it ended"),
           row("/stats", "Stats", "spending by month and by category"),
           row("/gifts", `Gift ideas for ${p}`, `what ${p} wants, or asked for and didn't buy`),
           row("/goal", "Saving for something", "what you don't buy counts toward it"),
@@ -4600,7 +4599,9 @@
         return find();
       });
       const any = d.requests.length || d.small_buys.length || (d.bought_for || []).length;
-      return show(pageTop("History"), me.partner ? switcher : null, any || want.q || want.outcome ? form : null, found);
+      // it is in the bar, which there isn't one of without a partner
+      const top = me.partner ? [el("h1", { class: "lede" }, "History"), switcher] : pageTop("History");
+      return show(top, any || want.q || want.outcome ? form : null, found);
     }
 
     function historyLists(d, who, { q, outcome }, older) {

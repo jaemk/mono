@@ -896,7 +896,7 @@ apps can connect, changes it too.
 ### NOD-30
 The app is built for phone screens first and stays one column at most 480px wide on larger ones.
 The header has the app name, and which household this is for someone in several (NOD-86). A bar fixed to the bottom of every page has `mine`, `decide`, with a count
-of the partner's waiting requests, `ask`, and `more` (NOD-64), and marks the one that is open or that
+of the partner's waiting requests, `ask`, `history` (NOD-63), and `more` (NOD-64), and marks the one that is open or that
 the open page is under. It is not shown until there are two of them, and is out of the way while the
 keyboard is open. `mine`, `decide`, and a request's page refresh
 every minute while visible and untouched, keeping the scroll position, and keep what they show when
@@ -930,10 +930,10 @@ the invite page has that row, to hear when they do. `hide` puts the list away on
 member.
 
 ### NOD-64
-`more` lists the other pages, each with a line on what it holds: things you want (NOD-65), what was already bought (NOD-91), history, stats (NOD-36), gift ideas,
+`more` lists the other pages, each with a line on what it holds: things you want (NOD-65), what was already bought (NOD-91), stats (NOD-36), gift ideas,
 saving for something (NOD-62), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
 name. Each of them has its name at the top, under `back`. Without a partner, the invite page links to settings and the account instead, and after one left
-(NOD-76) to the other pages that are the member's own.
+(NOD-76) to the other pages that are the member's own, history (NOD-63) included.
 
 ### NOD-32
 `decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link, items (NOD-84),
