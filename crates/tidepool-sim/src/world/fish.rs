@@ -159,8 +159,11 @@ impl World {
         if a.doing == Leave {
             return self.leave(a, weather, 200.0, log);
         }
+        let (shanny, goby) = (a.kind() == Shanny, a.kind() == Goby);
+        // A shanny feeds while the tide comes in and at high water, and is back soon after.
+        let early = if shanny { 3.0 } else { 2.0 };
         let low = weather.cut_off()
-            || (weather.ebbing && weather.level < 2.0 * LEAVING * weather.place.haste);
+            || (weather.ebbing && weather.level < early * LEAVING * weather.place.haste);
         if low || self.minute < a.shy {
             a.target = 0;
             if a.at.dist(a.home) < 12.0 {
@@ -188,10 +191,23 @@ impl World {
             }
             return;
         }
-        if a.food < 0.7 && self.rng.chance(0.03) {
-            a.target = self.pick(a, weather, |prey| match prey.kind() {
-                Shrimp if prey.at.dist(a.at) < 260.0 => prey.at.dist(a.at),
-                _ => f32::MAX,
+        // It is mostly out by day.
+        let sleepy = shanny && weather.dark();
+        if a.food < 0.7 && self.rng.chance(if sleepy { 0.008 } else { 0.03 }) {
+            a.target = self.pick(a, weather, |prey| {
+                let far = prey.at.dist(a.at);
+                if far >= 260.0 || shanny && weather.depth(prey.at) <= 15.0 {
+                    return f32::MAX;
+                }
+                match prey.kind() {
+                    // Barnacles most of all, and snails and mussels that fit into its mouth.
+                    Barnacle if shanny => far,
+                    Topshell | Limpet | Mussel if shanny && prey.size < a.size * 0.13 => far,
+                    // Most are too large and too fast for a goby.
+                    Shrimp if goby && prey.size > a.size * 0.4 => f32::MAX,
+                    Shrimp if !shanny => far,
+                    _ => f32::MAX,
+                }
             });
             if a.target != 0 {
                 a.doing = Seek;
@@ -199,12 +215,75 @@ impl World {
                 return;
             }
         }
-        // A hop now and then.
+        // A hop now and then. A goby sits still more, and hops less far.
         a.doing = Rest;
-        if self.rng.chance(0.12) {
+        let hops = match a.kind() {
+            Goby => 0.05,
+            _ if sleepy => 0.03,
+            _ => 0.12,
+        };
+        if self.rng.chance(hops) {
             a.doing = Wander;
-            let hop = self.rng.range(30.0, 130.0);
+            let hop = if goby {
+                self.rng.range(20.0, 80.0)
+            } else {
+                self.rng.range(30.0, 130.0)
+            };
             self.wander(a, weather, hop);
+            // Most of what a goby eats is too small to be drawn, amphipods and the like. A shanny
+            // takes some of that, and algae.
+            if goby {
+                a.food = (a.food + 0.009).min(1.0);
+            } else if shanny {
+                a.food = (a.food + 0.002 + self.mow(a.at, 0, 15) * 0.05).min(1.0);
+            }
+        }
+    }
+
+    /// A Cornish sucker sits in its nook most of the time. With the tide in it dashes out for
+    /// something to eat, by day or by night, and goes straight back.
+    pub(super) fn sucker(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
+        if weather.rock.at(a.home) > -35.0 {
+            // It came in just now, and picks one.
+            let i = self.rng.below(weather.rock.nooks.len());
+            a.home = weather.rock.nooks[i];
+        }
+        if self.escape_ebb(a, weather, 120.0) {
+            return;
+        }
+        if a.doing == Leave {
+            return self.leave(a, weather, 120.0, log);
+        }
+        let low = weather.cut_off()
+            || (weather.ebbing && weather.level < 2.0 * LEAVING * weather.place.haste);
+        let away = a.at.dist(a.home);
+        if a.doing == Wander && self.minute < a.until && !low {
+            if away < 60.0 {
+                self.wander(a, weather, 45.0);
+            }
+            return;
+        }
+        if away > 8.0 {
+            a.doing = Wander;
+            a.until = self.minute;
+            if !self.go_to(a, weather, a.home, 120.0) {
+                self.wander(a, weather, 30.0);
+            }
+            return;
+        }
+        a.doing = Hide;
+        if self.tires_of_it(a, weather) {
+            a.doing = Leave;
+            return;
+        }
+        if !low
+            && self.minute >= a.shy
+            && !weather.too_cold_for(a.id(), self.minute)
+            && self.rng.chance(1.0 / 12.0)
+        {
+            a.doing = Wander;
+            a.heading = self.rng.range(0.0, TAU);
+            a.until = self.minute + self.rng.minutes(2, 4);
         }
     }
 

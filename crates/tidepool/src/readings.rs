@@ -122,9 +122,9 @@ impl Resources {
         let done = sqlx::query(
             "INSERT INTO readings (starts, weather_at, sky, air, wind, gust, wind_from, cloud,
                  humidity, pressure, water_at, water, sea_at, sea, predicted, needs,
-                 place, waves_at, waves, waves_from, water_station)
+                 place, waves_at, waves, waves_from, water_station, waves_station)
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                 $18, $19, $20, $21, $22
+                 $18, $19, $20, $21, $22, $23
              WHERE clock_timestamp() < $1 - make_interval(secs => $17)
              ON CONFLICT (place, starts) DO NOTHING",
         )
@@ -150,6 +150,7 @@ impl Resources {
         .bind(waves.as_ref().map(|w| w.height))
         .bind(waves.as_ref().and_then(|w| w.from))
         .bind(water.as_ref().and_then(|w| w.station))
+        .bind(waves.as_ref().and_then(|w| w.station))
         .execute(&self.db)
         .await?;
         Ok(done.rows_affected() == 1)
@@ -268,6 +269,7 @@ pub(crate) async fn rows(
     sqlx::query(
         "SELECT starts, weather_at, sky, air, wind, gust, wind_from, cloud, humidity, pressure,
              water_at, water, water_station, sea_at, sea, predicted, waves_at, waves, waves_from,
+             waves_station,
              greatest(needs, (
                  SELECT needs FROM checkpoints c
                  WHERE c.place = r.place AND c.starts < r.starts + interval '1 hour'
@@ -355,6 +357,7 @@ pub(crate) fn shown(row: &PgRow) -> Value {
         "wavesAt": time("waves_at"),
         "waves": number("waves"),
         "wavesFrom": number("waves_from"),
+        "wavesStation": row.get::<Option<String>, _>("waves_station"),
     });
     if let Some(all) = all.as_object_mut() {
         all.retain(|_, value| !value.is_null());

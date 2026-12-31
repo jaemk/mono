@@ -22,7 +22,7 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Which pool: quonnie, monterey, oahu, or bar-harbor
+    /// Which pool: quonnie, monterey, oahu, bar-harbor, or porthleven
     #[arg(long, global = true, value_name = "PLACE", default_value = "quonnie", value_parser = place)]
     place: &'static Place,
 
@@ -98,7 +98,11 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             for event in &pool.log {
                 if *all || event.weight() > 0 {
                     let when = clock(event.minute, &zone)?;
-                    println!("{}  {}", when.strftime("%b %d %H:%M"), event.text());
+                    println!(
+                        "{}  {}",
+                        when.strftime("%b %d %H:%M"),
+                        event.text_in(pool.place)
+                    );
                 }
             }
         }
@@ -144,7 +148,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 state.thin(*kind, *count);
             }
             println!("{} days old", state.minute / (24 * 60));
-            list(&state);
+            list(&state, cli.place);
             if let Some(out) = out {
                 std::fs::write(out, state.save(cli.place))?;
             }
@@ -185,7 +189,7 @@ fn open(cli: &Cli, unix: i64) -> Result<Pool, Box<dyn Error>> {
 
 fn place(key: &str) -> Result<&'static Place, String> {
     let known = PLACES.into_iter().find(|place| place.key == key);
-    known.ok_or_else(|| "there is quonnie, monterey, oahu, and bar-harbor".into())
+    known.ok_or_else(|| "there is quonnie, monterey, oahu, bar-harbor, and porthleven".into())
 }
 
 fn keep(words: &str) -> Result<(Kind, usize), String> {
@@ -265,10 +269,10 @@ fn look(pool: &Pool, time: &ZonedDateTime) {
         println!("The tide is {way}, and the pool is cut off from the sea");
     }
     println!();
-    list(&pool.world);
+    list(&pool.world, pool.place);
 }
 
-fn list(world: &World) {
+fn list(world: &World, place: &Place) {
     for kind in KINDS {
         let count = world.count(kind);
         if count == 0 || matches!(kind, Kind::Shell | Kind::Husk) {
@@ -280,7 +284,7 @@ fn list(world: &World) {
         sizes.sort_by(f32::total_cmp);
         println!(
             "{count:>4} {:<17} {:>4.0} to {:>3.0} mm  {}",
-            kind.word(),
+            kind.word_in(place),
             sizes[0],
             sizes[sizes.len() - 1],
             names.join(", "),

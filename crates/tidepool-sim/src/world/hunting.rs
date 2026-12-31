@@ -97,13 +97,14 @@ impl World {
         let whole = !a.kind().is_crab()
             || (matches!(
                 prey.kind(),
-                Periwinkle | Turban | Nerite | Smooth | Dogwhelk
+                Periwinkle | Turban | Nerite | Smooth | Dogwhelk | Topshell
             ) && self.rng.chance(0.6));
         match prey.kind() {
-            // A sandpiper swallows the shell too.
+            // A sandpiper swallows the shell too, and so does a shanny if it is a small snail's.
             _ if a.kind() == Sandpiper => {}
+            Topshell | Limpet | Mussel if a.kind() == Shanny => {}
             Mussel | Barnacle | Periwinkle | Whelk | Limpet | Turban | Nerite | Opihi | Smooth
-            | Dogwhelk
+            | Dogwhelk | Topshell
                 if whole =>
             {
                 self.drop_shell(weather, prey.who, prey.size, prey.at);

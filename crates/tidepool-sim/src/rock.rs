@@ -42,6 +42,7 @@ impl Rock {
                     Ground::Ledge => ledge(seed, &boulders, p),
                     Ground::Lava => lava(seed, &boulders, p),
                     Ground::Granite => granite(seed, &boulders, p),
+                    Ground::Slate => slate(seed, &boulders, p),
                 });
             }
         }
@@ -230,9 +231,125 @@ fn granite(seed: u64, stones: &[(V2, f32, f32)], p: V2) -> f32 {
     z.min(125.0)
 }
 
+/// The angle that the layers of slate run at, from the long side of the pool.
+fn slate_lean(seed: u64) -> f32 {
+    0.55 + 0.35 * noise(seed ^ 17, 0.5, 0.5)
+}
+
+/// Slate: the layers stand nearly on edge and run diagonally through the pool. The sea has worn
+/// the softer ones into long, straight gullies, and each harder one ends in a sharp step. Cross
+/// joints break the ridges now and then. Thin plates lie at the bottom, and a few cobbles.
+fn slate(seed: u64, stones: &[(V2, f32, f32)], p: V2) -> f32 {
+    let bend = |n: u64, wide: f32| rough(seed ^ n, p.x / wide, p.y / wide) - 0.5;
+    let bent = V2::new(p.x + 210.0 * bend(11, 320.0), p.y + 210.0 * bend(12, 320.0));
+    let out = V2::new(
+        (bent.x - WIDTH / 2.0) / (WIDTH / 2.0),
+        (bent.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+    )
+    .len();
+    let mut z = lerp(-140.0, 104.0, smooth(0.55, 1.14, out)) + 28.0 * bend(13, 210.0);
+
+    // The layers run the same way everywhere, to within a few degrees.
+    let lean = slate_lean(seed);
+    let (along, across) = (V2::polar(lean, 1.0), V2::polar(lean + PI / 2.0, 1.0));
+    let (length, width) = (
+        p.x * along.x + p.y * along.y,
+        p.x * across.x + p.y * across.y,
+    );
+    let apart = 96.0;
+    let v = (width + 12.0 * bend(18, 280.0) + 0.03 * length) / apart + 0.3 * bend(19, 420.0);
+    let layer = v.floor();
+    let in_layer = v - layer;
+    let dice = |n: u64, a: i64| unit(hash(seed ^ n, layer as i64 as u64, a as u64)) - 0.5;
+    // Each layer a little higher or lower than the next, and tilted up to its step.
+    z += 80.0 * dice(21, 0) + (140.0 + 40.0 * dice(22, 0)) * in_layer - 70.0;
+    // The gully at the foot of the step, with a sharp edge where the next layer begins.
+    z -= 36.0 * smooth(20.0, 3.0, in_layer * apart);
+    // Cross joints.
+    let u = length / 330.0 + 0.3 * bend(20, 300.0);
+    let cross = u.floor();
+    z += 8.0 * dice(23, cross as i64);
+    let nearest = (u - cross).min(1.0 - (u - cross)) * 330.0;
+    z -= 8.0 * smooth(10.0, 1.0, nearest);
+
+    // Thin plates in the deeper water, each a few millimeters higher than the one below.
+    let plate = 7.0;
+    z = lerp(
+        z,
+        (z / plate).round() * plate,
+        0.55 * smooth(-30.0, -130.0, z),
+    );
+    for &(at, radius, tall) in &stones[..3] {
+        let wobble = 0.9 + 0.2 * noise(seed ^ 14, p.x / 70.0, p.y / 70.0);
+        let far = p.dist(at) / (radius * 0.55 * wobble);
+        if far < 1.0 {
+            z = z.max(SAND - 8.0 + 0.5 * tall * (1.0 - far * far).sqrt());
+        }
+    }
+    z += 5.0 * (noise(seed ^ 16, p.x / 26.0, p.y / 26.0) - 0.5);
+    if z < SAND {
+        z = SAND + 5.0 * (noise(seed ^ 15, p.x / 40.0, p.y / 25.0) - 0.5);
+    }
+    z.min(125.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How much higher or lower the rock is, on average, 80 mm away in a direction, in the middle
+    /// of the pool, where the walls are not.
+    fn change(rock: &Rock, angle: f32) -> f32 {
+        let mut sum = 0.0;
+        let mut count = 0.0;
+        for row in (10..ROWS - 10).step_by(2) {
+            for column in (10..COLUMNS - 10).step_by(2) {
+                let p = V2::new((column as f32 + 0.5) * CELL, (row as f32 + 0.5) * CELL);
+                let out = V2::new(
+                    (p.x - WIDTH / 2.0) / (WIDTH / 2.0),
+                    (p.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+                );
+                if out.len() > 0.5 {
+                    continue;
+                }
+                sum += (rock.at(p + V2::polar(angle, 80.0)) - rock.at(p)).abs();
+                count += 1.0;
+            }
+        }
+        sum / count
+    }
+
+    /// The ridges are long and nearly parallel, run diagonally, and end in steps with sharp edges.
+    #[test]
+    fn slate_runs_in_diagonal_ridges() {
+        for seed in 0..12 {
+            let rock = Rock::new(Ground::Slate, seed);
+            // Neither across nor along the pool.
+            let lean = slate_lean(seed);
+            assert!(
+                (0.5..1.0).contains(&lean),
+                "seed {seed}: the ridges run at {lean}"
+            );
+            let (along, across) = (change(&rock, lean), change(&rock, lean + PI / 2.0));
+            assert!(
+                along < 0.75 * across,
+                "seed {seed}: {along} along and {across} across"
+            );
+            // Along is the way with the least change of all.
+            for i in 0..12 {
+                let other = change(&rock, lean + 0.25 * PI * i as f32 / 12.0 + 0.1);
+                assert!(
+                    along <= other,
+                    "seed {seed}: {along} along and {other} at {i}"
+                );
+            }
+            // A step is a jump of more than 2 cm between two cells next to each other.
+            let steps = (0..ROWS * COLUMNS - 1)
+                .filter(|i| (rock.heights[*i + 1] - rock.heights[*i]).abs() > 20.0)
+                .count();
+            assert!(steps > 60, "seed {seed}: {steps} steps");
+        }
+    }
 
     #[test]
     fn every_seed_makes_a_pool() {
@@ -241,6 +358,7 @@ mod tests {
             .chain((0..40).map(|seed| (seed, Ground::Ledge)))
             .chain((0..40).map(|seed| (seed, Ground::Lava)))
             .chain((0..40).map(|seed| (seed, Ground::Granite)))
+            .chain((0..40).map(|seed| (seed, Ground::Slate)))
         {
             let rock = Rock::new(ground, seed);
             let share = |test: fn(f32) -> bool| {

@@ -7,7 +7,7 @@ export const PLACES = {
     at: "at the pond",
     /** Who measures, as the conditions name them. */
     gauge: "Montauk",
-    /** Others that the temperature of the water can be from, by what a reading calls them. */
+    /** Others that the temperature of the water or the waves can be from, by what a reading calls them. */
     stations: { 413413071270400: "Wickford Harbor" },
     airport: "Westerly airport",
     /** Where the wind comes from most often, in degrees, when nobody says. */
@@ -59,5 +59,24 @@ export const PLACES = {
     open: true,
     clear: 0.6,
     ground: 3,
+  },
+  porthleven: {
+    zone: "Europe/London",
+    /** The language that has a name for the time there in summer. */
+    speaks: "en-GB",
+    at: "on the coast",
+    gauge: "Newlyn",
+    // The gauge has no thermometer.
+    water: "Porthleven buoy",
+    stations: { 75: "Penzance buoy" },
+    airport: "Culdrose airfield",
+    buoy: "Porthleven buoy",
+    wind: 240,
+    waves: 245,
+    open: true,
+    clear: 1,
+    ground: 4,
+    /** The angle that the layers of the slate run at, as in src/rock.rs. */
+    lean: 0.682,
   },
 };

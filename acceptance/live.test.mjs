@@ -538,12 +538,20 @@ test("threeway, bells, tidepool, unplugged, and split brain serve their pages an
     await expectStatus(resp, 200, file);
     assert.equal(resp.headers.get("content-type"), kind);
   }
-  for (const [place, name] of [["monterey", "Monterey"], ["oahu", "Oahu"], ["bar-harbor", "Bar Harbor"]]) {
+  for (const [place, name] of [
+    ["monterey", "Monterey"],
+    ["oahu", "Oahu"],
+    ["bar-harbor", "Bar Harbor"],
+    ["porthleven", "Porthleven"],
+  ]) {
     const path = `/tidepool/${place}`;
     expectRedirect(await c.get(path), `${path}/`, path);
     const other = await expectStatus(await c.get(`${path}/`), 200, place);
     assert.ok(other.includes(`<title>${name} tide pool</title>`), place);
     assert.ok(other.includes("About this pool"), place);
+    // Who measures there asks for it.
+    const credit = /from the National Network of Regional Coastal\s+Monitoring Programmes/;
+    assert.equal(credit.test(other), place === "porthleven", place);
   }
   // Each script that the page asks for.
   const app = await expectStatus(await c.get("/tidepool/app.js"), 200, "app.js");
@@ -569,7 +577,7 @@ test("tick, komino, and tidepool can be installed", async () => {
   const c = new Client();
   await installs(c, "/tick", "/tick/static/manifest.webmanifest", "/tick");
   await installs(c, "/komino", "/komino/static/manifest.webmanifest", "/komino");
-  for (const place of ["", "monterey/", "oahu/", "bar-harbor/"]) {
+  for (const place of ["", "monterey/", "oahu/", "bar-harbor/", "porthleven/"]) {
     await installs(c, `/tidepool/${place}`, "/tidepool/manifest.webmanifest", "/tidepool/");
   }
 });
@@ -632,7 +640,8 @@ test("drift has its bottles at sea, and reads only", async (t) => {
   assert.ok(bottles.length >= 100, `${bottles.length} bottles`);
   for (const b of bottles) {
     assert.ok(Math.abs(b.lat) <= 90 && Math.abs(b.lon) <= 180, `bottle ${b.id}`);
-    assert.ok(b.tail.length >= 1);
+    // The tail is of the last 30 days, and many have been ashore for longer.
+    if (b.state === "sea") assert.ok(b.tail.length >= 1, `bottle ${b.id} has no tail`);
   }
   const one = JSON.parse(await expectStatus(await c.get(`/drift/api/bottles/${bottles[0].id}`), 200, "bottle"));
   assert.equal(one.id, bottles[0].id);
@@ -667,7 +676,7 @@ test("tidepool has a reading for this hour, and rules for its animals", async (t
   }
   await expectStatus(await inputs(0, hour), 400, "every reading at once");
 
-  for (const [place, least] of [["monterey", 2], ["oahu", 3], ["bar-harbor", 4]]) {
+  for (const [place, least] of [["monterey", 2], ["oahu", 3], ["bar-harbor", 4], ["porthleven", 8]]) {
     const span = `from=${hour - 6 * 3600}&to=${hour + 3 * 3600}`;
     const there = await c.json("GET", `/tidepool/api/inputs?place=${place}&${span}`);
     for (const { from, needs } of there.readings) assert.ok(from % 3600 === 0 && needs >= least, place);
@@ -679,7 +688,7 @@ test("each pool of tidepool goes on from the last new moon", async (t) => {
   const { load } = await import("../static/tidepool/sim.js");
   const wasm = await (await c.get("/tidepool/tidepool.wasm")).arrayBuffer();
   const now = Math.floor(Date.now() / 1000);
-  for (const place of ["quonnie", "monterey", "oahu", "bar-harbor"]) {
+  for (const place of ["quonnie", "monterey", "oahu", "bar-harbor", "porthleven"]) {
     const sim = await load(wasm, place);
     const { number, start } = sim.open(now);
     const answer = await c.get(`/tidepool/api/pool?place=${place}&from=${start}&to=${now + 4 * 3600}`);

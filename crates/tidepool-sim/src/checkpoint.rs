@@ -66,7 +66,7 @@ impl Checkpoint {
     /// else as a fresh one at the start of the chapter.
     pub fn first(place: &Place, chapter: &Chapter) -> Self {
         if chapter.moon == FIRST_MOON {
-            Self::made(place, chapter, Simulation::FIRST)
+            Self::made(place, chapter, place.began_by)
         } else {
             Self::fresh(place, chapter.start, Simulation::LATEST)
         }

@@ -106,13 +106,13 @@ export function surge(mm) {
 }
 
 /** All of it at a time, as rows of a name, words, and when and where that was measured. */
-export function conditions(rows, time, { gauge, stations, airport, buoy }) {
+export function conditions(rows, time, { gauge, water = gauge, stations, airport, buoy }) {
   const get = (name, at) => latest(rows, time, name, at);
   const all = [];
   const add = (name, found, words, source) =>
     found && all.push({ name, words: words(found.value), at: found.at, source });
   const { waterStation } = rows.findLast((r) => r.from <= time && r.water !== undefined) ?? {};
-  add("Water", get("water", "waterAt"), degrees, stations?.[waterStation] ?? gauge);
+  add("Water", get("water", "waterAt"), degrees, stations?.[waterStation] ?? water);
   add("Air", get("air", "weatherAt"), degrees, airport);
   const row = rows.findLast((r) => r.from <= time && r.wind !== undefined);
   const gusts = row?.gust > row?.wind ? `, gusts of ${miles(row.gust)}` : "";
@@ -120,7 +120,7 @@ export function conditions(rows, time, { gauge, stations, airport, buoy }) {
   add("Sky", get("sky", "weatherAt"), (value) => value, airport);
   add("Sea", get("surge", "seaAt"), surge, gauge);
   const sea = rows.findLast((r) => r.from <= time && r.waves !== undefined);
-  add("Waves", get("waves", "wavesAt"), (value) => waves(value, sea.wavesFrom), buoy);
+  add("Waves", get("waves", "wavesAt"), (value) => waves(value, sea.wavesFrom), stations?.[sea?.wavesStation] ?? buoy);
   return all;
 }
 

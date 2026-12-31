@@ -10,6 +10,8 @@ mod grazers;
 mod horseshoes;
 mod hunting;
 mod moving;
+#[cfg(test)]
+mod newcomers;
 mod octopus;
 mod slugs;
 mod stars;
@@ -219,7 +221,7 @@ impl World {
             return;
         }
         match a.kind() {
-            Weed | Barnacle | Mussel | Grass | Limu | Moss | Kelp | Crumb => {
+            Weed | Barnacle | Mussel | Grass | Limu | Moss | Kelp | Crumb | Coralweed | Fork => {
                 if weather.grows(&a) {
                     let (_, large) = weather.sizes(a.kind());
                     a.size += large / (20.0 * DAY as f32);
@@ -231,8 +233,12 @@ impl World {
                 };
             }
             Shell | Husk => {}
-            Anemone | Green | Cluster | Dahlia => self.anemone(&mut a, weather, log),
-            Periwinkle | Urchin | Turban | Nerite | Smooth | GreenUrchin => {
+            Anemone | Green | Cluster | Dahlia | Beadlet | Snakelocks => {
+                self.anemone(&mut a, weather, log);
+            }
+            Cushion => self.cushion(&mut a, weather, log),
+            Sucker => self.sucker(&mut a, weather, log),
+            Periwinkle | Urchin | Turban | Nerite | Smooth | GreenUrchin | Topshell => {
                 self.grazer(&mut a, weather, log);
             }
             Whelk | Star | Ochre | Drupe | Dogwhelk => self.slow_hunter(&mut a, weather, log),
@@ -247,7 +253,7 @@ impl World {
             Sandpiper | Oystercatcher | Turnstone => self.wader(&mut a, weather, log),
             Horseshoe if a.target != 0 => self.hold_on(&mut a),
             Horseshoe => self.horseshoe(&mut a, weather, log),
-            Sculpin | Gunnel => self.sculpin(&mut a, weather, log),
+            Sculpin | Gunnel | Shanny | Goby => self.sculpin(&mut a, weather, log),
             BloodStar => self.blood_star(&mut a, weather, log),
             Rose => self.rose(&mut a, weather, log),
             Octopus | Moray => self.octopus(&mut a, weather, log),

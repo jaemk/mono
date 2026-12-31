@@ -4,8 +4,30 @@
 use common::trace;
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Timestamp};
 use serde::{de::DeserializeOwned, Deserialize};
+use tidepool_sim::{place::PLACES, tide::Tide};
 
-use crate::Resources;
+use crate::{
+    britain::{Levels, Report},
+    Resources,
+};
+
+/// By who has its reports.
+#[derive(Debug)]
+pub(crate) enum Airport {
+    /// The National Weather Service.
+    Nws(&'static str),
+    /// The Aviation Weather Center, for those outside of America.
+    Awc(&'static str),
+}
+
+/// By who has its levels.
+#[derive(Debug)]
+pub(crate) enum Gauge {
+    /// NOAA, which also has the temperature of the water there and a prediction of the tide.
+    Noaa(&'static str),
+    /// The Environment Agency of England, which has levels alone.
+    Agency(&'static str),
+}
 
 /// By who has its data.
 #[derive(Debug)]
@@ -15,16 +37,20 @@ pub(crate) enum Buoy {
     /// The Northeastern Regional Association of Coastal Ocean Observing Systems, for those of the
     /// University of Maine. The NDBC has these too, but not which way their waves come from.
     Neracoos(&'static str),
+    /// The coastal monitoring programmes of England, whose buoys measure the water too.
+    Coastal(&'static str),
 }
 
-use Buoy::{Ndbc, Neracoos};
+use Airport::{Awc, Nws};
+use Buoy::{Coastal, Ndbc, Neracoos};
+use Gauge::{Agency, Noaa};
 
 #[derive(Debug)]
 pub struct Site {
     /// As in `PLACES` of tidepool-sim.
     pub key: &'static str,
-    airport: &'static str,
-    gauge: &'static str,
+    airport: Airport,
+    gauge: Gauge,
     /// A station of the Geological Survey for the temperature of the water, where that at the gauge
     /// is another one than in the pool. The gauge stands in when it is silent.
     pub(crate) thermometer: Option<&'static str>,
@@ -41,8 +67,8 @@ pub struct Site {
 /// sheltered, so it warms up and cools down as the pond does.
 pub static QUONNIE: Site = Site {
     key: "quonnie",
-    airport: "KWST",
-    gauge: "8510560",
+    airport: Nws("KWST"),
+    gauge: Noaa("8510560"),
     thermometer: Some("413413071270400"),
     buoys: &[],
     needs: 1,
@@ -52,8 +78,8 @@ pub static QUONNIE: Site = Site {
 /// buoy is over Monterey Canyon, 9 miles north, where the swell comes in from the open sea.
 pub static MONTEREY: Site = Site {
     key: "monterey",
-    airport: "KMRY",
-    gauge: "9413450",
+    airport: Nws("KMRY"),
+    gauge: Noaa("9413450"),
     thermometer: None,
     buoys: &[Ndbc("46236")],
     needs: 2,
@@ -63,8 +89,8 @@ pub static MONTEREY: Site = Site {
 /// is off Mokapu Point, about 7 miles north, in the open sea that the trade winds blow over.
 pub static OAHU: Site = Site {
     key: "oahu",
-    airport: "PHNG",
-    gauge: "1612480",
+    airport: Nws("PHNG"),
+    gauge: Noaa("1612480"),
     thermometer: None,
     buoys: &[Ndbc("51202")],
     needs: 3,
@@ -75,20 +101,38 @@ pub static OAHU: Site = Site {
 /// miles southwest, where the waves are much the same.
 pub static BAR_HARBOR: Site = Site {
     key: "bar-harbor",
-    airport: "KBHB",
-    gauge: "8413320",
+    airport: Nws("KBHB"),
+    gauge: Noaa("8413320"),
     thermometer: None,
     buoys: &[Neracoos("I01"), Neracoos("E01")],
     needs: 4,
 };
 
-pub static SITES: [&Site; 4] = [&QUONNIE, &MONTEREY, &OAHU, &BAR_HARBOR];
+/// The airfield at Culdrose is 3 miles east of the pool, and the gauge in Newlyn 10 miles west. The
+/// first buoy is a mile and a half off the pool. The other is off Penzance, in the shelter of the
+/// bay, where the waves are lower and the water is nearly as warm.
+pub static PORTHLEVEN: Site = Site {
+    key: "porthleven",
+    airport: Awc("EGDR"),
+    gauge: Agency("E72224-level-tidal_level-Mean-15_min-m"),
+    thermometer: None,
+    buoys: &[Coastal("107"), Coastal("75")],
+    needs: 8,
+};
+
+pub static SITES: [&Site; 5] = [&QUONNIE, &MONTEREY, &OAHU, &BAR_HARBOR, &PORTHLEVEN];
 
 /// What was measured before that says little about the present.
 const OLDEST: SignedDuration = SignedDuration::from_hours(3);
-/// How many of the gauge's levels, 6 minutes apart, are taken together. A single one is off by a
-/// few centimeters when there are waves.
+/// How many of the gauge's levels are taken together. A single one is off by a few centimeters when
+/// there are waves. Those of NOAA are 6 minutes apart, and those of the Environment Agency 15.
 const LEVELS: usize = 5;
+const AGENCY_LEVELS: usize = 3;
+
+/// Whether what was measured then says something about the present.
+pub(crate) fn is_fresh(at: Timestamp, now: Timestamp) -> bool {
+    at <= now && now.duration_since(at) < OLDEST
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Weather {
@@ -113,11 +157,11 @@ pub struct Water {
     pub at: Timestamp,
     /// 0.1 C
     pub degrees: i32,
-    /// None for the gauge of the place.
+    /// None where the water of the place is always measured, unless that is a thermometer's.
     pub station: Option<&'static str>,
 }
 
-/// In millimeters above mean lower low water.
+/// In millimeters above mean lower low water, or in England above chart datum.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sea {
     pub at: Timestamp,
@@ -182,16 +226,16 @@ fn whole(measure: &Option<Measure>, unit: &str, times: f64, range: (i32, i32)) -
 }
 
 /// The middle of what each word stands for, in eighths of the sky.
-fn covered(layers: &[Layer]) -> Option<i32> {
-    let share = |layer: &Layer| match layer.amount.as_str() {
-        "CLR" | "SKC" => Some(0),
+pub(crate) fn covered<'a>(amounts: impl IntoIterator<Item = &'a str>) -> Option<i32> {
+    let share = |amount| match amount {
+        "CLR" | "SKC" | "NCD" | "NSC" | "CAVOK" => Some(0),
         "FEW" => Some(19),
         "SCT" => Some(44),
         "BKN" => Some(75),
-        "OVC" | "VV" => Some(100),
+        "OVC" | "VV" | "OVX" => Some(100),
         _ => None,
     };
-    layers.iter().filter_map(share).max()
+    amounts.into_iter().filter_map(share).max()
 }
 
 /// How fast the wind is, how fast its gusts are, and where it comes from.
@@ -236,33 +280,44 @@ fn wind_of(o: &Observation) -> Option<Wind> {
     }
 }
 
-/// The latest of each, as one of them can be missing from an observation.
-fn weather_of(all: Observations, now: Timestamp) -> Option<Weather> {
-    let mut all: Vec<Observation> = all.features.into_iter().map(|f| f.properties).collect();
-    all.retain(|o| o.timestamp <= now && now.duration_since(o.timestamp) < OLDEST);
-    all.sort_by_key(|o| std::cmp::Reverse(o.timestamp));
-    let air = |o: &Observation| whole(&o.temperature, "degC", 10.0, (-500, 500));
-    let main = all
-        .iter()
-        .find(|o| wind_of(o).is_some() || air(o).is_some())?;
-    let sky = |o: &Observation| o.text_description.clone().filter(|text| !text.is_empty());
-    let wind = all.iter().find_map(wind_of);
+impl Observations {
+    fn read(self) -> Vec<Weather> {
+        let read = |Feature { properties: o }: Feature| {
+            let wind = wind_of(&o);
+            let layers = o.cloud_layers.iter().flatten();
+            Weather {
+                at: o.timestamp,
+                air: whole(&o.temperature, "degC", 10.0, (-500, 500)),
+                wind: wind.map(|(speed, ..)| speed),
+                gust: wind.and_then(|(_, gust, _)| gust),
+                wind_from: wind.and_then(|(.., from)| from),
+                cloud: covered(layers.map(|layer| layer.amount.as_str())),
+                humidity: whole(&o.relative_humidity, "percent", 1.0, (0, 100)),
+                pressure: whole(&o.sea_level_pressure, "Pa", 0.1, (8500, 11000)),
+                sky: o.text_description.filter(|text| !text.is_empty()),
+            }
+        };
+        self.features.into_iter().map(read).collect()
+    }
+}
+
+/// The latest of each, as one of them can be missing from a report.
+fn latest_of(mut all: Vec<Weather>, now: Timestamp) -> Option<Weather> {
+    all.retain(|w| is_fresh(w.at, now));
+    all.sort_by_key(|w| std::cmp::Reverse(w.at));
+    let main = all.iter().find(|w| w.wind.is_some() || w.air.is_some())?;
+    // The gusts and the direction are those of the same report as the wind.
+    let wind = all.iter().find(|w| w.wind.is_some());
     Some(Weather {
-        at: main.timestamp,
-        sky: all.iter().find_map(sky),
-        air: all.iter().find_map(air),
-        wind: wind.map(|(speed, ..)| speed),
-        gust: wind.and_then(|(_, gust, _)| gust),
-        wind_from: wind.and_then(|(.., from)| from),
-        cloud: all
-            .iter()
-            .find_map(|o| covered(o.cloud_layers.as_deref().unwrap_or_default())),
-        humidity: all
-            .iter()
-            .find_map(|o| whole(&o.relative_humidity, "percent", 1.0, (0, 100))),
-        pressure: all
-            .iter()
-            .find_map(|o| whole(&o.sea_level_pressure, "Pa", 0.1, (8500, 11000))),
+        at: main.at,
+        sky: all.iter().find_map(|w| w.sky.clone()),
+        air: all.iter().find_map(|w| w.air),
+        wind: wind.and_then(|w| w.wind),
+        gust: wind.and_then(|w| w.gust),
+        wind_from: wind.and_then(|w| w.wind_from),
+        cloud: all.iter().find_map(|w| w.cloud),
+        humidity: all.iter().find_map(|w| w.humidity),
+        pressure: all.iter().find_map(|w| w.pressure),
     })
 }
 
@@ -291,8 +346,7 @@ impl Series {
             let at = time.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
             let value = (point.v.parse::<f64>().ok()? * times).round();
             let fits = value >= range.0.into() && value <= range.1.into();
-            let fresh = at <= now && now.duration_since(at) < OLDEST;
-            (fits && fresh).then_some((at, value as i32))
+            (fits && is_fresh(at, now)).then_some((at, value as i32))
         };
         let mut all: Vec<_> = self.data.iter().filter_map(read).collect();
         all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
@@ -304,14 +358,21 @@ impl Series {
 fn sea_of(levels: &Series, predictions: &Series, now: Timestamp) -> Option<Sea> {
     let range = (-5000, 10_000);
     let predicted = predictions.latest(1000.0, range, now);
+    let levels = levels.latest(1000.0, range, now);
+    let tide = |at| Some(predicted.iter().find(|(t, _)| *t == at)?.1);
+    compared(levels, tide, LEVELS)
+}
+
+/// The latest level, with how far it is from the `tide` taken as the mean of the last `count`.
+fn compared(
+    levels: Vec<(Timestamp, i32)>,
+    tide: impl Fn(Timestamp) -> Option<i32>,
+    count: usize,
+) -> Option<Sea> {
     let both: Vec<(Timestamp, i32, i32)> = levels
-        .latest(1000.0, range, now)
         .into_iter()
-        .filter_map(|(at, level)| {
-            let (_, tide) = predicted.iter().find(|(t, _)| *t == at)?;
-            Some((at, level, *tide))
-        })
-        .take(LEVELS)
+        .filter_map(|(at, level)| Some((at, level, tide(at)?)))
+        .take(count)
         .collect();
     let (at, _, predicted) = *both.first()?;
     let above: i32 = both.iter().map(|(_, level, tide)| level - tide).sum();
@@ -349,10 +410,9 @@ fn degrees_of(all: Latest, now: Timestamp) -> Option<(Timestamp, i32)> {
     let read = |Measured { properties }: Measured| {
         let at = properties.time;
         let degrees: f64 = properties.value?.parse().ok()?;
-        let fresh = at <= now && now.duration_since(at) < OLDEST;
         let fits = (-5.0..=40.0).contains(&degrees)
             && properties.unit_of_measure.as_deref() == Some("degC");
-        (fresh && fits).then(|| (at, (degrees * 10.0).round() as i32))
+        (is_fresh(at, now) && fits).then(|| (at, (degrees * 10.0).round() as i32))
     };
     all.features.into_iter().filter_map(read).max()
 }
@@ -368,20 +428,27 @@ pub struct Waves {
     pub height: i32,
     /// Degrees.
     pub from: Option<i32>,
+    /// None for the first buoy of the place.
+    pub station: Option<&'static str>,
 }
 
 impl Waves {
     /// `height` in meters. Nothing when it is old or could not be right.
-    fn new(at: Timestamp, height: f64, from: Option<f64>, now: Timestamp) -> Option<Self> {
+    pub(crate) fn new(
+        at: Timestamp,
+        height: f64,
+        from: Option<f64>,
+        now: Timestamp,
+    ) -> Option<Self> {
         let height = (height * 100.0).round();
-        let fresh = at <= now && now.duration_since(at) < OLDEST;
-        (fresh && (0.0..=2500.0).contains(&height)).then(|| Self {
+        (is_fresh(at, now) && (0.0..=2500.0).contains(&height)).then(|| Self {
             at,
             height: height as i32,
             from: from
                 .map(f64::round)
                 .filter(|from| (0.0..=360.0).contains(from))
                 .map(|from| from as i32),
+            station: None,
         })
     }
 }
@@ -443,21 +510,35 @@ impl Resources {
             .ok()
     }
 
-    async fn series(&self, site: &Site, product: &str) -> Option<Series> {
+    async fn series(&self, gauge: &str, product: &str) -> Option<Series> {
         let url = format!(
-            "{}?station={}&product={product}&range=3&datum=MLLW&units=metric\
+            "{}?station={gauge}&product={product}&range=3&datum=MLLW&units=metric\
              &time_zone=gmt&format=json",
-            self.config.gauge_url, site.gauge
+            self.config.gauge_url
         );
         self.fetch(&url).await
     }
 
     pub async fn weather(&self, site: &Site, now: Timestamp) -> Option<Weather> {
-        let url = format!(
-            "{}/stations/{}/observations?limit=12",
-            self.config.weather_url, site.airport
-        );
-        weather_of(self.fetch(&url).await?, now)
+        let all = match site.airport {
+            Nws(airport) => {
+                let url = format!(
+                    "{}/stations/{airport}/observations?limit=12",
+                    self.config.weather_url
+                );
+                self.fetch::<Observations>(&url).await?.read()
+            }
+            Awc(airport) => {
+                let url = format!(
+                    "{}?ids={airport}&format=json&hours={}",
+                    self.config.metar_url,
+                    OLDEST.as_hours()
+                );
+                let all: Vec<Report> = self.fetch(&url).await?;
+                all.into_iter().filter_map(Report::read).collect()
+            }
+        };
+        latest_of(all, now)
     }
 
     async fn thermometer(&self, station: &str, now: Timestamp) -> Option<(Timestamp, i32)> {
@@ -480,7 +561,10 @@ impl Resources {
                 });
             }
         }
-        let all = self.series(site, "water_temperature").await?;
+        let Noaa(gauge) = site.gauge else {
+            return self.water_at_buoys(site, now).await;
+        };
+        let all = self.series(gauge, "water_temperature").await?;
         let (at, degrees) = *all.latest(10.0, (-50, 400), now).first()?;
         Some(Water {
             at,
@@ -489,12 +573,48 @@ impl Resources {
         })
     }
 
+    /// From the first buoy that has any.
+    async fn water_at_buoys(&self, site: &Site, now: Timestamp) -> Option<Water> {
+        for (i, buoy) in site.buoys.iter().enumerate() {
+            let Coastal(station) = buoy else { continue };
+            let record = self.record(station).await;
+            if let Some((at, degrees)) = record.and_then(|record| record.water(now)) {
+                return Some(Water {
+                    at,
+                    degrees,
+                    station: (i > 0).then_some(*station),
+                });
+            }
+        }
+        None
+    }
+
     pub async fn sea(&self, site: &Site, now: Timestamp) -> Option<Sea> {
-        let (levels, predictions) = tokio::join!(
-            self.series(site, "water_level"),
-            self.series(site, "predictions")
-        );
-        sea_of(&levels?, &predictions?, now)
+        match site.gauge {
+            Noaa(gauge) => {
+                let (levels, predictions) = tokio::join!(
+                    self.series(gauge, "water_level"),
+                    self.series(gauge, "predictions")
+                );
+                sea_of(&levels?, &predictions?, now)
+            }
+            Agency(gauge) => {
+                // Three hours of levels. Asking for those since a time takes them ten times as long.
+                let url = format!(
+                    "{}/id/measures/{gauge}/readings?_sorted&_limit=12",
+                    self.config.agency_url
+                );
+                let levels: Levels = self.fetch(&url).await?;
+                // Nobody gives away a prediction, so it is the tide that the pool goes by.
+                let place = PLACES.into_iter().find(|place| place.key == site.key)?;
+                let tide = Tide::outside(place, now.as_second() as f64);
+                let predicted = |at: Timestamp| {
+                    let level = tide.at(at.as_second() as f64);
+                    Some((level * 1000.0).round() as i32)
+                };
+                compared(levels.latest(now), predicted, AGENCY_LEVELS)
+            }
+        }
     }
 
     async fn text(&self, url: &str) -> Option<String> {
@@ -510,11 +630,12 @@ impl Resources {
 
     /// From the first buoy that has any. Nothing where the sea does not get in.
     pub async fn waves(&self, site: &Site, now: Timestamp) -> Option<Waves> {
-        for buoy in site.buoys {
-            let waves = match buoy {
+        for (i, buoy) in site.buoys.iter().enumerate() {
+            let (station, waves) = match buoy {
                 Ndbc(station) => {
                     let url = format!("{}/{station}.txt", self.config.buoy_url);
-                    self.text(&url).await.and_then(|t| waves_of(&t, now))
+                    let table = self.text(&url).await;
+                    (station, table.and_then(|table| waves_of(&table, now)))
                 }
                 Neracoos(station) => {
                     // It answers with 404 when there is nothing since then.
@@ -524,11 +645,17 @@ impl Resources {
                         self.config.neracoos_url,
                         (now - OLDEST).strftime("%Y-%m-%dT%H:%M:%SZ")
                     );
-                    self.text(&url).await.and_then(|t| waves_in(&t, now))
+                    let lines = self.text(&url).await;
+                    (station, lines.and_then(|lines| waves_in(&lines, now)))
+                }
+                Coastal(station) => {
+                    let record = self.record(station).await;
+                    (station, record.and_then(|record| record.waves(now)))
                 }
             };
-            if waves.is_some() {
-                return waves;
+            if let Some(waves) = waves {
+                let station = (i > 0).then_some(*station);
+                return Some(Waves { station, ..waves });
             }
         }
         None
@@ -559,7 +686,8 @@ mod tests {
     }
 
     fn weather(features: Vec<Value>) -> Option<Weather> {
-        weather_of(from_value(json!({ "features": features })).unwrap(), now())
+        let all: Observations = from_value(json!({ "features": features })).unwrap();
+        latest_of(all.read(), now())
     }
 
     #[test]
@@ -733,5 +861,18 @@ UTC,m,degree
         assert_eq!(sea_of(&levels, &Series::default(), now()), None);
         let none: Series = from_value(json!({ "error": { "message": "No data" } })).unwrap();
         assert_eq!(sea_of(&none, &tide, now()), None);
+    }
+
+    /// How far it is from the tide is the mean of the last few.
+    #[test]
+    fn the_sea_is_compared_with_a_tide_that_is_worked_out() {
+        let at = |minutes| now() - SignedDuration::from_mins(minutes);
+        let levels = vec![(at(5), 3300), (at(20), 3500), (at(35), 9000)];
+        // It falls by a millimeter in a second: 3,300 and 4,200 at the first two.
+        let tide = |t: Timestamp| Some(3000 + now().duration_since(t).as_secs() as i32);
+        let sea = compared(levels, tide, 2).unwrap();
+        assert_eq!((sea.at, sea.predicted), (at(5), 3300));
+        assert_eq!(sea.level, 3300 - 350);
+        assert_eq!(compared(vec![], tide, 2), None);
     }
 }

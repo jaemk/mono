@@ -1,8 +1,9 @@
 //! Sea stars, and the snails that hunt.
 
-use super::{HOUR, Weather, World, hunting::Chase};
+use super::{DAY, HOUR, Weather, World, event, hunting::Chase, nearest};
 use crate::animal::{Animal, Doing, Kind};
-use crate::log::Event;
+use crate::log::{Event, What};
+use crate::math::turn;
 
 use Doing::*;
 use Kind::*;
@@ -16,14 +17,18 @@ impl World {
         let speed = if star { 18.0 } else { 6.5 };
         if a.doing == Eat {
             if self.minute >= a.until {
+                let prey = self.find(a.target).map(|j| self.animals[j].kind());
                 self.finish_eating(a, weather, log);
                 a.doing = Rest;
-                a.until = self.minute
-                    + if star {
-                        self.rng.minutes(8 * HOUR, 26 * HOUR)
-                    } else {
-                        self.rng.minutes(4 * HOUR, 14 * HOUR)
-                    };
+                let hours = match (star, prey) {
+                    (true, _) => (8, 26),
+                    (false, Some(Mussel)) => weather.place.drilling.after_mussel,
+                    (false, _) => weather.place.drilling.after,
+                };
+                a.until = self.minute + self.rng.minutes(hours.0 * HOUR, hours.1 * HOUR);
+                if !star && weather.place.drilling.through_tides {
+                    a.shy = a.until;
+                }
             }
             return;
         }
@@ -36,6 +41,10 @@ impl World {
             a.until = self.minute + 1;
             return;
         }
+        if self.minute < a.shy {
+            a.doing = Rest;
+            return;
+        }
         match a.doing {
             Leave => return self.leave(a, weather, speed * 2.0, log),
             Seek => match self.chase(a, weather, speed) {
@@ -44,7 +53,7 @@ impl World {
                     let hours = match (star, prey) {
                         (true, Some(Mussel)) => (5, 9),
                         (true, _) => (3, 6),
-                        (false, Some(Mussel)) => (28, 48),
+                        (false, Some(Mussel)) => weather.place.drilling.mussel,
                         (false, _) => (5, 10),
                     };
                     let minutes = self.rng.minutes(hours.0 * HOUR, hours.1 * HOUR);
@@ -73,7 +82,8 @@ impl World {
             a.target = self.pick(a, weather, |prey| {
                 let far = prey.at.dist(a.at);
                 match prey.kind() {
-                    Mussel => far * if star { 1.0 } else { 2.2 },
+                    Mussel if star => far,
+                    Mussel => far * weather.place.drilling.farther,
                     Barnacle if !star => far,
                     Barnacle | Turban if ochre => far * 2.2,
                     Chiton if ochre => far * 3.0,
@@ -93,6 +103,42 @@ impl World {
         }
         a.doing = if self.rng.chance(0.5) { Wander } else { Rest };
         a.until = self.minute + self.rng.minutes(30, 3 * HOUR);
+    }
+
+    /// A cushion star hides in a nook by day, and comes out slowly at night to graze the film on
+    /// the rock. It stays where there is water.
+    pub(super) fn cushion(&mut self, a: &mut Animal, weather: &Weather, log: &mut Vec<Event>) {
+        if a.food <= 0.0 && self.rng.chance(1.0 / DAY as f32) {
+            a.gone = true;
+            log.push(event(self.minute, What::Starved, Some(a.who), None, a.at));
+            return;
+        }
+        let out = weather.dark() && self.minute >= a.shy && weather.depth(a.at) > 20.0;
+        if !out {
+            // It goes to the nook that is nearest, and stays.
+            let nook = nearest(weather.rock.nooks.iter().copied(), a.at);
+            if a.at.dist(nook) < 10.0 {
+                a.doing = Hide;
+            } else {
+                a.doing = Wander;
+                if !self.go_to(a, weather, nook, 7.0) {
+                    self.wander(a, weather, 4.0);
+                }
+            }
+            return;
+        }
+        a.doing = Graze;
+        let before = a.at;
+        let heading = self.greener(a);
+        if !self.steer(a, weather, heading, weather.speed(Cushion, 4.0))
+            || weather.depth(a.at) < 20.0
+        {
+            a.at = before;
+            a.heading = turn(0.0, a.heading + self.rng.range(1.5, 4.5));
+        }
+        let eaten = self.mow(a.at, 0, 40);
+        a.food = (a.food + eaten * 0.01).min(1.0);
+        a.size = weather.grown(a, a.size + eaten * 0.0004);
     }
 
     /// Blood stars take specks of food off sponges, for hours, and then go on to the next one.

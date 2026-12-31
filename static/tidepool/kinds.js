@@ -58,7 +58,28 @@ export const ABOUT = {
   bloodstar: "Blood stars eat small specks of food. The mothers stay with their eggs until they hatch.",
   lobster: "Lobsters taste with their feet and smell with their antennae. They have teeth in their stomach that grind up food.",
   gunnel: "Rock gunnels are long, slippery fish. At low tide they stay under wet stones and wait for the water to come back.",
+  coralweed: "Coral weed is a red seaweed that's stiff because its stems are full of lime. In strong sunlight it turns white.",
+  fork: "Tuning fork weed splits in two again and again as it grows. In Britain it's mostly found in the southwest.",
+  beadlet: "Beadlet anemones fight over space with the stinging blue beads under their tentacles. The loser crawls away.",
+  snakelocks: "Algae live in the tentacles and make food from sunlight, so these anemones settle in the brightest pools.",
+  topshell: "Topshells scrape algae off the rock. The point of the shell wears down over time, and the shiny layer shows.",
+  cushion: "Young cushion stars are male, and they turn female as they get older. They come out at night to eat.",
+  shanny: "Shannies can survive out of the water under wet seaweed. They can find their way back to the same hiding place.",
+  goby: "Rock gobies often stay in the same pool for months. They eat worms, small crabs, and other small animals.",
+  sucker: "Cornish suckers cling to the underside of stones with a suction cup on their belly. One parent guards the eggs.",
 };
+
+/** What is said at one place in place of that, where the kind has another name or another history. */
+export const ELSEWHERE = {
+  porthleven: {
+    crab: "Shore crabs are from Europe. Ships have carried them as far as America and Australia, where they're a pest.",
+    shrimp: "Prawns are almost clear. They eat crumbs, and they can shoot backward by flicking their tail.",
+    turnstone: "Turnstones flip over stones to look for food. Most of them spend the winter here and nest in the Arctic.",
+    dogwhelk: "Dogwhelks are snails that drill into barnacles and mussels to eat them, which can take days.",
+  },
+};
+
+export const aboutOf = (kind, place) => ELSEWHERE[place]?.[kind] ?? ABOUT[kind];
 
 /** How large something is, from millimeters. */
 export function sizeOf(mm) {

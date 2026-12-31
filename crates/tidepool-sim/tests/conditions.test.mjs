@@ -59,6 +59,18 @@ test("waves come from a buoy on the open coast, and from the wind in the pond", 
   assert.equal(conditions(rows, 2 * HOUR, PLACES["bar-harbor"]).at(-1).source, "Gulf of Maine buoy");
 });
 
+test("in Porthleven a buoy measures the water too, and another one stands in", () => {
+  const { porthleven } = PLACES;
+  const row = { from: 0, water: 108, waterAt: 5, waves: 210, wavesFrom: 240, wavesAt: 9, surge: 40, seaAt: 7 };
+  const sources = (more) => conditions([{ ...row, ...more }], 1, porthleven).map((c) => [c.name, c.source]);
+  assert.deepEqual(sources({}), [["Water", "Porthleven buoy"], ["Sea", "Newlyn"], ["Waves", "Porthleven buoy"]]);
+  assert.deepEqual(sources({ waterStation: "75", wavesStation: "75" }), [
+    ["Water", "Penzance buoy"],
+    ["Sea", "Newlyn"],
+    ["Waves", "Penzance buoy"],
+  ]);
+});
+
 test("the next hour is asked for in the last minute of this one", () => {
   for (const random of [0, 0.5, 0.999]) {
     const early = nextAsk(100 * HOUR, random);

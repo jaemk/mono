@@ -1,5 +1,6 @@
 use crate::math::V2;
 use crate::names::NAMES;
+use crate::place::Place;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -71,11 +72,26 @@ pub enum Kind {
     BloodStar,
     Lobster,
     Gunnel,
+    /// From here on, those of Porthleven. Pink coral weed, and tuning fork weed.
+    Coralweed,
+    Fork,
+    /// Beadlet and snakelocks anemones.
+    Beadlet,
+    Snakelocks,
+    /// Purple topshells.
+    Topshell,
+    /// Cushion stars.
+    Cushion,
+    Shanny,
+    /// Rock gobies.
+    Goby,
+    /// Cornish suckers.
+    Sucker,
 }
 
 use Kind::*;
 
-pub const KINDS: [Kind; 57] = [
+pub const KINDS: [Kind; 66] = [
     Weed,
     Barnacle,
     Mussel,
@@ -133,12 +149,29 @@ pub const KINDS: [Kind; 57] = [
     BloodStar,
     Lobster,
     Gunnel,
+    Coralweed,
+    Fork,
+    Beadlet,
+    Snakelocks,
+    Topshell,
+    Cushion,
+    Shanny,
+    Goby,
+    Sucker,
 ];
 
 impl Kind {
     /// What it is called in rules, in lowercase.
     pub fn key(self) -> String {
         format!("{self:?}").to_lowercase()
+    }
+
+    /// What a place calls it, which is `word` unless the place has its own.
+    pub fn word_in(self, place: &Place) -> &'static str {
+        match place.words.iter().find(|(kind, _)| *kind == self) {
+            Some((_, word)) => word,
+            None => self.word(),
+        }
     }
 
     pub fn word(self) -> &'static str {
@@ -200,6 +233,15 @@ impl Kind {
             BloodStar => "blood star",
             Lobster => "lobster",
             Gunnel => "rock gunnel",
+            Coralweed => "coral weed",
+            Fork => "tuning fork weed",
+            Beadlet => "beadlet anemone",
+            Snakelocks => "snakelocks anemone",
+            Topshell => "purple topshell",
+            Cushion => "cushion star",
+            Shanny => "shanny",
+            Goby => "rock goby",
+            Sucker => "Cornish sucker",
         }
     }
 
@@ -246,10 +288,18 @@ impl Kind {
                 | BloodStar
                 | Lobster
                 | Gunnel
+                | Beadlet
+                | Snakelocks
+                | Topshell
+                | Cushion
+                | Shanny
+                | Goby
+                | Sucker
         )
     }
 
-    /// Kinds that die when the water leaves them behind.
+    /// Kinds that die when the water leaves them behind. A shanny, a cushion star, and a sucker
+    /// don't: they wait for the tide under weed or in a nook.
     pub fn needs_water(self) -> bool {
         matches!(
             self,
@@ -276,6 +326,7 @@ impl Kind {
                 | BloodStar
                 | Lobster
                 | Gunnel
+                | Goby
         )
     }
 
@@ -298,6 +349,10 @@ impl Kind {
                 | Kelp
                 | Crumb
                 | Dahlia
+                | Coralweed
+                | Fork
+                | Beadlet
+                | Snakelocks
         )
     }
 
@@ -321,8 +376,10 @@ impl Kind {
         matches!(
             self,
             Star | Ochre | BloodStar | Whelk | Drupe | Dogwhelk | Hermit | Rose
-        ) || matches!(self, Fish | Lumpfish | Sculpin | Gunnel | Blenny | Tang)
-            || self.is_crab()
+        ) || matches!(
+            self,
+            Fish | Lumpfish | Sculpin | Gunnel | Blenny | Tang | Shanny | Goby | Sucker
+        ) || self.is_crab()
     }
 
     /// Rare enough to be news.
@@ -330,7 +387,7 @@ impl Kind {
         self.is_bird()
             || matches!(
                 self,
-                Lumpfish | Horseshoe | Rose | Octopus | Moray | Lobster
+                Lumpfish | Horseshoe | Rose | Octopus | Moray | Lobster | Sucker
             )
     }
 
@@ -379,7 +436,15 @@ impl Who {
 
     /// "Grommet the hermit crab", or "a mussel".
     pub fn full(self) -> String {
-        let word = self.kind.word();
+        self.full_with(self.kind.word())
+    }
+
+    /// The same by the words of a place.
+    pub fn full_in(self, place: &Place) -> String {
+        self.full_with(self.kind.word_in(place))
+    }
+
+    fn full_with(self, word: &str) -> String {
         match self.name() {
             Some(name) => format!("{name} the {word}"),
             None if word.starts_with(['a', 'e', 'i', 'o', 'u', 'A']) => format!("an {word}"),

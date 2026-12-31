@@ -294,7 +294,11 @@ impl Resources {
                 Missing::State(_) => query,
                 // It goes on by the simulation there was.
                 Missing::Row(_) => query
-                    .bind(before.as_ref().map_or(1, |entry| entry.simulation))
+                    .bind(
+                        before
+                            .as_ref()
+                            .map_or(place.began_by.number() as i32, |entry| entry.simulation),
+                    )
                     .bind(
                         before
                             .as_ref()

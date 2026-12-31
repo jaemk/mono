@@ -1,8 +1,8 @@
 # tidepool-sim
 
 Simulated tide pools in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, in Pacific Grove
-on Monterey Bay, California, at Makapuu on Oahu, Hawaii, and at Otter Point near Bar Harbor, Maine, for
-the browser and the terminal.
+on Monterey Bay, California, at Makapuu on Oahu, Hawaii, at Otter Point near Bar Harbor, Maine, and at
+Porthleven in Cornwall, England, for the browser and the terminal.
 
 Everyone who looks sees the same animals doing the same things, without a server that moves
 them: the pool is computed, minute by minute, from the last checkpoint, the clock, and what was
@@ -88,6 +88,28 @@ cargo run -rp tidepool-sim -- --place monterey  # another pool, with any of thes
   and hides in a hole by day. Lumpfish come from late May to early November, and sea slugs and purple
   sandpipers in the months between. In winter dogwhelks gather in crevices, and all rock gunnels and
   lobsters and most hermit crabs, crabs, and shrimp are in deeper water.
+
+## What is real in Porthleven
+
+- The tide, from constituents fitted to two years of levels from the gauge at Newlyn, 10 miles to the
+  west, in meters above chart datum. `tests/newlyn-2026-12.txt` has the hourly levels of December 2026,
+  and a test in `src/tide.rs` compares the two. The range is up to about 5 m.
+- The weather from Culdrose airfield, 3 miles east, and the height of the sea from the gauge in Newlyn.
+- The waves and the temperature of the water, from a buoy a mile and a half off Porthleven, or from one
+  off Penzance while that one is silent.
+- The rock is slate, whose layers stand on edge and run across the pool in ridges and gullies
+  (`Ground::Slate`), with veins of white quartz.
+- The animals are those of rock pools in Cornwall: beadlet and snakelocks anemones, purple topshells,
+  limpets, dogwhelks, barnacles, mussels, cushion stars, shore crabs, hermit crabs, prawns, shannies,
+  rock gobies, and now and then a Cornish sucker, with coral weed, tuning fork weed, and turnstones.
+- Beadlet anemones wander, and some fight where they meet. The smaller one crawls away. Snakelocks
+  anemones settle where the water stays, as they can't pull in their tentacles, and a large one may
+  split in two in spring. A shanny waits for the tide in a crevice, and feeds on barnacles as it
+  comes in. Dogwhelks rest for days after a meal.
+- The sea is at 9 to 18 degrees through the year, so all of them stay for the winter.
+- `spec/side-projects.md` says what each of this is from, and what is a guess.
+- It is the same species of crab and nearly the same shrimp as in Quonnie, by the names they have
+  there: `Kind::word_in` and `Event::text_in` say "shore crab" and "prawn".
 
 ## What is not
 
@@ -183,8 +205,8 @@ stops.
 2. Add it at the end of `PLACES` in `src/place.rs`, its new animals at the end of `KINDS`, and its numbers
    to `Rules::first`. Raise `VERSION`.
 3. Draw the new animals, say something about each in `static/tidepool/kinds.js`, and add the place to
-   `places.js` and `sim.js`, with an `index.html` of its own. What `kinds.js` says of an animal has to be
-   true of every place it lives in.
+   `places.js` and `sim.js`, with an `index.html` of its own. What `ABOUT` in `kinds.js` says of an animal
+   has to be true of every place it lives in, but for those that `ELSEWHERE` has another text for.
 4. Say who measures there in `SITES` of `crates/tidepool/src/sources.rs`, and add its key to the table
    `places` in a migration.
 
@@ -201,7 +223,7 @@ pins for the new place.
 - `src/pool.rs` goes from checkpoint to checkpoint, and keeps a copy of the world every 6 hours, to go back to.
 - `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
   animals on a canvas that it takes as a texture. Those of Monterey are in `coast.js`, those of Oahu
-  in `reef.js`, and those of Bar Harbor in `maine.js`.
+  in `reef.js`, those of Bar Harbor in `maine.js`, and those of Porthleven in `cornwall.js`.
 
 The same moment has to come out the same everywhere, so nothing in there may depend on the
 platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.

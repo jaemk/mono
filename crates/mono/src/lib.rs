@@ -239,6 +239,10 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
             "/tidepool/bar-harbor",
             get(|| async { Redirect::permanent("/tidepool/bar-harbor/") }),
         )
+        .route(
+            "/tidepool/porthleven",
+            get(|| async { Redirect::permanent("/tidepool/porthleven/") }),
+        )
         .merge(pages("strata", strata::service::without_sign_in()))
         .merge(pages("unplugged", unplugged_files()))
         .merge(pages("split-brain", split_brain_files()));

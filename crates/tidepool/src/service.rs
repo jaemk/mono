@@ -6,7 +6,7 @@ use axum::{
 use std::{sync::Arc, time::Duration};
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
-use crate::{checkpoints, readings, Config, Resources, State};
+use crate::{britain::Coastal, checkpoints, readings, Config, Resources, State};
 
 /// The page. Its simulation is built from `crates/tidepool-sim` by `make tidepool-wasm`.
 const PAGE: &str = "static/tidepool";
@@ -17,11 +17,17 @@ const SOURCE: Duration = Duration::from_secs(15);
 
 pub async fn init(config: Config) -> common::Result<State> {
     let db = common::db::init_pool_timed(&config.database_url, CONNECTIONS, STATEMENT)?;
-    let http = reqwest::Client::builder()
-        .user_agent("tidepool-web")
-        .timeout(SOURCE)
-        .build()?;
-    Ok(Arc::new(Resources { config, db, http }))
+    let client = || {
+        reqwest::Client::builder()
+            .user_agent("tidepool-web")
+            .timeout(SOURCE)
+    };
+    Ok(Arc::new(Resources {
+        config,
+        db,
+        http: client().build()?,
+        coastal: Coastal::new(client())?,
+    }))
 }
 
 /// Begins the background work, which needs the database.

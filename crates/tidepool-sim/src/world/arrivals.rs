@@ -124,6 +124,12 @@ impl World {
             Crumb => (-135.0, -35.0),
             Dahlia => (-150.0, -55.0),
             Smooth => (-110.0, 40.0),
+            Coralweed => (-150.0, -30.0),
+            Fork => (-150.0, -70.0),
+            Beadlet => (-140.0, 40.0),
+            // The pool is at level 0 when it is cut off, so this is water that stays 80 mm deep.
+            Snakelocks => (-150.0, -80.0),
+            Topshell => (-130.0, -10.0),
             Dogwhelk => (-60.0, 50.0),
             _ => (-160.0, -40.0),
         };

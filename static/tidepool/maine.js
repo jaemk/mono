@@ -7,6 +7,7 @@ import {
   flower,
   mix,
   pick,
+  rushOf,
   snailHead,
   speckle,
   spineOf,
@@ -383,14 +384,6 @@ export function lobster(c, a, scene, empty) {
     c.arc(s * 0.43, side * s * 0.036, s * 0.014, 0, TAU);
     c.fill();
   }
-}
-
-/** Where the water takes the tips of something that grows, in millimeters. */
-function rushOf(a, scene, still, strong) {
-  const [wx, wy] = scene.way;
-  const phase = scene.time * 0.95 - (a.x * wx + a.y * wy) * 0.006;
-  const by = still * surge(scene, a.x, a.y) + scene.waves * (0.3 + strong * sin(phase));
-  return [wx * by * a.size, wy * by * a.size];
 }
 
 const BLOOD = [

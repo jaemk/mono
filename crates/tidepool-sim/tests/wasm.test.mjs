@@ -5,9 +5,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ABOUT, sizeOf } from "../../../static/tidepool/kinds.js";
+import { ABOUT, ELSEWHERE, aboutOf, sizeOf } from "../../../static/tidepool/kinds.js";
 import { PLACES as known } from "../../../static/tidepool/places.js";
-import { HEIGHT, KINDS, PLACES, VERSION, WIDTH, load } from "../../../static/tidepool/sim.js";
+import { alongLayers } from "../../../static/tidepool/water.js";
+import { COLUMNS, HEIGHT, KINDS, PLACES, ROWS, VERSION, WIDTH, load } from "../../../static/tidepool/sim.js";
 
 const at = (path) => new URL(path, import.meta.url);
 const bytes = readFileSync(at("../../../static/tidepool/tidepool.wasm"));
@@ -36,6 +37,8 @@ for (const [place, times] of [
   // The second is while the corals spawn.
   ["oahu", [["2026-12-25T09:52", "2026-12-25T19:52Z"], ["2027-05-22T07:20", "2027-05-22T17:20Z"]]],
   ["bar-harbor", [["2026-12-25T14:52", "2026-12-25T19:52Z"], ["2027-07-24T21:15", "2027-07-25T01:15Z"]]],
+  // The second is in summer time.
+  ["porthleven", [["2026-12-25T19:52", "2026-12-25T19:52Z"], ["2027-07-24T22:15", "2027-07-24T21:15Z"]]],
 ])
 test(`the browser's ${place} is the command line's`, async () => {
   const sim = await load(bytes, place);
@@ -51,6 +54,7 @@ for (const [place, local] of [
   ["monterey", "2026-12-25T11:52"],
   ["oahu", "2026-12-25T09:52"],
   ["bar-harbor", "2026-12-25T14:52"],
+  ["porthleven", "2026-12-25T19:52"],
 ])
 test(`they agree on what was measured in ${place} too`, async (t) => {
   const sim = await load(bytes, place);
@@ -80,7 +84,7 @@ test(`they agree on what was measured in ${place} too`, async (t) => {
 test("the page can draw every kind there is", async () => {
   const read = (name) => readFileSync(at(`../../../static/tidepool/${name}`), "utf8");
   const [drawing, app] = ["draw.js", "app.js"].map(read);
-  const all = [drawing, ...["coast.js", "reef.js", "maine.js"].map(read)].join("\n");
+  const all = [drawing, ...["coast.js", "reef.js", "maine.js", "cornwall.js"].map(read)].join("\n");
   const tour = app.slice(app.indexOf("const TOUR"), app.indexOf("const ALIKE"));
   const order = drawing.slice(drawing.indexOf("const ORDER"));
   for (const kind of KINDS) {
@@ -102,8 +106,41 @@ test("the page can draw every kind there is", async () => {
 
 test("the page has something to say about every kind", () => {
   assert.deepEqual(Object.keys(ABOUT), KINDS);
-  for (const [kind, words] of Object.entries(ABOUT)) assert.match(words, /^[A-Z][ -~]{30,120}\.$/, kind);
-  assert.equal(new Set(Object.values(ABOUT)).size, KINDS.length);
+  const all = [ABOUT, ...Object.values(ELSEWHERE)].flatMap(Object.entries);
+  for (const [kind, words] of all) assert.match(words, /^[A-Z][ -~]{30,120}\.$/, kind);
+  assert.equal(new Set(all.map(([, words]) => words)).size, all.length);
+  assert.ok(Object.keys(ELSEWHERE).every((place) => PLACES.includes(place)));
+  // Green crabs came to America. They have always lived in Cornwall.
+  assert.match(aboutOf("crab", "bar-harbor"), /came to America/);
+  assert.match(aboutOf("crab", "porthleven"), /are from Europe/);
+  assert.equal(aboutOf("limpet", "porthleven"), ABOUT.limpet);
+});
+
+test("the slate is painted along its layers", async () => {
+  const { ground, lean } = known.porthleven;
+  assert.equal(ground, 4);
+  const sim = await load(bytes, "porthleven");
+  sim.open(unix("2026-12-31T12:00Z"));
+  const rock = sim.rock();
+  /** How much the height changes, on average, within 60 mm in a direction. */
+  const change = (angle) => {
+    const [dx, dy] = [Math.round(6 * Math.cos(angle)), Math.round(6 * Math.sin(angle))];
+    let [sum, count] = [0, 0];
+    for (let row = 20; row < ROWS - 20; row++)
+      for (let column = 30; column < COLUMNS - 30; column++) {
+        sum += Math.abs(rock[(row + dy) * COLUMNS + column + dx] - rock[row * COLUMNS + column]);
+        count++;
+      }
+    return sum / count;
+  };
+  for (const off of [0.6, -0.6, Math.PI / 2]) assert.ok(change(lean) < 0.8 * change(lean + off), `${off}`);
+  // What is painted has the same shape on a finer grid.
+  const { values, columns, rows } = alongLayers(rock, lean);
+  assert.equal(values.length, columns * rows);
+  assert.deepEqual([columns / COLUMNS, rows / ROWS], [3, 3]);
+  const mean = (all) => all.reduce((sum, z) => sum + z, 0) / all.length;
+  assert.ok(Math.abs(mean(values) - mean(rock)) < 3);
+  assert.ok(values.every((z) => z > -180 && z <= 125));
 });
 
 test("sizes are in inches, and in millimeters", () => {
@@ -134,6 +171,8 @@ test("every place has a page, and they are the same but for the words", async ()
     assert.equal("horseshoe" in sim.rules.kinds, place === "quonnie");
     assert.equal("coral" in sim.rules.kinds, place === "oahu");
     assert.equal("lobster" in sim.rules.kinds, place === "bar-harbor");
+    assert.equal("coralweed" in sim.rules.kinds, place === "porthleven");
+    assert.equal("sucker" in sim.rules.kinds, place === "porthleven");
   }
 });
 
@@ -163,7 +202,7 @@ function files(t) {
 }
 const run = (...args) => execFileSync(program, args, { encoding: "utf8" });
 
-for (const [place, zone] of [["quonnie", "-05:00"], ["monterey", "-08:00"], ["oahu", "-10:00"], ["bar-harbor", "-05:00"]])
+for (const [place, zone] of [["quonnie", "-05:00"], ["monterey", "-08:00"], ["oahu", "-10:00"], ["bar-harbor", "-05:00"], ["porthleven", "+00:00"]])
 test(`they agree on a pool in ${place} that goes on from checkpoints`, async (t) => {
   const { at: file, write } = files(t);
   const sim = await load(bytes, place);
