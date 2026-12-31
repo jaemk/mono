@@ -13,13 +13,15 @@ fn set_workspace_root() {
 }
 
 fn config() -> Config {
+    let config = Config::load();
     Config {
         enabled: true,
         signup_open: true,
         real_hostname: "https://nod.test".to_string(),
         own_origin: String::new(),
         sweep: false,
-        ..Config::load()
+        database_url: common::test_utils::own_database(&config.database_url),
+        ..config
     }
 }
 
@@ -7228,7 +7230,9 @@ async fn test_cleaning_the_database_outlasts_a_sweep() {
     loop {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_locks
-                 WHERE NOT granted AND relation = 'requests'::regclass)",
+                 WHERE NOT granted AND relation = 'requests'::regclass
+                     AND database = (SELECT oid FROM pg_database
+                         WHERE datname = current_database()))",
         )
         .fetch_one(&state.db)
         .await

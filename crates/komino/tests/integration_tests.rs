@@ -15,7 +15,9 @@ fn set_workspace_root() {
 
 async fn get_state() -> State {
     set_workspace_root();
-    let state = service::init(Config::load())
+    let mut config = Config::load();
+    config.database_url = common::test_utils::own_database(&config.database_url);
+    let state = service::init(config)
         .await
         .expect("failed to initialize komino state");
     service::start(&state);
@@ -229,7 +231,9 @@ async fn test_cleaning_the_database_outlasts_a_sweep() {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_locks
                  WHERE NOT granted AND relation = 'rooms'::regclass
-                     AND mode = 'AccessExclusiveLock')",
+                     AND mode = 'AccessExclusiveLock'
+                     AND database = (SELECT oid FROM pg_database
+                         WHERE datname = current_database()))",
         )
         .fetch_one(&state.db)
         .await

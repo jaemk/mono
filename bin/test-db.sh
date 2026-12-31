@@ -28,9 +28,10 @@
 #      needed) and exports the *_DATABASE_URL variables pointing at them. These
 #      are exported after sourcing .env, so they win.
 #   5. Runs all pending migrations via migrant (installing it if missing).
-#   6. Runs `cargo test --workspace -- --test-threads=1` (or a custom command
-#      passed as arguments).
-#   7. Drops the databases, or removes the ephemeral container, on exit.
+#   6. Copies each database TEST_DB_COPIES times, as tests that run side by side
+#      each need their own (common::test_utils::own_database).
+#   7. Runs `cargo test --workspace` (or a custom command passed as arguments).
+#   8. Drops the databases, or removes the ephemeral container, on exit.
 
 set -euo pipefail
 
@@ -40,6 +41,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SERVICES=(spot paste mapour komino nod threeway tidepool herring)
 
 TEST_ID="$(openssl rand -hex 4)"
+
+# as many as are used at once: a test waits while others have them all
+export TEST_DB_COPIES="${TEST_DB_COPIES:-4}"
 
 if [ -f "${ROOT}/.env" ]; then
     set -a
@@ -93,16 +97,25 @@ pg_reachable() {
     psql_super "$1" "$2" -tAc 'select 1' >/dev/null 2>&1
 }
 
+# the names of the copies of a database, a line each
+copies_of() {
+    local n
+    for ((n = 1; n <= TEST_DB_COPIES; n++)); do echo "$1_${n}"; done
+}
+
 cleanup() {
     echo ""
     echo "==> Cleaning up ephemeral test resources..."
     if [ -n "${EPHEMERAL_PG}" ]; then
-        # -v: the image keeps its data in an unnamed volume, which stays otherwise
+        # -v: older images keep their data in an unnamed volume, which stays otherwise
         docker rm -f -v "${EPHEMERAL_PG}" >/dev/null 2>&1 || true
     else
         for svc in "${SERVICES[@]}"; do
-            pg_exec "$(db_var "${svc}" HOST)" "$(db_var "${svc}" PORT)" \
-                "DROP DATABASE IF EXISTS $(db_var "${svc}" NAME);" >/dev/null 2>&1 || true
+            db="$(db_var "${svc}" NAME)"
+            for name in "${db}" $(copies_of "${db}"); do
+                pg_exec "$(db_var "${svc}" HOST)" "$(db_var "${svc}" PORT)" \
+                    "DROP DATABASE IF EXISTS ${name};" >/dev/null 2>&1 || true
+            done
         done
     fi
     echo "==> Done."
@@ -130,9 +143,9 @@ ensure_postgres() {
     local image="${TEST_PG_IMAGE:-postgres:18}"
     local name="mono_testpg_${TEST_ID}"
     echo "==> No postgres reachable at ${host}:${port}; starting ephemeral '${image}'..."
-    # nothing here outlives the run, so don't wait for the disk: cleaning the
-    # tables between tests took longer than nod's statement timeout on a busy one
-    docker run -d --name "${name}" \
+    # nothing here outlives the run, so keep it in memory (600 MB): on a busy disk
+    # a statement now and then took longer than the sites let one take
+    docker run -d --name "${name}" --tmpfs /var/lib/postgresql \
         -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=postgres \
         -p 127.0.0.1::5432 "${image}" \
         -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
@@ -203,11 +216,20 @@ for svc in "${SERVICES[@]}"; do
 done
 
 echo ""
-echo "==> Running tests (--test-threads=1 for DB isolation)..."
+echo "==> Copying each database ${TEST_DB_COPIES} times..."
+for svc in "${SERVICES[@]}"; do
+    db="$(db_var "${svc}" NAME)"
+    for copy in $(copies_of "${db}"); do
+        echo "CREATE DATABASE ${copy} TEMPLATE ${db} OWNER $(db_var "${svc}" USER);"
+    done | psql_super "$(db_var "${svc}" HOST)" "$(db_var "${svc}" PORT)" -q -v ON_ERROR_STOP=1
+done
+
+echo ""
+echo "==> Running tests..."
 builtin cd "${ROOT}"
 if [ $# -gt 0 ]; then
     # Custom command passed as arguments (e.g. `cargo test -p spot`)
-    "$@" -- --test-threads=1
+    "$@"
 else
-    cargo test --workspace -- --test-threads=1
+    cargo test --workspace
 fi

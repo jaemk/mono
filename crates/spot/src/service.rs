@@ -1228,7 +1228,8 @@ mod tests {
 
     async fn test_pool() -> PgPool {
         let config = crate::Config::load();
-        init_pool(&config.db_url).expect("the test db's url")
+        let url = common::test_utils::own_database(&config.db_url);
+        init_pool(&url).expect("the test db's url")
     }
 
     // ---------------------------------------------------------------------------

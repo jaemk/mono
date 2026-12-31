@@ -121,6 +121,7 @@ async fn spot(fake: &Arc<Fake>) -> SpotState {
         .unwrap();
     std::env::set_current_dir(workspace_root).unwrap();
     let mut config = spot::Config::load();
+    config.db_url = common::test_utils::own_database(&config.db_url);
     let url = fake.serve().await;
     config.spotify_accounts_url = url.clone();
     config.spotify_api_url = url;

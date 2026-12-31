@@ -74,6 +74,12 @@ struct Site {
     db: PgPool,
 }
 
+fn config() -> Config {
+    let mut config = Config::load();
+    config.database_url = common::test_utils::own_database(&config.database_url);
+    config
+}
+
 /// The site with nobody's plays, and the 21 puzzles of the migration.
 async fn site() -> Site {
     let hub = GitHub::default();
@@ -93,11 +99,11 @@ async fn site() -> Site {
         write_token: TOKEN.into(),
         github_url: github.clone(),
         api_url: github,
-        ..Config::load()
+        ..config()
     };
     let state = service::init(config).await.expect("the test database");
     let db = state.db.clone();
-    // The puzzles of the migration stay, for the tests of other crates.
+    // The puzzles of the migration stay, for the tests that come after.
     for clean in [
         "DELETE FROM players",
         "DELETE FROM puzzles WHERE number > 21",
@@ -365,7 +371,7 @@ async fn with_https_the_cookies_are_the_hosts_own() {
         url: "https://threeway.test/threeway".into(),
         client_id: "id".into(),
         client_secret: "secret".into(),
-        ..Config::load()
+        ..config()
     };
     let state = service::init(config).await.unwrap();
     let server = TestServer::new(service::router(Some(state)));
@@ -381,7 +387,7 @@ async fn with_https_the_cookies_are_the_hosts_own() {
 async fn without_an_app_nobody_signs_in() {
     let state = service::init(Config {
         client_id: String::new(),
-        ..Config::load()
+        ..config()
     });
     let server = TestServer::new(service::router(Some(state.await.unwrap())));
     let me = server.get("/api/me").await;
