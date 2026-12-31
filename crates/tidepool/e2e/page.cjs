@@ -439,6 +439,8 @@ test(
           await page.keyboard.press("Home");
           await page.waitForFunction(() => /^January 7, 9:3/.test(document.getElementById("when").textContent));
           await page.keyboard.press("End");
+          // Until it is back, those that came later are not here yet and have no facts.
+          await page.waitForFunction(() => /^January 12, 9:0/.test(document.getElementById("when").textContent));
 
           // They have been there since before this year, and before the chapter.
           const facts = new Set();
