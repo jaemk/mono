@@ -2019,8 +2019,8 @@ async fn test_outside_at_a_spot_without_a_forecast() {
 }
 
 /// Run a stand-in for Open-Meteo's search, and have outside ask it. It knows
-/// Denver in Colorado and in Germany, and a few more, and it breaks on "broken".
-/// Returns what it was asked for.
+/// Denver in Colorado and in Germany, and a few more, it breaks on "broken", and
+/// says that it was asked too often on "too much". Returns what it was asked for.
 async fn fake_places() -> Arc<std::sync::Mutex<Vec<String>>> {
     type Params = std::collections::HashMap<String, String>;
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2083,6 +2083,7 @@ async fn fake_places() -> Arc<std::sync::Mutex<Vec<String>>> {
                 )]
             }
             ("broken", _) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            ("too much", _) => return Err(StatusCode::TOO_MANY_REQUESTS),
             // it leaves the list out
             _ => return Ok(axum::Json(serde_json::json!({"generationtime_ms": 0.5}))),
         };
@@ -2163,6 +2164,15 @@ async fn test_outside_searches_for_places() {
     let text = ask("/?q=broken", "*/*").await;
     text.assert_status(StatusCode::BAD_GATEWAY);
     assert!(text.text().contains("did not answer"));
+
+    // told that it was too much, it isn't asked again for a while (so this stays last), but what is
+    // known can still be found
+    for path in ["/?q=too+much", "/?q=Boulder"] {
+        let text = ask(path, "*/*").await;
+        text.assert_status(StatusCode::BAD_GATEWAY);
+    }
+    assert_eq!(asked.lock().unwrap().last().unwrap(), "too much");
+    ask("/?q=Denver", "*/*").await.assert_status_ok();
 }
 
 /// OUT-4, OUT-5, OUT-6, OUT-7
