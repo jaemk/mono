@@ -1,0 +1,10 @@
+[package]
+name = "split-brain"
+description = "Servers that run Raft with one rule broken, and a checker that finds the shortest way to make them fail"
+license = "MIT"
+publish = false
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]

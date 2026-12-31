@@ -36,6 +36,7 @@ COPY crates/tidepool-sim/Cargo.toml crates/tidepool-sim/Cargo.toml
 COPY crates/unplugged/Cargo.toml crates/unplugged/Cargo.toml
 COPY crates/herring/Cargo.toml crates/herring/Cargo.toml
 COPY crates/places/Cargo.toml crates/places/Cargo.toml
+COPY crates/split-brain/Cargo.toml crates/split-brain/Cargo.toml
 
 # Generate stub source files for every workspace member so cargo can
 # compile and cache all third-party dependencies without the real source.

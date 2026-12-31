@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-herring test-bin tidepool-wasm unplugged-wasm acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-split-brain test-herring test-bin tidepool-wasm unplugged-wasm split-brain-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
@@ -17,7 +17,7 @@ fmt:
 
 # Everything, with no manual setup: test-db.sh brings its own postgres when
 # none is reachable, and test-js.sh finds node or runs it in docker.
-test: test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-herring test-bin
+test: test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-split-brain test-herring test-bin
 
 # TESTS is a part of them: make test-rust TESTS="cargo test -p nod"
 test-rust: crates/strata/web/node_modules/.package-lock.json
@@ -92,6 +92,27 @@ unplugged-wasm:
 	cargo rustc -p unplugged --profile wasm --lib --crate-type cdylib \
 		--target wasm32-unknown-unknown --locked
 	install -m 644 target/wasm32-unknown-unknown/wasm/unplugged.wasm static/unplugged/unplugged.wasm
+
+# split-brain's engine and checker, and that its wasm does the same as the native build. Needs node on PATH.
+test-split-brain:
+	cargo test -p split-brain
+	cargo build -p split-brain
+	node --test 'crates/split-brain/tests/*.test.mjs'
+
+# Build the engine for split-brain's page, the same way as unplugged's.
+split-brain-wasm: SPLIT_BRAIN_SYSROOT := $(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc --print sysroot 2>/dev/null)
+split-brain-wasm: SPLIT_BRAIN_COMMIT := $(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc -vV 2>/dev/null | awk '/^commit-hash/ { print $$2 }')
+split-brain-wasm: export RUSTUP_TOOLCHAIN := $(TIDEPOOL_RUST)
+split-brain-wasm: export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS := \
+	--remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
+	--remap-path-prefix=$(SPLIT_BRAIN_SYSROOT)=/rust \
+	--remap-path-prefix=$(SPLIT_BRAIN_SYSROOT)/lib/rustlib/src/rust=/rustc/$(SPLIT_BRAIN_COMMIT) \
+	--remap-path-prefix=$(CURDIR)=/mono
+split-brain-wasm:
+	cargo rustc -p split-brain --profile wasm --lib --crate-type cdylib \
+		--target wasm32-unknown-unknown --locked
+	mkdir -p static/split-brain
+	install -m 644 target/wasm32-unknown-unknown/wasm/split_brain.wasm static/split-brain/split-brain.wasm
 
 # post-deploy checks against the live site (node 22+ on PATH, and chrome or
 # firefox for the browser checks); see acceptance/live.test.mjs for
