@@ -10,6 +10,7 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use common::trace;
 
 pub const ROWS: usize = 180;
 pub const COLUMNS: usize = 360;
@@ -75,19 +76,17 @@ impl Resources {
 
     async fn fetch_flow(&self) -> Result<(), String> {
         let url = format!("{}.csv?{QUERY}", self.config.flow_url);
-        let answer = self
-            .http
-            .get(url)
-            .send()
+        let call = async {
+            let answer = self.http.get(url).send().await?;
+            let status = answer.status();
+            Ok((status, answer.text().await?))
+        };
+        let (status, text) = trace::upstream(&trace::host(&self.config.flow_url), call)
             .await
-            .map_err(|e| e.without_url().to_string())?;
-        if !answer.status().is_success() {
-            return Err(format!("the status was {}", answer.status()));
+            .map_err(|e: reqwest::Error| e.without_url().to_string())?;
+        if !status.is_success() {
+            return Err(format!("the status was {status}"));
         }
-        let text = answer
-            .text()
-            .await
-            .map_err(|e| e.without_url().to_string())?;
         let (day, data) = parse(&text)?;
         sqlx::query(
             "INSERT INTO flow (day, fetched_at, data) VALUES ($1, to_timestamp($2::bigint), $3)
@@ -140,7 +139,7 @@ async fn newest(state: &State) -> Option<(i32, Vec<u8>)> {
             return state.newest_flow().await.map(|(d, data, _)| (d, data));
         }
         let state = state.clone();
-        tokio::spawn(async move { state.refresh_flow().await });
+        trace::spawn(async move { state.refresh_flow().await });
     }
     have.map(|(d, data, _)| (d, data))
 }

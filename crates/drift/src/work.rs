@@ -365,7 +365,7 @@ async fn append(
 
 /// Runs the hour's work once a minute, and the upkeep once an hour.
 pub fn run(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let mut tick = 0u64;
         loop {
             let done = state.work().await;

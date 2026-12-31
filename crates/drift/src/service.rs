@@ -44,7 +44,7 @@ pub async fn init_with(config: Config, clock: Clock) -> common::Result<State> {
 /// Begins the background work, which needs the database: the fleet, then the hour's work.
 pub fn start(state: &State) {
     let state = state.clone();
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         match state.import_fleet().await {
             Ok(0) => {}
             Ok(n) => tracing::info!("drift: {n} bottles of the fleet are in the sea"),

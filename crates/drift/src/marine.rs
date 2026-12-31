@@ -6,6 +6,7 @@ use crate::{
     water::MISSING,
     Resources,
 };
+use common::trace;
 use serde_json::Value;
 
 /// A request is one call as long as it has one place, at most 10 variables, and at most 14 days.
@@ -152,6 +153,11 @@ pub fn parse(body: &Value, row: i32, col: i32, days: (i64, i64)) -> Result<Fetch
     Ok(out)
 }
 
+/// Why there was no answer, without the place that was asked for.
+fn failed(e: reqwest::Error) -> Failure {
+    Failure::Bad(e.without_url().to_string())
+}
+
 impl Resources {
     /// One call: the hours of the cell for the days. Counting it and the pauses are the caller's.
     pub(crate) async fn marine(
@@ -161,23 +167,18 @@ impl Resources {
         days: (i64, i64),
     ) -> Result<Fetched, Failure> {
         let url = request(&self.config.marine_url, row, col, days);
-        let answer = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| Failure::Bad(e.without_url().to_string()))?;
-        let status = answer.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(Failure::TooMany);
-        }
-        if !status.is_success() {
-            return Err(Failure::Bad(format!("the status was {status}")));
-        }
-        let body: Value = answer
-            .json()
-            .await
-            .map_err(|e| Failure::Bad(e.without_url().to_string()))?;
+        let call = async {
+            let answer = self.http.get(url).send().await.map_err(failed)?;
+            let status = answer.status();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Err(Failure::TooMany);
+            }
+            if !status.is_success() {
+                return Err(Failure::Bad(format!("the status was {status}")));
+            }
+            answer.json::<Value>().await.map_err(failed)
+        };
+        let body = trace::upstream(&trace::host(&self.config.marine_url), call).await?;
         parse(&body, row, col, days).map_err(Failure::Bad)
     }
 }
