@@ -9,8 +9,10 @@ use crate::rules::Trait;
 use Doing::*;
 use Kind::*;
 
-/// A beadlet that has one near it fights in about this many minutes.
-const FIGHT: f32 = 60_000.0;
+/// A beadlet in a pool moves to another spot about once in this many minutes.
+const MOVES: f32 = 3.0 * DAY as f32;
+/// How many of those that come to sit by another one fight with it.
+const FIGHTS: f32 = 0.57;
 /// Two beadlets closer than this may fight, in mm.
 pub(super) const FIGHT_REACH: f32 = 60.0;
 /// The one that lost is left alone for this many minutes.
@@ -21,7 +23,8 @@ fn splits(kind: Kind) -> Option<(f32, f32)> {
     match kind {
         Anemone => Some((36.0, 8_000.0)),
         Cluster => Some((22.0, 8_000.0)),
-        Snakelocks => Some((100.0, 90_000.0)),
+        // Only in spring, so that most large ones do it once a year.
+        Snakelocks => Some((100.0, 120.0 * DAY as f32)),
         _ => None,
     }
 }
@@ -35,14 +38,16 @@ impl World {
         }
         let kind = a.kind();
         if kind == Beadlet && a.doing == Wander {
-            // The one that lost a fight, on its way to a new spot. It draws back by 25 mm in the
-            // first minutes, and then goes on a little at a time. It stops for good where the tide
-            // leaves it dry.
+            // On its way to a new spot, a little at a time. One that lost a fight first draws back
+            // by 25 mm in some minutes. It stops for good where the tide leaves it dry.
             let since = self.minute + LEFT_ALONE - a.shy;
             if a.at.dist(a.home) > 2.0 {
                 self.go_to(a, weather, a.home, if since <= 5 { 5.0 } else { 0.4 });
             } else {
                 a.doing = Open;
+                if a.shy <= self.minute && self.rng.chance(FIGHTS) {
+                    self.fight(a, weather, log);
+                }
             }
             return;
         }
@@ -86,13 +91,17 @@ impl World {
             // A snakelocks never closes, and its tentacles are out for the next one.
             a.doing = if kind == Snakelocks { Open } else { Shut };
             a.until = self.minute + self.rng.minutes(40, 100);
-        } else if kind == Beadlet && self.rng.chance(1.0 / FIGHT) {
-            self.fight(a, weather, log);
+        } else if kind == Beadlet && self.rng.chance(weather.pace() / MOVES) {
+            if let Some(to) = self.spot_near(a.at, weather) {
+                a.home = to;
+                a.doing = Wander;
+            }
         } else if let Some((size, minutes)) = splits(kind)
             && a.food > 0.8
             && a.size > size
             && self.count(kind)
                 < weather.rules.count(kind, Trait::Room) + if kind == Snakelocks { 0 } else { 3 }
+            && (kind != Snakelocks || weather.spring)
             && self.rng.chance(1.0 / minutes)
         {
             // A snakelocks comes apart lengthwise, in two of the same size.
@@ -119,47 +128,59 @@ impl World {
         }
     }
 
-    /// A beadlet anemone stings a smaller one that is touching or near it, with the blue beads
-    /// under its tentacles. The smaller one, or the one with the higher number if they are the same
-    /// size, leaves for a spot 80 to 200 mm away, and is not stung again for two days. True when
-    /// there was one to fight.
-    pub(super) fn fight(&mut self, a: &Animal, weather: &Weather, log: &mut Vec<Event>) -> bool {
-        let loser = self.animals.iter().position(|b| {
+    /// A beadlet anemone fights with one that it is touching or near, with the blue beads under
+    /// its tentacles. The smaller one, or the one with the higher number if they are the same size,
+    /// leaves for a spot 80 to 200 mm away, and is left alone for two days. True when there was one
+    /// to fight.
+    pub(super) fn fight(
+        &mut self,
+        a: &mut Animal,
+        weather: &Weather,
+        log: &mut Vec<Event>,
+    ) -> bool {
+        let other = self.animals.iter().position(|b| {
             b.kind() == Beadlet
                 && !b.gone
                 && b.id() != a.id()
                 && b.at.dist(a.at) < FIGHT_REACH
                 && b.shy <= self.minute
                 && b.doing != Wander
-                && (b.size < a.size || (b.size == a.size && b.id() > a.id()))
         });
-        let Some(loser) = loser else {
+        let Some(other) = other else {
             return false;
         };
-        let from = self.animals[loser].at;
+        let b = self.animals[other];
+        let wins = b.size < a.size || (b.size == a.size && b.id() > a.id());
+        let (winner, beaten) = if wins { (*a, b) } else { (b, *a) };
+        let Some(to) = self.spot_near(beaten.at, weather) else {
+            return false;
+        };
+        let loser = if wins { &mut self.animals[other] } else { a };
+        loser.home = to;
+        loser.doing = Wander;
+        loser.shy = self.minute + LEFT_ALONE;
+        log.push(event(
+            self.minute,
+            What::Fought,
+            Some(winner.who),
+            Some(beaten.who),
+            beaten.at,
+        ));
+        true
+    }
+
+    /// Free rock for a beadlet, 80 to 200 mm from another place, where the water stays.
+    fn spot_near(&mut self, from: V2, weather: &Weather) -> Option<V2> {
         for _ in 0..30 {
             let to = from + V2::polar(self.rng.range(0.0, TAU), self.rng.range(80.0, 200.0));
             let crowded = self.animals.iter().any(|b| {
                 b.kind().is_fixed() && !b.gone && b.at.dist(to) < (b.size + 20.0).min(60.0) * 0.5
             });
-            if !inside(to) || !(-140.0..-50.0).contains(&weather.rock.at(to)) || crowded {
-                continue;
+            if inside(to) && (-140.0..-50.0).contains(&weather.rock.at(to)) && !crowded {
+                return Some(to);
             }
-            let b = &mut self.animals[loser];
-            b.home = to;
-            b.doing = Wander;
-            b.shy = self.minute + LEFT_ALONE;
-            let (winner, beaten) = (a.who, b.who);
-            log.push(event(
-                self.minute,
-                What::Fought,
-                Some(winner),
-                Some(beaten),
-                from,
-            ));
-            return true;
         }
-        false
+        None
     }
 
     /// A cauliflower coral feeds at night. All of them spawn on the same mornings of the year.

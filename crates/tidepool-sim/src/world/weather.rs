@@ -37,6 +37,8 @@ pub struct Weather<'a> {
     pub water: Option<f32>,
     /// From November to April.
     pub winter: bool,
+    /// From February to May.
+    pub spring: bool,
     /// Whether the water is cold for this place.
     pub cold: bool,
     /// The days around the new and the full moon from May to early July, when

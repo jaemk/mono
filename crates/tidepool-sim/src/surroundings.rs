@@ -138,6 +138,8 @@ impl Surroundings {
             cloud: readings.cloud(unix) as f32,
             water,
             winter,
+            // From February to May.
+            spring: (31.0..151.0).contains(&day),
             spawning,
             cold: water.map_or(cold, |degrees| {
                 f64::from(degrees) < rules.all(General::Cold)

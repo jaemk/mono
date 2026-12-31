@@ -1,5 +1,5 @@
 //! What the animals of Porthleven do that those of the other pools don't: beadlet anemones that
-//! fight, snakelocks that stay in deep water and split in two, shannies that feed as the tide comes
+//! wander and fight, snakelocks that stay in deep water and split in two, shannies that feed as the tide comes
 //! in, suckers that dash out of their nooks, dogwhelks that rest for days, and the words.
 
 use super::{Weather, World};
@@ -94,11 +94,11 @@ fn the_loser_of_a_beadlet_fight_crawls_away() {
     let small = bench.put(Kind::Beadlet, here + V2::new(35.0, 0.0));
     bench.set(big, 45.0);
     bench.set(small, 30.0);
-    let winner = bench.world.animals[bench.world.find(big).unwrap()];
+    let mut winner = bench.world.animals[bench.world.find(big).unwrap()];
     let minute = bench.world.unix_minute() + 1;
     let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
     let (world, log) = (&mut bench.world, &mut bench.log);
-    assert!(world.fight(&winner, &weather, log));
+    assert!(world.fight(&mut winner, &weather, log));
     let fought: Vec<&Event> = log.iter().filter(|e| e.what == What::Fought).collect();
     assert_eq!(fought.len(), 1);
     assert_eq!(fought[0].who.map(|w| w.id), Some(big));
@@ -145,26 +145,69 @@ fn two_beadlets_far_apart_do_not_fight() {
     let here = wet_spot(&bench);
     let big = bench.put(Kind::Beadlet, here);
     bench.put(Kind::Beadlet, here + V2::new(90.0, 0.0));
-    let winner = bench.world.animals[bench.world.find(big).unwrap()];
+    let mut winner = bench.world.animals[bench.world.find(big).unwrap()];
     let minute = bench.world.unix_minute() + 1;
     let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
     let (world, log) = (&mut bench.world, &mut bench.log);
-    assert!(!world.fight(&winner, &weather, log));
+    assert!(!world.fight(&mut winner, &weather, log));
     assert!(log.is_empty());
 }
 
+/// The smaller one leaves, also when it is the one that came.
 #[test]
-fn fights_are_rare() {
+fn a_small_beadlet_that_comes_to_a_large_one_has_to_go_on() {
     let mut bench = Bench::new();
     let here = wet_spot(&bench);
-    for i in 0..3 {
-        let id = bench.put(Kind::Beadlet, here + V2::new(25.0 * i as f32, 0.0));
-        bench.set(id, 30.0 + 5.0 * i as f32);
+    let big = bench.put(Kind::Beadlet, here);
+    let small = bench.put(Kind::Beadlet, here + V2::new(35.0, 0.0));
+    bench.set(big, 45.0);
+    bench.set(small, 30.0);
+    let mut comer = bench.world.animals[bench.world.find(small).unwrap()];
+    let minute = bench.world.unix_minute() + 1;
+    let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
+    let (world, log) = (&mut bench.world, &mut bench.log);
+    assert!(world.fight(&mut comer, &weather, log));
+    assert_eq!(log[0].who.map(|w| w.id), Some(big));
+    assert_eq!(log[0].other.map(|w| w.id), Some(small));
+    assert_eq!(comer.doing, Doing::Wander);
+    assert_eq!(world.animals[world.find(big).unwrap()].doing, Doing::Open);
+}
+
+/// Of 72 in pools in Brittany, 21 to 64 of 100 were in another square of 20 cm a day later. Those
+/// had just been marked, so it is the lower end here.
+#[test]
+fn beadlets_wander_and_fight_where_they_meet() {
+    let mut bench = Bench::new();
+    let here = wet_spot(&bench);
+    for i in 0..6 {
+        let id = bench.put(Kind::Beadlet, here + V2::new(45.0 * i as f32, 0.0));
+        bench.set(id, 25.0 + 3.0 * i as f32);
     }
-    // A month.
-    bench.run(30 * 1_440, |_, _| {});
+    let squares = |world: &World| -> Vec<(u32, i32, i32)> {
+        let beadlets = world.animals.iter().filter(|a| a.kind() == Kind::Beadlet);
+        let square = |x: f32| (x / 200.0) as i32;
+        beadlets
+            .map(|a| (a.id(), square(a.at.x), square(a.at.y)))
+            .collect()
+    };
+    let (mut moved, mut seen) = (0, 0);
+    let mut before = squares(&bench.world);
+    for _ in 0..90 {
+        bench.run(1_440, |_, _| {});
+        let now = squares(&bench.world);
+        for one in &before {
+            if let Some(same) = now.iter().find(|same| same.0 == one.0) {
+                seen += 1;
+                moved += i32::from(same != one);
+            }
+        }
+        before = now;
+    }
+    assert!(seen > 300, "{seen}");
+    let share = f64::from(moved) / f64::from(seen);
+    assert!((0.12..0.35).contains(&share), "{share} moved in a day");
     let fights = bench.log.iter().filter(|e| e.what == What::Fought).count();
-    assert!(fights <= 6, "{fights} fights in a month");
+    assert!((3..45).contains(&fights), "{fights} fights in three months");
 }
 
 #[test]
@@ -178,19 +221,22 @@ fn snakelocks_settle_where_the_water_stays() {
     }
 }
 
+/// Pairs are seen in spring.
 #[test]
-fn a_large_snakelocks_splits_into_two_of_the_same_size() {
-    for (size, splits) in [(140.0, true), (90.0, false)] {
+fn a_large_snakelocks_splits_in_two_in_spring() {
+    // How large, how many days after December 9 or so, and whether it does.
+    for (size, days, splits) in [(140.0, 100, true), (140.0, 250, false), (90.0, 100, false)] {
         let mut bench = Bench::new();
-        let minute = bench.world.unix_minute() + 1;
+        let minute = bench.world.unix_minute() + days * 1_440;
         let weather = bench.around.weather(Simulation::LATEST.logic(), 5, minute);
+        assert_eq!(weather.spring, days == 100);
         let at = bench.world.find_place(Kind::Snakelocks, &weather).unwrap();
         let (world, log) = (&mut bench.world, &mut bench.log);
         let id = world.add(&weather, Kind::Snakelocks, at).id;
         let mut a = world.animals[world.find(id).unwrap()];
         (a.size, a.until) = (size, 0);
-        // A year of being well fed.
-        for _ in 0..365 * 1_440 {
+        // Three years of such days, well fed.
+        for _ in 0..3 * 365 * 1_440 {
             a.food = 1.0;
             a.size = a.size.min(size);
             world.anemone(&mut a, &weather, log);

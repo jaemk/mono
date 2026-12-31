@@ -229,8 +229,8 @@ text there (green crabs are shore crabs, and have always lived there). New ones:
 |------|------|--------------|
 | coral weed | tufts of 50 to 110 mm | pink, stiff, and jointed. It covers much of the pool below the waterline |
 | tuning fork weed | 100 to 200 mm | yellow brown, and forks again and again |
-| beadlet anemone | 14 to 45 mm | red, with a ring of blue beads. Out of the water it is a blob of jelly. It lives on what the waves bring. It fights others that come too close, and the one that loses crawls away |
-| snakelocks anemone | 70 to 160 mm across | green with purple tips. It can hardly pull its tentacles in, so it lives where the pool stays full, and where the sun gets to. A large one splits in two now and then |
+| beadlet anemone | 14 to 45 mm | red, with a ring of blue beads. Out of the water it is a blob of jelly. It lives on what the waves bring. It moves to another spot every few days, and may fight one that it meets there. The smaller one crawls away |
+| snakelocks anemone | 70 to 160 mm across | green with purple tips. It can hardly pull its tentacles in, so it lives where the pool stays full, and where the sun gets to. In spring a large one may split in two |
 | purple topshell | 12 to 22 mm | a snail with purple stripes, which grazes on the film on the rock |
 | cushion star | 18 to 45 mm | five short arms. It hides by day, and comes out at night to eat crumbs and film |
 | shanny | 40 to 90 mm | a fish without scales that comes out with the tide to eat barnacles, and is back in its crevice soon after high water. It can wait out of the water under wet weed |
@@ -255,9 +255,16 @@ named):
   2 m farther up, so they are rare here.
 - Beadlet anemones have a base of 1 to 51 mm on Anglesey, 15 on average, and there are about 8 in a square
   meter (Peck 2024). They wait for dead or broken animals, and small ones (Davenport et al. 2011). The one
-  that loses a fight draws back by 2 to 3 cm in a few minutes. How fast it goes on is a guess.
-- Snakelocks anemones split lengthwise. How often is a guess. They eat crustaceans, but how many isn't
-  said, so a prawn is caught about twice a week.
+  that loses a fight draws back by 2 to 3 cm in a few minutes.
+- Beadlets in pools wander. Of 72 in three pools in Brittany, 21 to 64 of 100 were in another square of
+  20 cm a day later, and in crevices only 2 (Bergmann and Haenel 2021). A number had just been sewn onto
+  them and fewer moved each day, so it is the lower end here: a move of 8 to 20 cm about once in three
+  days. They fight unrelated ones, and never those of their own clone (Turner et al. 2003, of which only
+  parts could be read). 57 of 100 fight here when they end up by another one, which is a share of attacks
+  that is named there. That comes to a fight in about 8 days.
+- Snakelocks anemones split lengthwise, and pairs are often seen in spring (glaucus.org.uk). So they
+  split from February to May, most large ones once a year, which is a guess. Their main food is
+  amphipods (Chintiroglou and Koukouras 1992), so each catches a prawn only about once in five days.
 - Of the purple topshells only a few move at any time, mostly under water.
 - Cushion stars come out at night and graze on the film on the rock. Young ones are male.
 - Dogwhelks take 2 to 4 days over a mussel, rest for 7 to 9 tides after one, and for 2 to 4 after
@@ -268,11 +275,33 @@ named):
   dogwhelk eats fewer than the 10 a week that were counted at 15 degrees.
 - Limpets are up to 60 mm, and most of those here are 18 to 42.
 - Turnstones eat amphipods, periwinkles, and barnacles (Whitfield 1985), and winter there.
-- In winter mostly large prawns go to deeper water, and small ones stay in the pools (Janas and Spicer
-  2008). At how many degrees isn't said, so a third are gone at 9.5 degrees, which is a guess.
+- Rockpool prawns stay in the pools all winter in South Wales (Rodriguez and Naylor 1972), and hardly any
+  leave at Plymouth (Forster 1951), where the sea gets as cold as here or colder. Farther north they do
+  leave.
 
-The sea is at 9 to 10 degrees in late winter and at 16 to 18 in late summer, so none of the other animals
-there have numbers for the winter (SIDE-11).
+The sea is at 9 to 10 degrees in late winter and at 16 to 18 in late summer, so none of the animals there
+have numbers for the winter (SIDE-11).
 
-The numbers of each in a pool are guesses, as no count of a pool near Porthleven was found. So is how often
-each kind comes. Tuning fork weed and kelp get longer than they are drawn, and would hide the pool.
+How many there are of each. The pool is about a square meter. The JNCC has a typical abundance for the
+kinds in this biotope and in the wider one of coralline pools, in letters that stand for a density
+(SACFOR, by the size of the animal). No count of a pool near Porthleven was found.
+
+| Kind | Here, from start to most | What is known, in a square meter |
+|------|--------------------------|----------------------------------|
+| coral weed | 20 tufts | abundant: 20 to 39% of the rock. It is about 10% here, as more would hide the pool |
+| tuning fork weed | 6 | common: 10 to 19%, as here |
+| purple topshell | 7 to 9 | frequent: 1 to 9 |
+| limpet | 7 to 9 | frequent: 1 to 9 of those under 3 cm, fewer larger ones |
+| beadlet anemone | 5 to 8 | 8.2 on Anglesey (Peck 2024). Occasional in the JNCC's pools, fewer than 1 |
+| snakelocks anemone | 3 to 5 | 1.8 and 3.2 on a shore in Pembrokeshire, about 50 on one in Devon (glaucus.org.uk). Occasional in the JNCC's pools, fewer than 1 |
+| dogwhelk | 2 to 3 | occasional: fewer than 1. More where there are barnacles |
+| mussel | 6 to 9 | occasional: fewer than 1. In clumps where there are any |
+| shore crab | 1 to 2 | 0.23 on Anglesey (Peck 2024), up to 12 |
+| hermit crab | 4 to 7 | up to 80 on average in one pool in South Wales (a thesis at Swansea, 1988) |
+| cushion star | 2 to 4 | 0.2 to 40 in Lough Hyne in Ireland |
+| prawn, shanny, rock goby | 7 to 12, 2 to 5, 1 to 2 | nothing found for pools in Britain |
+
+How often each kind comes is a guess, but matters little: most kinds are at the most that there is room
+for. What is known to eat shannies are cod, otters, and birds. Here it is the gull. Not found: whether
+gobies are out by day or by night, and how many prawns a snakelocks catches. Tuning fork weed and kelp get
+longer than they are drawn, and would hide the pool.

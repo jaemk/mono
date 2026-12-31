@@ -844,15 +844,15 @@ fn life_goes_on_in_bar_harbor() {
 /// How many of each there are at any hour of Porthleven's pool, from least to most.
 const LIMITS: [(Kind, usize, usize); 15] = [
     (Kind::Barnacle, 20, 100),
-    (Kind::Mussel, 4, 40),
-    (Kind::Coralweed, 4, 14),
+    (Kind::Mussel, 1, 20),
+    (Kind::Coralweed, 12, 22),
     (Kind::Fork, 2, 8),
     (Kind::Limpet, 2, 10),
-    (Kind::Topshell, 2, 22),
+    (Kind::Topshell, 1, 12),
     (Kind::Beadlet, 2, 10),
     (Kind::Snakelocks, 1, 6),
     (Kind::Hermit, 1, 9),
-    (Kind::Crab, 0, 5),
+    (Kind::Crab, 0, 3),
     (Kind::Shrimp, 0, 14),
     (Kind::Cushion, 0, 5),
     (Kind::Shanny, 0, 6),
@@ -963,7 +963,7 @@ fn life_goes_on_in_porthleven() {
             chapter = chapter.next(&PORTHLEVEN);
         }
     }
-    println!("in fifteen months: {meals:?}, {suckers} suckers came");
+    println!("in fifteen months: {meals:?}, {suckers} suckers came, {fought} fights");
     let ate = |who: Kind, other: Kind| *meals.get(&format!("{who:?} ate {other:?}")).unwrap_or(&0);
     // Prawns are fast, so an anemone doesn't catch many of them.
     for (kind, most) in [(Kind::Snakelocks, 1_000), (Kind::Beadlet, 400)] {
@@ -991,7 +991,11 @@ fn life_goes_on_in_porthleven() {
         (0.4..0.6).contains(&share),
         "the sea is over the rim {share}"
     );
-    assert!(fought <= 12, "{fought} fights in fifteen months");
+    // One in a few days, up to one in three weeks.
+    assert!(
+        (20..200).contains(&fought),
+        "{fought} fights in fifteen months"
+    );
     // Enough to eat: on average the stomach is over a third full.
     for kind in [Kind::Topshell, Kind::Cushion] {
         let (sum, n) = fed[kind as usize];
@@ -1024,9 +1028,9 @@ fn life_goes_on_in_porthleven_in_any_weather() {
         pool.go(pool.chapter.minutes(), u32::MAX);
         for (kind, least, most) in [
             (Kind::Barnacle, 8, 100),
-            (Kind::Mussel, 3, 40),
-            (Kind::Coralweed, 4, 14),
-            (Kind::Topshell, 2, 22),
+            (Kind::Mussel, 1, 20),
+            (Kind::Coralweed, 12, 22),
+            (Kind::Topshell, 1, 12),
             (Kind::Beadlet, 2, 10),
             (Kind::Snakelocks, 1, 6),
             (Kind::Limpet, 1, 10),

@@ -242,15 +242,16 @@ impl Rules {
             (Gunnel,        [  80.0, 150.0,  2.0,  4.0, 0.004,    3.0, 12.0, 1.0, 1.0,  8.0, 0.2]),
             ])
         } else if std::ptr::eq(place, &PORTHLEVEN) {
-            // The sea there is at 9 to 18 degrees through the year, so only some of the prawns
-            // leave for the winter. What is not here is as in the pond, and `stays` is in days.
+            // The sea there is at 9 to 18 degrees through the year, so there are no numbers for
+            // the winter. What is not here is as in the pond, and `stays` is in days. The pool is
+            // about a square meter, so `start` can be held against counts of that.
             ([0.0, 0.0, 50.0], &[
             //               small  large  start  room     come   eats stays speed numb lively hardy
-            (Coralweed,     [  50.0, 110.0, 12.0, 12.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Coralweed,     [  50.0, 110.0, 20.0, 20.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Fork,          [ 100.0, 200.0,  6.0,  6.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Beadlet,       [  14.0,  45.0,  5.0,  8.0, 0.001,   12.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Snakelocks,    [  70.0, 160.0,  3.0,  5.0, 0.000_5, 14.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
-            (Topshell,      [  12.0,  22.0, 12.0, 18.0, 0.006,   10.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Topshell,      [  12.0,  22.0,  7.0,  9.0, 0.006,   10.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             // It grazes slowly, and is out of sight by day.
             (Cushion,       [  18.0,  45.0,  2.0,  4.0, 0.002,    8.0,  0.0, 0.6, 0.0,  0.0, 1.0]),
             // Young ones. Those that are larger live in crevices farther down the shore.
@@ -261,11 +262,11 @@ impl Rules {
             (Limpet,        [  18.0,  42.0,  7.0,  9.0, 0.002,   18.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             // Smaller kinds than in the pond.
             (Barnacle,      [   5.0,  11.0, 60.0, 80.0, 0.02,     0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
-            (Mussel,        [  24.0,  52.0, 10.0, 14.0, 0.012,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
-            (Dogwhelk,      [  18.0,  32.0,  3.0,  6.0, 0.003,   10.0, 40.0, 1.0, 0.0,  0.0, 1.0]),
-            (Crab,          [  15.0,  50.0,  2.0,  4.0, 0.003,    3.5, 60.0, 1.0, 0.0,  0.0, 1.0]),
+            (Mussel,        [  24.0,  52.0,  6.0,  9.0, 0.012,    0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
+            (Dogwhelk,      [  18.0,  32.0,  2.0,  3.0, 0.003,   10.0, 40.0, 1.0, 0.0,  0.0, 1.0]),
+            (Crab,          [  15.0,  50.0,  1.0,  2.0, 0.003,    3.5, 60.0, 1.0, 0.0,  0.0, 1.0]),
             (Hermit,        [   9.5,  17.0,  4.0,  7.0, 0.005,    0.0, 60.0, 1.0, 0.0,  0.0, 1.0]),
-            (Shrimp,        [  20.0,  50.0,  7.0, 12.0, 0.03,     0.0,  0.0, 1.0, 8.0, 12.0, 0.5]),
+            (Shrimp,        [  20.0,  50.0,  7.0, 12.0, 0.03,     0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Shell,         [  14.0,  28.0,  3.0,  0.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Crumb,         [  60.0, 120.0,  3.0,  3.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),
             (Kelp,          [ 170.0, 280.0,  2.0,  2.0, 0.0,      0.0,  0.0, 1.0, 0.0,  0.0, 1.0]),

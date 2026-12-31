@@ -133,13 +133,16 @@ fn a_year_in(place: &'static Place) {
         if rule > 0.0 {
             let (days, left) = (year.days[kind as usize], year.left[kind as usize]);
             // Rock gobies stay for 3 months, and there are 1 or 2. A Cornish sucker comes a few times
-            // a year.
+            // a year, which is too few to tell how long they stay.
             let enough = match kind {
                 Kind::Goby => 4,
-                Kind::Sucker => 2,
+                Kind::Sucker => 1,
                 _ => 8,
             };
             assert!(left >= enough, "{}: {left} {kind:?} left", place.key);
+            if kind == Kind::Sucker {
+                continue;
+            }
             let stayed = days / left as f64;
             assert!(
                 (0.5..2.0).contains(&(stayed / rule)),

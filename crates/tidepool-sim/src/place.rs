@@ -296,7 +296,7 @@ pub static BAR_HARBOR: Place = Place {
 /// The shelf of slate northwest of the harbor of Porthleven in Cornwall, on a shore that is open
 /// to the swell of the Atlantic. The tide has a range of more than 5 meters at the springs, and
 /// its zero is chart datum, so the rim is at about mean sea level, which is 3.28 m above it. The
-/// water is at 9 to 18 degrees through the year, so all but some of the prawns stay for the winter.
+/// water is at 9 to 18 degrees through the year, so all of them stay for the winter.
 pub static PORTHLEVEN: Place = Place {
     key: "porthleven",
     zone: "Europe/London",
