@@ -868,14 +868,21 @@ test("nod takes new households, and recovery codes", async () => {
   if (HOSTS || resp.status !== 403) {
     const err = JSON.parse(await expectStatus(resp, 400, "nod household with a bad username"));
     assert.match(err.message, /^username must be/);
-    // an address is asked for only where codes can be emailed
-    const { email } = await c.json("GET", "/nod/api/recover");
+    // an address is asked for only where codes can be emailed, and a username
+    // only where they can't be
+    const { email, username } = await c.json("GET", "/nod/api/recover");
+    assert.equal(username, !email);
     const none = await c.json("POST", "/nod/api/household", { json: bad }, 400);
     assert.match(none.message, email ? /^signing up takes an email address/ : /^username must be/);
+    const unnamed = { password: "short", name: "Acceptance", tz: "UTC", email: "nobody@example.com" };
+    const short = await c.json("POST", "/nod/api/household", { json: unnamed }, 400);
+    assert.match(short.message, email ? /^password must be/ : /^username must be/);
   } else {
     await resp.text();
   }
   for (const page of ["start", "recover"]) await nodPage(c, `/nod/${page}`, `nod ${page} page`);
+  const unknown = await c.json("POST", "/nod/api/login", { json: { username: "nobody@example.com", password: "acceptance-run" } }, 401);
+  assert.match(unknown.message, /^wrong email or password/);
   const wrong = await c.json("POST", "/nod/api/recover",
     { json: { username: "acceptance-nobody", code: "00000-00000-00000-00000-00000", password: "acceptance-run" } }, 401);
   assert.equal(wrong.code, "wrong_login");

@@ -259,7 +259,8 @@ pub async fn me(AxumState(state): AxumState<State>, jar: Browser) -> Result<Resp
 
 #[derive(Deserialize)]
 pub struct HouseholdRequest {
-    pub username: String,
+    /// Left out where they sign in with their address (NOD-95).
+    pub username: Option<String>,
     pub password: String,
     pub name: String,
     pub tz: String,
@@ -279,6 +280,14 @@ fn given_code(code: &Option<String>) -> Option<&str> {
     code.as_deref().map(str::trim).filter(|c| !c.is_empty())
 }
 
+/// The username someone signs up with, or none if they left it out and have an
+/// `address` to sign in with instead (NOD-95). Without either it is an empty
+/// one, which is refused as too short.
+fn given_username<'a>(username: &'a Option<String>, address: &Option<String>) -> Option<&'a str> {
+    let given = username.as_deref().filter(|u| !u.trim().is_empty());
+    given.or(address.is_none().then_some(""))
+}
+
 /// Create a household and an account, once the code emailed for it is given
 /// (NOD-6, NOD-87).
 pub async fn create_household(
@@ -296,7 +305,7 @@ pub async fn create_household(
     let address = email::to_sign_up(&state, req.email.as_deref())?;
     let code = given_code(&req.code);
     let new = NewMember {
-        username: &req.username,
+        username: given_username(&req.username, &address),
         password: &req.password,
         name: &req.name,
         email: address.as_deref().zip(code),
@@ -314,6 +323,7 @@ pub async fn create_household(
 
 #[derive(Deserialize)]
 pub struct LoginRequest {
+    /// A username or an email address.
     pub username: String,
     pub password: String,
 }
@@ -513,7 +523,8 @@ pub async fn invite_info(
 #[derive(Deserialize)]
 pub struct JoinRequest {
     pub token: String,
-    pub username: String,
+    /// Left out where they sign in with their address (NOD-95).
+    pub username: Option<String>,
     pub password: String,
     pub name: String,
     pub email: Option<String>,
@@ -532,7 +543,7 @@ pub async fn join(
     let address = email::to_sign_up(&state, req.email.as_deref())?;
     let code = given_code(&req.code);
     let new = NewMember {
-        username: &req.username,
+        username: given_username(&req.username, &address),
         password: &req.password,
         name: &req.name,
         email: address.as_deref().zip(code),
@@ -592,15 +603,18 @@ pub async fn use_reset(
 
 #[derive(Deserialize)]
 pub struct RecoverRequest {
+    /// A username or an email address.
     pub username: String,
     pub code: String,
     pub password: String,
 }
 
 /// Whether codes can be emailed, for the pages that ask for one to set a
-/// password (NOD-82) or to sign up (NOD-87).
+/// password (NOD-82) or to sign up (NOD-87), and whether signing up takes a
+/// username, which it doesn't where it takes an address (NOD-95).
 pub async fn ways_to_recover(AxumState(state): AxumState<State>) -> Json<Value> {
-    Json(json!({ "email": state.mailer.is_some() }))
+    let email = state.mailer.is_some();
+    Json(json!({ "email": email, "username": !email }))
 }
 
 #[derive(Deserialize)]

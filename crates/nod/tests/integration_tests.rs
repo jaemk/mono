@@ -695,7 +695,20 @@ async fn test_email_is_off_without_a_key() {
     let (james, _alex) = household(&state).await;
     let ways = client(&state).get("/api/recover").await;
     ways.assert_status_ok();
-    assert_eq!(ways.json::<Value>(), json!({ "email": false }));
+    // there is no address to sign in with, so it takes a username
+    let on = json!({ "email": false, "username": true });
+    assert_eq!(ways.json::<Value>(), on);
+    let resp = post(
+        &client(&state),
+        "/api/household",
+        nameless("Sam", "s@mail.test"),
+    )
+    .await;
+    resp.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "username must be 3-24 characters"
+    );
     assert_eq!(email_of(&james).await, Value::Null);
     let asked = ask_email(&james, "james@mail.test", "password1").await;
     for resp in [asked, forgot(&state, "james").await] {
@@ -794,8 +807,9 @@ async fn test_an_address_is_theirs_once_its_code_is_typed_in() {
     let told = mail.nth(3).await;
     assert_eq!(told["to"], json!(["James@mail.test"]));
     assert_eq!(told["subject"], "Your address was taken off nod");
-    let account = state.site.url("/account");
-    assert!(told["text"].as_str().unwrap().contains(&account), "{told}");
+    let text = told["text"].as_str().unwrap();
+    assert!(text.contains(&state.site.url("/account")), "{text}");
+    assert!(text.contains("The username james still signs you in"));
 
     // and taking it off takes the password
     let remove = async |password: &str| {
@@ -818,7 +832,7 @@ async fn test_an_emailed_code_sets_a_new_password_once() {
     let (james, alex) = household(&state).await;
     give_email(&state, "james", "James@mail.test").await;
     let ways = client(&state).get("/api/recover").await.json::<Value>();
-    assert_eq!(ways, json!({ "email": true }));
+    assert_eq!(ways, json!({ "email": true, "username": false }));
 
     // someone without an address, and nobody, look the same and get nothing
     let mut answers = Vec::new();
@@ -1193,6 +1207,161 @@ async fn test_signing_up_takes_an_address_and_its_code() {
     post(&james, "/api/household/another", another)
         .await
         .assert_status_ok();
+}
+
+/// Someone called `name` starting a household from `address`, without a
+/// username.
+fn nameless(name: &str, address: &str) -> Value {
+    json!({ "password": "password1", "name": name, "tz": "America/New_York", "email": address })
+}
+
+async fn login(state: &State, who: &str, password: &str) -> TestResponse {
+    let body = json!({ "username": who, "password": password });
+    post(&client(state), "/api/login", body).await
+}
+
+/// The username someone signed up with, or that nod made for them.
+async fn username_of(server: &TestServer) -> String {
+    let me: Value = server.get("/api/me").await.json();
+    me["member"]["username"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn test_signing_up_takes_no_username() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let mut n = 0;
+    let mut sign_up = async |name: &str, address: &str| {
+        start(&state, nameless(name, address))
+            .await
+            .assert_status_ok();
+        n += 1;
+        let email = mail.nth(n).await;
+        let body = with(nameless(name, address), json!({ "code": code_in(&email) }));
+        let server = client(&state);
+        post(&server, "/api/household", body)
+            .await
+            .assert_status_ok();
+        (server, email["text"].as_str().unwrap().to_string())
+    };
+    // one is made from the name, and never from the address
+    let (james, text) = sign_up("James T.", "secret@mail.test").await;
+    assert_eq!(username_of(&james).await, "jamest");
+    assert!(!text.contains("already"), "{text}");
+    // with digits after it when it's taken or too short
+    let digits = |username: &str, before: &str, n: usize| {
+        let rest = username.strip_prefix(before).unwrap();
+        assert_eq!(rest.len(), n, "{username}");
+        assert!(rest.chars().all(|c| c.is_ascii_digit()), "{username}");
+    };
+    let (other, _) = sign_up("james t", "other@mail.test").await;
+    digits(&username_of(&other).await, "jamest", 4);
+    let (al, _) = sign_up("Al", "al@mail.test").await;
+    digits(&username_of(&al).await, "al", 4);
+    let (none, _) = sign_up("\u{674e}", "none@mail.test").await;
+    digits(&username_of(&none).await, "nod", 6);
+
+    // whoever joins needs none either, and an empty one is none
+    let url = post(&james, "/api/invite", json!({})).await.json::<Value>()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let alex = client(&state);
+    may_sign_up(&state, "alex@mail.test").await;
+    let join = json!({ "token": token_of(&url), "username": " ", "password": "password2",
+                       "name": "Alex", "email": "alex@mail.test", "code": "0000-0000" });
+    post(&alex, "/api/join", join).await.assert_status_ok();
+    assert_eq!(username_of(&alex).await, "alex");
+
+    // someone who signs up again is told that they have one, by email alone
+    let (_, text) = sign_up("James", "Secret@mail.test").await;
+    let there = state.site.url("/sign-in");
+    assert!(
+        text.contains("This address has a nod account already"),
+        "{text}"
+    );
+    assert!(text.contains(&there), "{text}");
+}
+
+#[tokio::test]
+async fn test_signing_in_by_address() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, alex) = household(&state).await;
+    give_email(&state, "james", "James@mail.test").await;
+
+    // in any case
+    let resp = login(&state, " james@MAIL.test ", "password1").await;
+    resp.assert_status_ok();
+    assert!(resp.maybe_cookie("nod_session").is_some());
+    login(&state, "james", "password1").await.assert_status_ok();
+
+    // a wrong password and an address nobody has get the same answer, and so
+    // does a locked account
+    let unknown = login(&state, "nobody@mail.test", "nope-nope").await;
+    unknown.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&unknown), "wrong_login");
+    let refused = async |who: &str, password: &str| {
+        let resp = login(&state, who, password).await;
+        resp.assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.json::<Value>(), unknown.json::<Value>());
+    };
+    for _ in 0..5 {
+        refused("james@mail.test", "nope-nope").await;
+    }
+    refused("james@mail.test", "password1").await;
+    // the username says that it's locked, as before
+    let resp = login(&state, "james", "password1").await;
+    resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    run_sql(&state, "DELETE FROM login_locks").await;
+
+    // two may share an address, and the password says which it is
+    give_email(&state, "alex", "james@mail.test").await;
+    let failures =
+        "SELECT coalesce(sum(failures), 0)::bigint FROM login_locks WHERE member_id > $1";
+    for (password, username) in [("password1", "james"), ("password2", "alex")] {
+        let server = client(&state);
+        let body = json!({ "username": "james@mail.test", "password": password });
+        post(&server, "/api/login", body).await.assert_status_ok();
+        assert_eq!(username_of(&server).await, username);
+        // which was no guess at the other's
+        assert_eq!(count(&state, failures, 0).await, 0);
+    }
+    refused("james@mail.test", "nope-nope").await;
+    assert_eq!(count(&state, failures, 0).await, 2);
+    // one that is locked doesn't keep the other out
+    run_sql(
+        &state,
+        "UPDATE login_locks SET locked_until = now() + interval '5 minutes'
+         WHERE member_id = (SELECT id FROM members WHERE username = 'james')",
+    )
+    .await;
+    refused("james@mail.test", "password1").await;
+    login(&state, "james@mail.test", "password2")
+        .await
+        .assert_status_ok();
+    run_sql(&state, "DELETE FROM login_locks").await;
+
+    // a recovery code takes the address too
+    let body = json!({ "password": "password2" });
+    let made = post(&alex, "/api/account/recovery", body).await;
+    let given = made.json::<Value>()["recovery_code"].clone();
+    let given = given.as_str().unwrap();
+    recover_with(&state, "nobody@mail.test", given, "password3")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    recover_with(&state, "JAMES@mail.test", given, "password3")
+        .await
+        .assert_status_ok();
+    login(&state, "alex", "password3").await.assert_status_ok();
+
+    // without the address it's the username again
+    let body = json!({ "password": "password1" });
+    post(&james, "/api/account/email/remove", body)
+        .await
+        .assert_status_ok();
+    refused("james@mail.test", "password1").await;
+    login(&state, "james", "password1").await.assert_status_ok();
 }
 
 #[tokio::test]

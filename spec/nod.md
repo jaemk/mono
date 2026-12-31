@@ -116,8 +116,8 @@ Leaving one (NOD-76) keeps the account and the others.
 
 ### NOD-6
 Anyone can create a household, at `/nod/start`, while `NOD_SIGNUP_OPEN` is `true`; otherwise it is refused
-with 403. The creator picks a username, password, and display name, gives an email address (NOD-87), becomes the first member, and is
-given a recovery code (NOD-75). Requests can't be made until the second member joins; until then the app
+with 403. The creator gives a display name, email address (NOD-87), and password, becomes the first member, and is
+given a username (NOD-95) and a recovery code (NOD-75). Requests can't be made until the second member joins; until then the app
 shows the invite page, the account page, and settings without the rules. A household that nobody has joined
 is deleted once it goes 30 days without being used and has no invite out, which frees its username. The
 invite page says so. How many can be created is limited (NOD-72).
@@ -126,7 +126,7 @@ invite page says so. How many can be created is limited (NOD-72).
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
 the SHA-256 is stored. Making one takes their password, unless they signed in within the last 10
 minutes, and a wrong one counts toward the lockout (NOD-8). It works once, lasts 7 days, and a new one
-replaces the old. The invitee picks a username, password, and display name, gives an email address (NOD-87), and joins as the second member. A household with two
+replaces the old. The invitee gives what a creator does (NOD-6), and joins as the second member. A household with two
 members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
@@ -137,8 +137,25 @@ leads to nod, and goes straight there for someone signed in, as whoever joined m
 ### NOD-8
 Usernames, passwords, password storage, sign in, sessions, lockout, and rate limits follow komino
 ACCT-3 to ACCT-6, ACCT-8 to ACCT-10, ACCT-15, ACCT-22, and ACCT-23, with nod's own tables, the
-`nod_session` cookie (path `/nod`), and `/nod/api/` endpoints. A nod account is separate from any
+`nod_session` cookie (path `/nod`), and `/nod/api/` endpoints, but for signing in by email address
+(NOD-95). A nod account is separate from any
 komino account. There is no anonymous use.
+
+### NOD-95
+Someone signs in with their email address (NOD-81) or their username, and their password. Signing up
+(NOD-6, NOD-7) doesn't ask for a username where it takes an address (NOD-87): nod makes one from the letters
+and digits of the display name, with random digits after it when it is taken or shorter than 3 characters. It
+isn't made from the address, as a partner sees the username (NOD-38) and not the address. Where email is
+off, signing up takes a username and no address. A username given anyway is used, or refused if it is taken.
+
+With an address, a wrong password, an address that no account has, and an account that is locked (NOD-8) all get the
+same answer, which says to wait after a few wrong ones. Each checks at least two passwords, so how long it takes
+doesn't say which it was either. With a username the answer says that the account is locked.
+
+The accounts that share an address, up to 4, are each tried, the oldest first. A wrong password counts toward the
+lockout of each, and one that is right for one of them doesn't count against the others.
+
+The account page says which username they have, and that it is what they sign in with once the address is taken off.
 
 ### NOD-9
 A member can change their display name in the household and their password, see and sign out their devices (as komino
@@ -1046,8 +1063,8 @@ ended does as an invite does (NOD-7).
 A recovery code sets a new password without the partner, who may not have joined yet. It is like komino's
 (ACCT-18): 25 random characters in five groups, of which only the SHA-256 is stored, typed with any case,
 spaces, and dashes. Creating a household gives one, and a member can make one on the account page with
-their password, which replaces the one they had. `/nod/recover` takes the username, the code, and a new
-password, and does what a reset link does (NOD-38). A wrong username and a wrong code get the same
+their password, which replaces the one they had. `/nod/recover` takes the username or email address, the code, and a new
+password, and does what a reset link does (NOD-38). A wrong username or address and a wrong code get the same
 answer.
 
 A code works once. Each time a member who has one sets a new password, in any way, it is replaced, so
@@ -1055,18 +1072,18 @@ whoever had the old password and made a code with it can't come back. A new code
 that stays until they say it is saved, with a button to copy it, and the response with it is `no-store`.
 
 ### NOD-81
-A member has an email address, where codes to set a new password go (NOD-82), from signing up (NOD-87), or can add or
+A member has an email address, which they sign in with (NOD-95) and where codes to set a new password go (NOD-82), from signing up (NOD-87), or can add or
 change it on the account page. Someone who has none, from before signing up took one or as they removed it, isn't made to
 add one. Only the member sees it: not their partner, nor an agent. Adding one takes their password, as a wrong
 one counts toward the lockout (NOD-8), and sends a code to the address. Typing the code in on the account page
 makes the address theirs, in place of any they had. They are notified of it (NOD-27), in case it was someone else
 on a device of theirs. Removing the address takes the password too. An address taken off or replaced is told so
-by email. Members may have the same address.
+by email, with the username that still signs them in. Members may have the same address.
 
 Email goes out through Resend, as `NOD_EMAIL_FROM`, with the key in `NOD_RESEND_API_KEY`. Without both, email is
 off: the pages don't offer it, signing up doesn't take an address, and what sends a code answers 404 `email_off`. An address added before stays, and
 can be removed. An email to confirm an address has no name or other text that a member wrote, as whoever gets it may not be
-a member; one with a code to set a password says the username.
+a member; one with a code to set a password, or word of an address taken off, says the username.
 Nothing else is sent: notifications stay with the device (NOD-26).
 
 ### NOD-82
@@ -1083,8 +1100,9 @@ However a password is changed, the member is told at their address, if they have
 
 ### NOD-87
 Signing up, by starting a household (NOD-6) or joining one as someone new (NOD-7), takes an email address, and makes
-nothing until the code sent there is typed in. The first form sends the code, once everything on it is right and the
-username is free, and the next takes it. From there they can have another sent, or go back to the form as they left it.
+nothing until the code sent there is typed in. The first form sends the code, once everything on it is right,
+and the next takes it. From there they can have another sent, or go back to the form as they left it. Where the address
+has an account already, the email with the code says so and where to sign in, and the page doesn't.
 The code is like one to set a password (NOD-82): it works once, for 15 minutes, for 5 guesses, and a new one to
 the same address replaces it. Until then only hashes of the address and the code are stored. The address is then the
 account's (NOD-81), and nobody is told of it. Starting or joining with an account they have (NOD-86) takes none.

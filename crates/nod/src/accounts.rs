@@ -21,6 +21,15 @@ pub const MAX_USERNAME_CHARS: usize = 24;
 pub const MIN_PASSWORD_CHARS: usize = 8;
 pub const MAX_PASSWORD_BYTES: usize = 256;
 pub const MAX_NAME_CHARS: usize = 40;
+/// The most of someone's name in a username made from it, which leaves room for
+/// digits after it (NOD-95).
+const NAME_IN_USERNAME: usize = 18;
+/// How many usernames are tried for someone new before giving up.
+const USERNAME_TRIES: usize = 10;
+/// How many passwords a failed sign in by address checks at least. Members may
+/// share an address, usually the two of a household, so how long it takes
+/// doesn't say how many accounts there are.
+const ADDRESS_CHECKS: usize = 2;
 
 /// How long a session lasts since it was last extended.
 pub const SESSION_DAYS: i64 = 30;
@@ -172,6 +181,16 @@ fn wrong_login() -> ApiError {
     )
 }
 
+/// The one answer to a sign in by address that fails, so that it doesn't say
+/// whether the address has an account, or one that is locked (NOD-95).
+fn wrong_address_login() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "wrong_login",
+        "wrong email or password; after a few wrong ones, wait 5 minutes",
+    )
+}
+
 fn wrong_password() -> ApiError {
     ApiError::new(
         StatusCode::UNAUTHORIZED,
@@ -262,6 +281,24 @@ pub fn validate_username(raw: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A username for someone called `name` who didn't pick one: their name alone
+/// at first, and with `digits` after it when that is taken or too short. A
+/// partner can see it (NOD-38), so it never comes from the address, which they
+/// can't.
+fn username_from(name: &str, digits: Option<u32>) -> Option<String> {
+    let plain: String = name
+        .to_lowercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(NAME_IN_USERNAME)
+        .collect();
+    match digits {
+        None => (plain.len() >= MIN_USERNAME_CHARS).then_some(plain),
+        Some(n) if plain.is_empty() => Some(format!("nod{:06}", n % 1_000_000)),
+        Some(n) => Some(format!("{plain}{:04}", n % 10_000)),
+    }
+}
+
 pub fn validate_password(pw: &str) -> Result<()> {
     if pw.chars().count() < MIN_PASSWORD_CHARS {
         return Err(ApiError::invalid(format!(
@@ -305,13 +342,6 @@ fn taken() -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "taken", "that username is taken")
 }
 
-fn taken_or(e: sqlx::Error) -> ApiError {
-    match e {
-        sqlx::Error::Database(e) if e.is_unique_violation() => taken(),
-        e => e.into(),
-    }
-}
-
 /// A session begun, and the recovery code to show once if there is a new one
 /// (NOD-75).
 pub struct SignedIn {
@@ -351,7 +381,9 @@ async fn new_session(conn: &mut PgConnection, member: i64, client: &Client) -> R
 
 /// A new member's fields, as given at household creation or joining.
 pub struct NewMember<'a> {
-    pub username: &'a str,
+    /// None for one made from their name, as they sign in with their address
+    /// (NOD-95).
+    pub username: Option<&'a str>,
     pub password: &'a str,
     pub name: &'a str,
     /// Their email address and the code sent to it, where email is on
@@ -360,16 +392,17 @@ pub struct NewMember<'a> {
 }
 
 impl NewMember<'_> {
-    /// Check every field, returning the username and name as they're stored.
-    fn validate(&self) -> Result<(String, String)> {
-        let username = validate_username(self.username)?;
+    /// Check every field, returning the username, if they picked one, and name
+    /// as they're stored.
+    fn validate(&self) -> Result<(Option<String>, String)> {
+        let username = self.username.map(validate_username).transpose()?;
         validate_password(self.password)?;
         Ok((username, validate_name(self.name)?))
     }
 }
 
 struct CheckedMember<'a> {
-    username: String,
+    username: Option<String>,
     hash: String,
     name: String,
     email: Option<(&'a str, &'a str)>,
@@ -387,8 +420,11 @@ async fn check_new_member<'a>(m: &NewMember<'a>) -> Result<CheckedMember<'a>> {
 }
 
 /// Refuse a username that someone has, before anything slow is done or
-/// counted for whoever wants it.
-async fn check_free(db: &DbPool, username: &str) -> Result<()> {
+/// counted for whoever wants it. There is nothing to refuse without one.
+async fn check_free(db: &DbPool, username: Option<&str>) -> Result<()> {
+    let Some(username) = username else {
+        return Ok(());
+    };
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE username = $1)")
             .bind(username)
@@ -405,7 +441,7 @@ async fn check_free(db: &DbPool, username: &str) -> Result<()> {
 pub async fn check_create(db: &DbPool, tz: &str, m: &NewMember<'_>) -> Result<()> {
     validate_tz(tz)?;
     let (username, _) = m.validate()?;
-    check_free(db, &username).await?;
+    check_free(db, username.as_deref()).await?;
     check_households_today(db).await
 }
 
@@ -413,7 +449,52 @@ pub async fn check_create(db: &DbPool, tz: &str, m: &NewMember<'_>) -> Result<()
 pub async fn check_join(db: &DbPool, token: &str, m: &NewMember<'_>) -> Result<()> {
     let (username, _) = m.validate()?;
     check_link(db, "invite", token).await?;
-    check_free(db, &username).await
+    check_free(db, username.as_deref()).await
+}
+
+/// Insert `m` as `username`, or none if someone has it.
+async fn insert_as(
+    conn: &mut PgConnection,
+    household: i64,
+    username: &str,
+    m: &CheckedMember<'_>,
+) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO members (household_id, username, password_hash, name)
+         VALUES ($1, $2, $3, $4) ON CONFLICT (username) DO NOTHING RETURNING id",
+    )
+    .bind(household)
+    .bind(username)
+    .bind(&m.hash)
+    .bind(&m.name)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Insert `m` with a username made from their name (NOD-95).
+async fn insert_named(
+    conn: &mut PgConnection,
+    household: i64,
+    m: &CheckedMember<'_>,
+) -> Result<i64> {
+    for i in 0..USERNAME_TRIES {
+        let digits = match i {
+            0 => None,
+            _ => Some(random_u32()?),
+        };
+        let Some(username) = username_from(&m.name, digits) else {
+            continue;
+        };
+        if let Some(id) = insert_as(conn, household, &username, m).await? {
+            return Ok(id);
+        }
+    }
+    Err(ApiError::internal("username"))
+}
+
+fn random_u32() -> Result<u32> {
+    let bytes = common::crypto::rand_bytes(4).map_err(|_| ApiError::internal("random"))?;
+    Ok(bytes.iter().fold(0, |n, b| n << 8 | u32::from(*b)))
 }
 
 async fn insert_member(
@@ -421,17 +502,12 @@ async fn insert_member(
     household: i64,
     m: &CheckedMember<'_>,
 ) -> Result<i64> {
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO members (household_id, username, password_hash, name)
-         VALUES ($1, $2, $3, $4) RETURNING id",
-    )
-    .bind(household)
-    .bind(&m.username)
-    .bind(&m.hash)
-    .bind(&m.name)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(taken_or)?;
+    let id = match &m.username {
+        Some(username) => insert_as(conn, household, username, m)
+            .await?
+            .ok_or_else(taken)?,
+        None => insert_named(conn, household, m).await?,
+    };
     if let Some((address, code)) = m.email {
         email::signed_up(conn, id, address, code).await?;
     }
@@ -514,7 +590,7 @@ pub async fn create_household(
     let tz = validate_tz(tz)?;
     // what they can put right doesn't count against them
     let (username, _) = m.validate()?;
-    check_free(db, &username).await?;
+    check_free(db, username.as_deref()).await?;
     if let Some((address, code)) = m.email {
         email::try_signup_code(db, address, code).await?;
     }
@@ -739,7 +815,7 @@ pub async fn invite_expires(db: &DbPool, me: &Me) -> Result<Value> {
 pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -> Result<String> {
     let (username, _) = m.validate()?;
     check_link(db, "invite", token).await?;
-    check_free(db, &username).await?;
+    check_free(db, username.as_deref()).await?;
     if let Some((address, code)) = m.email {
         email::try_signup_code(db, address, code).await?;
     }
@@ -1048,10 +1124,11 @@ pub async fn recover_by_email(
     Ok(signed)
 }
 
-/// Set a new password with a recovery code (NOD-75).
+/// Set a new password with the recovery code of whoever `who` names, by
+/// username or address (NOD-75).
 pub async fn recover(
     db: &DbPool,
-    username: &str,
+    who: &str,
     code: &str,
     password: &str,
     client: &Client,
@@ -1061,18 +1138,20 @@ pub async fn recover(
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             "wrong_login",
-            "wrong username or recovery code",
+            "wrong email, username, or recovery code",
         )
     };
     validate_password(password)?;
     let given = common::auth::recovery_hash(code);
-    let member: i64 =
-        sqlx::query_scalar("SELECT id FROM members WHERE username = $1 AND recovery_hash = $2")
-            .bind(normalize_username(username))
-            .bind(&given)
-            .fetch_optional(db)
-            .await?
-            .ok_or_else(wrong)?;
+    let member: i64 = sqlx::query_scalar(
+        "SELECT id FROM members
+         WHERE (username = $1 OR lower(email) = $1) AND recovery_hash = $2",
+    )
+    .bind(normalize_username(who))
+    .bind(&given)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(wrong)?;
     let hash = hash_password(password).await?;
     let mut tx = db.begin().await?;
     // it must still be their code, so it works once
@@ -1310,29 +1389,86 @@ pub async fn take_turn(conn: &mut PgConnection, me: &Me) -> Result<()> {
     Err(ApiError::unauthorized("sign in first"))
 }
 
-/// Check a username and password and start a session. An unknown username
-/// costs a hash too, so the two failures look alike.
-pub async fn login(db: &DbPool, username: &str, password: &str, client: &Client) -> Result<String> {
+/// Spend what checking `password` costs, with no account to check it against.
+async fn check_nothing(password: &str) -> Result<()> {
+    common::auth::verify_nothing(password.to_string())
+        .await
+        .map_err(hash_error)
+}
+
+/// Check a password and start a session for whoever `who` names, by username or
+/// address (NOD-95). An unknown one costs a hash too, so the failures look
+/// alike.
+pub async fn login(db: &DbPool, who: &str, password: &str, client: &Client) -> Result<String> {
+    // a username has no @
+    let by_address = who.contains('@');
+    let wrong = || match by_address {
+        true => wrong_address_login(),
+        false => wrong_login(),
+    };
+    let found = if by_address {
+        find_by_address(db, who, password, client).await?
+    } else {
+        find_by_username(db, who, password, client).await?
+    };
+    let (id, hash) = found.ok_or_else(wrong)?;
+    let mut tx = db.begin().await?;
+    if !still_theirs(&mut tx, id, &hash).await? {
+        return Err(wrong());
+    }
+    let token = new_session(&mut tx, id, client).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// The account of that username, with the stored hash that `password` matches,
+/// or none.
+async fn find_by_username(
+    db: &DbPool,
+    username: &str,
+    password: &str,
+    client: &Client,
+) -> Result<Option<(i64, String)>> {
     let id: Option<i64> = sqlx::query_scalar("SELECT id FROM members WHERE username = $1")
         .bind(normalize_username(username))
         .fetch_optional(db)
         .await?;
     let Some(id) = id else {
-        common::auth::verify_nothing(password.to_string())
-            .await
-            .map_err(hash_error)?;
-        return Err(wrong_login());
+        check_nothing(password).await?;
+        return Ok(None);
     };
-    let Some(hash) = check_password(db, id, password, client).await? else {
-        return Err(wrong_login());
-    };
-    let mut tx = db.begin().await?;
-    if !still_theirs(&mut tx, id, &hash).await? {
-        return Err(wrong_login());
+    let hash = check_password(db, id, password, client).await?;
+    Ok(hash.map(|hash| (id, hash)))
+}
+
+/// The first of the accounts with that address whose stored hash `password`
+/// matches, or none. One that is locked is passed over, as saying so would say
+/// that it's there.
+async fn find_by_address(
+    db: &DbPool,
+    address: &str,
+    password: &str,
+    client: &Client,
+) -> Result<Option<(i64, String)>> {
+    let mut wrong_for = Vec::new();
+    for id in email::named(db, address).await? {
+        match check_password(db, id, password, client).await {
+            Ok(Some(hash)) => {
+                // it wasn't a guess at the others
+                for other in wrong_for {
+                    uncount_wrong(db, other, &client.addr).await?;
+                }
+                return Ok(Some((id, hash)));
+            }
+            Ok(None) => wrong_for.push(id),
+            Err(e) if e.code == "locked" => {}
+            Err(e) => return Err(e),
+        }
     }
-    let token = new_session(&mut tx, id, client).await?;
-    tx.commit().await?;
-    Ok(token)
+    for _ in wrong_for.len()..ADDRESS_CHECKS {
+        check_nothing(password).await?;
+    }
+    Ok(None)
 }
 
 /// End one session.
@@ -1551,6 +1687,28 @@ mod tests {
         for bad in ["ab", &"a".repeat(25), "a b", "ädä", "a!", ""] {
             assert_eq!(validate_username(bad).unwrap_err().code, "invalid");
         }
+    }
+
+    #[test]
+    fn a_username_made_from_a_name_can_be_one() {
+        assert_eq!(username_from("Mary Ann", None).unwrap(), "maryann");
+        assert_eq!(username_from("Mary Ann", Some(42)).unwrap(), "maryann0042");
+        // too little of it is left without digits
+        for (name, with) in [("Al", "al2345"), ("\u{674e}", "nod012345")] {
+            assert_eq!(username_from(name, None), None);
+            assert_eq!(username_from(name, Some(12_345)).unwrap(), with);
+        }
+        let long = "x".repeat(MAX_NAME_CHARS);
+        for name in ["Al", "O'Brien-Smith", "\u{674e}", "...", &long] {
+            let made = username_from(name, Some(u32::MAX)).unwrap();
+            assert_eq!(validate_username(&made).unwrap(), made);
+        }
+    }
+
+    #[test]
+    fn random_numbers_differ() {
+        let some: std::collections::HashSet<u32> = (0..8).map(|_| random_u32().unwrap()).collect();
+        assert!(some.len() > 1);
     }
 
     #[test]

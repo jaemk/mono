@@ -989,17 +989,24 @@
       }
     }
 
-    /** The fields to sign in, or for a "new" account, with an address where
-     *  `emailed`. */
-    function accountFields(kind, emailed) {
+    /** The fields for a new account. It is signed in to with an address where
+     *  the server doesn't take a `username`, as {@link signUpWays} says. */
+    function newAccountFields({ email, username }) {
       return [
-        kind === "new" ? field("Your name", input({ name: "name", maxlength: "40", autocomplete: "nickname", required: true }), "what your partner sees") : null,
-        emailed ? field("Email", input({ name: "email", type: "email", maxlength: "254", autocomplete: "email", required: true }), "nod sends a code there to check it. Your partner doesn't see it.") : null,
-        field("Username", input({ name: "username", minlength: kind === "new" ? "3" : null, maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true }),
-          kind === "new" ? "to sign in with, no spaces" : null),
-        field("Password", input({ name: "password", type: "password", minlength: "8",
-          autocomplete: kind === "new" ? "new-password" : "current-password", required: true }), kind === "new" ? PASSWORD_HINT : null),
+        field("Your name", input({ name: "name", maxlength: "40", autocomplete: "nickname", required: true }), "what your partner sees"),
+        // what a password manager keeps the password under
+        email ? field("Email", input({ name: "email", type: "email", maxlength: "254", autocomplete: username ? "email" : "username", required: true }),
+          `${username ? "" : "You sign in with it. "}nod sends a code there to check it. Your partner doesn't see it.`) : null,
+        username ? field("Username", input({ name: "username", minlength: "3", maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true }),
+          "to sign in with, no spaces") : null,
+        field("Password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
       ];
+    }
+
+    /** The field for whose account it is, called `name` (NOD-95). */
+    function whoField(name, value) {
+      return field("Email or username", input({ name, value, maxlength: "254", inputmode: "email", autocomplete: "username",
+        autocapitalize: "none", spellcheck: "false", required: true }));
     }
 
     function values(form, names) {
@@ -1048,11 +1055,14 @@
       });
     }
 
-    /** Whether the server emails codes: to set a password (NOD-82), and to
-     *  sign up (NOD-87). */
-    async function mails() {
-      // an error from a server a deploy hasn't reached yet
-      return Boolean((await api("GET", "/recover").catch(() => ({}))).email);
+    /** Whether the server emails codes, to set a password (NOD-82) and to sign
+     *  up (NOD-87), as `email`, and whether signing up takes a `username`
+     *  (NOD-95). */
+    async function signUpWays() {
+      // an error, or no word on usernames, from a server a deploy hasn't
+      // reached yet
+      const ways = await api("GET", "/recover").catch(() => ({}));
+      return { email: Boolean(ways.email), username: ways.username !== false };
     }
 
     /** Sign up with `form`, on the tag `wrap`: send it to `path` with what
@@ -1117,7 +1127,8 @@
     function signInPage(connecting) {
       const form = el("form", { class: "form", id: "signin-form" },
         connecting ? null : el("p", {}, ABOUT),
-        accountFields("old"),
+        whoField("username"),
+        field("Password", input({ name: "password", type: "password", minlength: "8", autocomplete: "current-password", required: true })),
         submitButton("sign in"),
         el("details", { class: "forgot" }, el("summary", {}, "forgot your password?"),
           el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you saved a recovery code or your account has an email address, you can set one yourself."),
@@ -1133,11 +1144,11 @@
 
     async function startPage() {
       const turn = seq;
-      const emailed = await mails();
+      const ways = await signUpWays();
       if (turn !== seq) return undefined;
       const form = el("form", { class: "form", id: "household-form" },
         el("p", {}, ABOUT + " You get a link to send your partner, and can start asking once they've joined."),
-        accountFields("new", emailed), submitButton("create your account"));
+        newAccountFields(ways), submitButton("create your account"));
       const wrap = door("Create your account.", form);
       const view = () => show(wrap, el("div", { class: "other-way" }, el("p", {}, "If your partner sent you a link, open that instead. Have an account already?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
       signUp(wrap, form, "/household", () => ({ tz: deviceTz() }), (made) => codePage(made.recovery_code, signedInAgain), view);
@@ -1148,16 +1159,16 @@
      *  the server can (NOD-75, NOD-82). */
     async function recoverPage() {
       const turn = seq;
-      const emailed = await mails();
+      const { email } = await signUpWays();
       if (turn !== seq) return undefined;
-      return emailed ? emailCodePage() : useCodePage();
+      return email ? emailCodePage() : useCodePage();
     }
 
     function emailCodePage() {
-      const who = input({ name: "who", maxlength: "254", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true });
       const form = el("form", { class: "form", id: "email-reset-form" },
         el("p", {}, "If your account has an email address, nod can send a code there that sets a new password."),
-        field("Username or email", who), submitButton("email me a code"));
+        whoField("who"), submitButton("email me a code"));
+      const { who } = form.elements;
       const wrap = door("Forgot your password?", form);
       let sent;
       knock(wrap, form, async () => {
@@ -1171,13 +1182,11 @@
 
     /** The form for a code, which was just `sent` to them or is their own. */
     function useCodePage(sent) {
-      const username = input({ name: "username", maxlength: sent ? "254" : "24", autocomplete: "username", autocapitalize: "none", required: true });
-      if (sent) username.value = sent.who;
       const code = input({ name: "code", maxlength: "60", autocapitalize: "none", spellcheck: "false", autocomplete: sent ? "one-time-code" : null, required: true });
       const form = el("form", { class: "form", id: "recover-form" },
         el("p", {}, sent ? `If the account has an email address, a code is on its way there. It works once, for ${sent.minutes} minutes. If it doesn't come, look in spam. ` : null,
           "It sets a new password, signs out every other device, and disconnects any agents."),
-        field(sent ? "Username or email" : "Username", username),
+        whoField("username", sent ? sent.who : null),
         field(sent ? "Code" : "Recovery code", code, sent ? CODE_HINT : "five groups of five letters and digits"),
         field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
         submitButton("set password"));
@@ -1270,9 +1279,9 @@
       if (here) {
         return notForYou(here, "This invite is for your partner. Send them the link, or sign out in account to use it here.");
       }
-      const emailed = await mails();
+      const ways = await signUpWays();
       if (turn !== seq) return undefined;
-      const form = el("form", { class: "form", id: "join-form" }, accountFields("new", emailed), submitButton("join"));
+      const form = el("form", { class: "form", id: "join-form" }, newAccountFields(ways), submitButton("join"));
       const wrap = invited(info, form);
       const view = () => show(wrap, el("div", { class: "other-way" }, el("p", {}, "Have an account already? Sign in, then open this link again to join with it."),
         nav(BASE + "/sign-in", "sign in", { class: "btn" })));
@@ -1324,7 +1333,7 @@
       const { password } = await api("GET", "/invite");
       if (turn !== seq) return undefined;
       const form = el("form", { class: "form", id: "join-as-form" }, anotherFields(password), submitButton("join"));
-      const wrap = invited(info, el("p", {}, `You're signed in as ${here.member.username}, and join with that. ${apartText(info.from)}`), form);
+      const wrap = invited(info, el("p", {}, `You're signed in as ${here.member.name}, and join with that account. ${apartText(info.from)}`), form);
       let added;
       knock(wrap, form, async () => {
         added = await api("POST", "/join/as", { token, ...anotherValues(form) });
@@ -4227,11 +4236,12 @@
       return [button, form];
     }
 
-    /** The button `opener`, which asks for the password and then does `send`
-     *  with it from the button `sender`. Their ids begin with `name`. */
-    function withPassword(name, opener, sender, send) {
+    /** The button `opener`, which asks for the password, under the words
+     *  `about` if there are any, and then does `send` with it from the button
+     *  `sender`. Their ids begin with `name`. */
+    function withPassword(name, opener, sender, send, about) {
       const password = input({ name: "password", type: "password", autocomplete: "current-password", required: true });
-      const form = el("form", { class: "form", id: name + "-form" }, field("Your password", password),
+      const form = el("form", { class: "form", id: name + "-form" }, about ? el("p", {}, about) : null, field("Your password", password),
         el("div", { class: "form-actions" }, sender));
       form.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -4252,9 +4262,9 @@
         }));
     }
 
-    /** The email address that codes to set a password go to: `address`, and
-     *  one that is `pending` until the code sent there is typed in. `on` is
-     *  whether the server sends email (NOD-81). */
+    /** The email address that signs me in and that codes to set a password go
+     *  to: `address`, and one that is `pending` until the code sent there is
+     *  typed in. `on` is whether the server sends email (NOD-81, NOD-95). */
     function emailGroup({ address, pending, on }) {
       const form = (id, ...kids) => el("form", { class: "form", id }, kids);
       const send = (f, fn) => f.addEventListener("submit", (e) => {
@@ -4290,11 +4300,11 @@
           await api("POST", "/account/email/remove", { password });
           await render();
           say("Address removed.");
-        }));
+        }, `After this, you sign in with your username, ${me.member.username}.`));
       }
       return el("section", { class: "group", id: "email" }, el("h2", {}, "Email"),
-        el("p", {}, address ? `If you forget your password, nod can send a code to ${address}.`
-          : "Optional. If you forget your password, nod can send a code here that sets a new one."),
+        el("p", {}, address ? `You can sign in with ${address}, and nod can send a code there if you forget your password.`
+          : "Optional. You can sign in with it, and nod can send a code there if you forget your password."),
         el("p", { class: "hint" }, "It's used for that and to tell you when your password or address changes. Your partner doesn't see it."),
         parts);
     }
