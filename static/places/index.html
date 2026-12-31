@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Places API</title>
+    <meta name="description" content="Find towns in the United States by name, state, ZIP code, or coordinates. No key needed.">
+    <meta name="theme-color" content="#f6f8f7" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#23292a" media="(prefers-color-scheme: dark)">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://kominick.com/places/">
+    <meta property="og:title" content="Places API">
+    <meta property="og:description" content="Find towns in the United States by name, state, ZIP code, or coordinates.">
+    <link rel="icon" href="/favicon.ico?v=3" type="image/x-icon">
+    <link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+    <h1>Places API</h1>
+    <p class="lead">Find towns in the United States and its territories by name, state, ZIP code, or
+        coordinates. It needs no key, and any web page can use it.</p>
+</header>
+
+<main>
+    <section class="try" aria-label="Try it">
+        <form action="/places" method="get" role="search">
+            <label for="q">Town, ZIP code, or coordinates</label>
+            <input id="q" name="q" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" value="Newport">
+            <p class="examples">Try
+                <button type="button" data-text="Newport, RI">Newport, RI</button>
+                <button type="button" data-text="02813">02813</button>
+                <button type="button" data-text="Provedence">Provedence</button>
+                <button type="button" data-text="spring, tx">spring, tx</button>
+                <button type="button" data-text="39.74, -104.99">39.74, -104.99</button>
+            </p>
+        </form>
+
+        <div class="map">
+            <canvas id="map" role="img" aria-label="Map of the towns that the API knows, with the ones found marked"></canvas>
+            <p>Each dot is a town. Click the map to find the town there.</p>
+        </div>
+
+        <div class="found">
+            <div id="sign" class="sign" hidden>
+                <strong></strong>
+                <span class="county"></span>
+                <span class="people"></span>
+                <span class="distance"></span>
+            </div>
+            <p id="said" role="status"></p>
+            <ul id="list" aria-label="Places found"></ul>
+        </div>
+
+        <div class="exchange">
+            <div class="request">
+                <code id="request">GET https://kominick.com/places?q=Newport</code>
+                <button type="button" id="copy">Copy address</button>
+            </div>
+            <pre id="answer" tabindex="0" role="region" aria-label="The answer"></pre>
+        </div>
+    </section>
+
+    <section>
+        <h2 id="search">Search by name or ZIP code</h2>
+        <pre class="wrap"><code>GET https://kominick.com/places?q=TEXT</code></pre>
+        <p>The best matches come first, and larger towns come before smaller ones of the same name. The search forgives
+            misspellings, and it works while someone is still typing.</p>
+        <div class="table">
+            <table>
+                <thead><tr><th scope="col">Text</th><th scope="col">Finds</th></tr></thead>
+                <tbody>
+                    <tr><td><code>Newport</code></td><td>Every Newport, and towns that start with it</td></tr>
+                    <tr><td><code>newport ri</code></td><td>Newport, Rhode Island. The state can be its name or its code, with or without a comma</td></tr>
+                    <tr><td><code>Provedence</code></td><td>Providence, as no place is spelled that way</td></tr>
+                    <tr><td><code>02813</code></td><td>The town of that ZIP code. The coordinates are the ZIP code's</td></tr>
+                    <tr><td><code>028</code></td><td>ZIP codes that start with 028</td></tr>
+                    <tr><td><code>Rhode Island</code></td><td>The largest towns in the state</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p>An answer has up to 8 places. Add <code>&amp;limit=N</code> for another number, from 1 to 50. When nothing is
+            found, the list is empty.</p>
+    </section>
+
+    <section>
+        <h2 id="coordinates">Find a town by coordinates</h2>
+        <pre class="wrap"><code>GET https://kominick.com/places?at=LAT,LONG</code></pre>
+        <p>Latitude and longitude are in degrees, like <code>?at=41.49,-71.31</code>. The answer has one place: the town at
+            those coordinates, or the nearest one. The size of a town counts as well as its distance, so coordinates in a
+            city give you the city and not a neighborhood that happens to be closer.</p>
+        <p>The list is empty when the nearest place is more than 50 miles away. Only the United States and its territories are
+            covered, so coordinates just over the border give you the nearest town on the American side.</p>
+    </section>
+
+    <section>
+        <h2 id="answers">What you get</h2>
+        <p>Both kinds of request answer with JSON in the same form:</p>
+        <pre><code>{
+  "places": [
+    {
+      "name": "Charlestown",
+      "state": "RI",
+      "county": "Washington County",
+      "zip": "02813",
+      "lat": 41.401,
+      "long": -71.661,
+      "population": 8421,
+      "distance_miles": null
+    }
+  ],
+  "credit": "Place names are from GeoNames (https://www.geonames.org), CC BY 4.0."
+}</code></pre>
+        <div class="table">
+            <table>
+                <thead><tr><th scope="col">Field</th><th scope="col">What it is</th></tr></thead>
+                <tbody>
+                    <tr><td><code>name</code></td><td>The town, or another populated place such as a neighborhood</td></tr>
+                    <tr><td><code>state</code></td><td>Two letters, also for the territories, like <code>PR</code></td></tr>
+                    <tr><td><code>county</code></td><td>The county, parish, or borough, or null</td></tr>
+                    <tr><td><code>zip</code></td><td>The ZIP code when you searched for one, or null</td></tr>
+                    <tr><td><code>lat</code>, <code>long</code></td><td>Where the town is, or the ZIP code when you searched for one. With <code>at</code>, these are the town's coordinates and not the ones you sent</td></tr>
+                    <tr><td><code>population</code></td><td>How many people live there, or null when it isn't known</td></tr>
+                    <tr><td><code>distance_miles</code></td><td>With <code>at</code>, how far your coordinates are from the town's, in a straight line. With <code>q</code>, null</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section>
+        <h2 id="use">Use it</h2>
+        <h3>From a shell</h3>
+        <pre class="wrap"><code>curl'https://kominick.com/places?q=Newport,+RI&amp;limit=1'</code></pre>
+        <h3>From a web page</h3>
+        <pre><code>const query = new URLSearchParams({ q: "Newport, RI" });
+const answer = await fetch(`https://kominick.com/places?${query}`);
+const { places, error } = await answer.json();</code></pre>
+    </section>
+
+    <section>
+        <h2 id="limits">Limits and errors</h2>
+        <p>Each address can send 60 requests at once, and gets 4 more each second. That is enough to search at every key press.
+            An answer can be cached for a day, and browsers do that on their own.</p>
+        <div class="table">
+            <table>
+                <thead><tr><th scope="col">Status</th><th scope="col">When</th></tr></thead>
+                <tbody>
+                    <tr><td><code>400</code></td><td>The request has no <code>q</code> or <code>at</code>, or has both, or a value can't be read</td></tr>
+                    <tr><td><code>429</code></td><td>Too many requests. <code>Retry-After</code> says how many seconds to wait</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p>Both come with <code>{"error": "..."}</code>, which says what to do. The server doesn't log what is searched for.</p>
+    </section>
+
+    <section>
+        <h2 id="credit">Credit</h2>
+        <p>The places and ZIP codes are from <a href="https://www.geonames.org/">GeoNames</a>, under the
+            <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> license. If you show them to anyone, credit
+            GeoNames with a link.</p>
+    </section>
+</main>
+
+<footer>
+    <a href="https://kominick.com">kominick.com</a>
+</footer>
+</body>
+</html>

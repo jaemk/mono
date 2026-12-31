@@ -284,6 +284,8 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         "/split-brain/",
         "/herring/",
         "/drift/",
+        "/places/",
+        "/places?q=Newport",
     ] {
         server.get(path).await.assert_status_ok();
     }
@@ -1078,6 +1080,7 @@ async fn test_homepage_host() {
         "https://kominick.com/tick",
         "https://kominick.com/flip",
         "https://kominick.com/santa-run/2026",
+        "https://kominick.com/places/",
         "https://ip.kominick.com",
     ] {
         let place = text
@@ -1382,6 +1385,28 @@ async fn test_sites_of_files_serve() {
         let response = server.get(&format!("/{name}/nothing.js")).await;
         response.assert_status(StatusCode::NOT_FOUND);
     }
+    // PLACE-11: `/places` itself is the API, and leads only a browser to the page
+    let page = server.get("/places/").await;
+    page.assert_status_ok();
+    assert!(page.text().contains("<title>Places API</title>"));
+    let response = server
+        .get("/places")
+        .add_header(header::ACCEPT, "text/html")
+        .await;
+    response.assert_status(StatusCode::TEMPORARY_REDIRECT);
+    response.assert_header(header::LOCATION, "/places/");
+    for (file, kind) in [
+        ("app.js", "text/javascript"),
+        ("towns.bin", "application/octet-stream"),
+        ("overpass.woff2", "font/woff2"),
+    ] {
+        let response = server.get(&format!("/places/{file}")).await;
+        response.assert_status_ok();
+        response.assert_header(header::CONTENT_TYPE, kind);
+        response.assert_header(header::CACHE_CONTROL, "no-cache");
+    }
+    let response = server.get("/places/nothing.js").await;
+    response.assert_status(StatusCode::NOT_FOUND);
     // SIDE-9: the other pools have pages of their own, with the files of the first.
     for (place, name) in [
         ("monterey", "Monterey"),

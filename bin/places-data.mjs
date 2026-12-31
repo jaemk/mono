@@ -4,6 +4,8 @@
 //
 //   node bin/places-data.mjs DIR
 //
+// Run bin/places-dots.mjs after it, which makes the map of the API's page from places.tsv.
+//
 // DIR holds files from https://download.geonames.org/export/ (the same three kinds for each of
 // US, PR, GU, VI, AS, and MP), unzipped:
 //

@@ -1,13 +1,14 @@
 //! `GET /places?q=TEXT` and `GET /places?at=LAT,LONG`: the search of the `places` crate, for any page
-//! or program to ask (PLACE-9).
+//! or program to ask (PLACE-9). Its documentation is the page at `/places/` (PLACE-11).
 
+use crate::handlers::wants_html;
 use axum::{
     extract::Query,
     http::{
-        header::{CACHE_CONTROL, RETRY_AFTER},
+        header::{ACCEPT, CACHE_CONTROL, RETRY_AFTER, VARY},
         HeaderMap, Method, StatusCode, Uri,
     },
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::get,
     Json, Router,
 };
@@ -15,7 +16,12 @@ use common::auth::{Limiter, CLIENT_IP_HEADER};
 use places::Place;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
-use tower_http::cors::{Any, CorsLayer};
+use tower::Layer;
+use tower_http::{
+    compression::CompressionLayer,
+    cors::{Any, CorsLayer},
+    services::ServeDir,
+};
 
 /// How many places an answer has, unless `limit` says so, and at most.
 const USUAL: usize = 8;
@@ -33,14 +39,19 @@ const CREDIT: &str = "Place names are from GeoNames (https://www.geonames.org), 
 
 const HOW: &str = "Ask with ?q=TEXT: a town, a town and its state, a state, or a ZIP code. \
                    &limit=N gives up to that many places, from 1 to 50. \
-                   Or ask with ?at=LAT,LONG for the town of a spot, like ?at=41.49,-71.31.";
+                   Or ask with ?at=LAT,LONG for the town at those coordinates, like ?at=41.49,-71.31. \
+                   More is at https://kominick.com/places/.";
 
 pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     let anyone = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET])
         .expose_headers([RETRY_AFTER]);
-    Router::new().route("/places", get(find)).layer(anyone)
+    let page = CompressionLayer::new().layer(ServeDir::new("static/places"));
+    Router::new()
+        .route("/places", get(find))
+        .layer(anyone)
+        .nest_service("/places/", page)
 }
 
 #[derive(Deserialize)]
@@ -130,6 +141,10 @@ fn refuse(status: StatusCode, why: &str) -> Response {
 }
 
 async fn find(headers: HeaderMap, uri: Uri) -> Response {
+    // someone who opens the address without a search is after the documentation
+    if uri.query().is_none() && wants_html(&headers) {
+        return ([(VARY, ACCEPT)], Redirect::temporary("/places/")).into_response();
+    }
     let address = headers.get(CLIENT_IP_HEADER).and_then(|a| a.to_str().ok());
     if !ASKING.allow(address) {
         let why = "Too many searches. Try again in a few seconds.";
@@ -277,6 +292,88 @@ mod tests {
             is_for_anyone(&headers);
             assert_eq!(said, json!({ "error": HOW }));
         }
+    }
+
+    /// PLACE-11: what the page says is what there is.
+    #[tokio::test]
+    async fn test_the_documentation_is_true() {
+        let page = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../static/places/index.html"
+        );
+        let page = std::fs::read_to_string(page).unwrap();
+        let ask = |query: String| async move {
+            let (status, _, found) = ask(&query, "192.0.2.6").await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            found
+        };
+
+        let (_, example) = page.split_once("<pre><code>{").unwrap();
+        let (example, _) = example.split_once("</code>").unwrap();
+        let example: Value = serde_json::from_str(&format!("{{{example}")).unwrap();
+        assert_eq!(example, ask("?q=02813".to_string()).await);
+        // and it says of each field what it is
+        for field in example["places"][0].as_object().unwrap().keys() {
+            assert!(page.contains(&format!("<code>{field}</code>")), "{field}");
+        }
+
+        let said = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        for claim in [
+            format!("An answer has up to {USUAL} places."),
+            format!("from 1 to {MOST}."),
+            format!(
+                "Each address can send {BURST} requests at once, and gets {} more each second.",
+                1.0 / REFILL_SECS
+            ),
+            CREDIT.to_string(),
+        ] {
+            assert!(said.contains(&claim), "{claim}");
+        }
+
+        // the table of searches
+        for (text, name, state, zip) in [
+            ("Newport", "Newport", "RI", None),
+            ("newport ri", "Newport", "RI", None),
+            ("Provedence", "Providence", "RI", None),
+            ("02813", "Charlestown", "RI", Some("02813")),
+            ("Rhode Island", "Providence", "RI", None),
+        ] {
+            assert!(page.contains(&format!("<td><code>{text}</code></td>")));
+            let found = ask(format!("?q={}", text.replace(' ', "+"))).await;
+            let first = &found["places"][0];
+            assert_eq!(first["name"], name, "{text}");
+            assert_eq!(first["state"], state, "{text}");
+            assert_eq!(first["zip"].as_str(), zip, "{text}");
+        }
+        assert!(page.contains("<td><code>028</code></td>"));
+        let found = ask("?q=028".to_string()).await;
+        let places = found["places"].as_array().unwrap();
+        assert_eq!(places.len(), USUAL);
+        for place in places {
+            assert!(place["zip"].as_str().unwrap().starts_with("028"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_browser_without_a_search_gets_the_documentation() {
+        let open = |uri: &'static str, accept: &'static str| async move {
+            let request = Request::builder()
+                .uri(uri)
+                .header(ACCEPT, accept)
+                .body(Body::empty())
+                .unwrap();
+            router::<()>().oneshot(request).await.unwrap()
+        };
+        let there = open("/places", "text/html,*/*;q=0.8").await;
+        assert_eq!(there.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(there.headers()["location"], "/places/");
+        assert!(there.headers().get_all(VARY).iter().any(|v| v == "accept"));
+        // a program is told how to ask, and a search is a search in a browser too
+        let told = open("/places", "*/*").await;
+        assert_eq!(told.status(), StatusCode::BAD_REQUEST);
+        let found = open("/places?q=Newport", "text/html").await;
+        assert_eq!(found.status(), StatusCode::OK);
+        assert_eq!(found.headers()["content-type"], "application/json");
     }
 
     #[tokio::test]
