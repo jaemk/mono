@@ -107,7 +107,7 @@ one at the bottom that says what to do next, one step at a time:
 
 The visitor's light is labeled `your light` until the first landing. All of it is optional: the page can
 also just be watched, with the panels closed. On a phone the header is one row of icon buttons (44 px)
-and the evening, and the panel is at most 45% of the screen and scrolls.
+and the evening, and the panel is at most half of the screen and scrolls.
 
 ### FIREFLY-9
 `Field notes` lists the six kinds with what the visitor has done with each (`Not seen yet`, `Seen`,

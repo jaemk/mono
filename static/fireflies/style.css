@@ -555,7 +555,7 @@ input[type="range"] {
     max-height: calc(100% - 72px);
   }
   .tray {
-    max-height: 45%;
+    max-height: 49%;
   }
   .line-row {
     display: contents;
