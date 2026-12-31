@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { decodeTail } from "../../../static/drift/bottles.js";
 import { parseFlow, flowAt } from "../../../static/drift/water.js";
-import { DAYS, FLEET_HOUR, VISITORS, madeUpSea } from "./made-up-sea.mjs";
+import { DAYS, FLEET_HOUR, VISITORS, madeUpSea, previewAt, weekFrom } from "./made-up-sea.mjs";
 
 const sea = madeUpSea();
 
@@ -74,6 +74,17 @@ test("bottles at sea have a forecast of a week by the hour, ashore ones have non
   const at = sea.sea().bottles;
   assert.equal(sea.detail(at.find((b) => b.state === "sea").id).forecast.points.length, 168);
   assert.equal(sea.detail(at.find((b) => b.state === "ashore").id).forecast, null);
+});
+
+test("a preview of a place at sea has a current, and one on land refuses it and suggests a place that works", () => {
+  const sea = previewAt(30, -50);
+  assert.equal(sea.status, 200);
+  assert.deepEqual(Object.keys(sea.body.current), ["u", "v"]);
+  const land = previewAt(41.8, -71.4);
+  assert.equal(land.status, 422);
+  assert.match(land.body.error, /^That place is on land\. The nearest place that works is marked\.$/);
+  assert.equal(previewAt(land.body.suggest.lat, land.body.suggest.lon).status, 200);
+  assert.equal(weekFrom(30, -50).length, 168);
 });
 
 test("the flow has a current at sea and none on land or beyond 80 degrees", () => {

@@ -29,9 +29,9 @@ test("the first panel says what this is: the long sentence on a wide window, the
   });
 });
 
-test("Drop a bottle and Play all are not there until something provides them", async () => {
+test("Drop a bottle is there once the page that drops is loaded, and Play all is not there until something provides it", async () => {
   await visit(desktop, async (page) => {
-    assert.equal(await page.locator("#drop").isVisible(), false);
+    assert.equal(await page.locator("#drop").isVisible(), true);
     assert.equal(await page.locator("#play-all").isVisible(), false);
     assert.equal(await page.locator("#open-list").isVisible(), true);
     assert.equal(await page.locator("#open-about").isVisible(), true);
@@ -93,6 +93,36 @@ test("at six sizes, the panel, buttons, zoom, scale, and credit stand apart and 
       await page.waitForTimeout(300);
       await nothingOverlaps(page, size, "with the notes");
     });
+  }
+});
+
+test("at six sizes, the prompt to drop a bottle, its form, and the form after a refusal stand apart from the rest", async () => {
+  for (const size of SIX) {
+    await visit(
+      size,
+      async (page) => {
+        await page.locator("#drop").click();
+        await page.locator("#panel-title", { hasText: "Drop a bottle" }).waitFor();
+        await page.waitForTimeout(400);
+        await nothingOverlaps(page, size, "with the prompt");
+        await page.locator("#drop-list").selectOption({ label: "The Sargasso Sea" });
+        await page.locator("#panel .go").waitFor();
+        await page.waitForFunction(() => !/^Looking/.test(document.querySelector("#panel .water .what").textContent));
+        await page.waitForTimeout(1200);
+        await nothingOverlaps(page, size, "with the form");
+        await page.locator("#panel .go").click();
+        await page.locator("#panel [role=alert]").waitFor();
+        await page.waitForTimeout(400);
+        await nothingOverlaps(page, size, "with the form after a refusal");
+        const button = await page.evaluate(() => {
+          const r = document.querySelector("#panel .go").getBoundingClientRect();
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return { ok: r.top >= 0 && r.bottom <= innerHeight && top?.closest(".go") !== null, rect: [r.x, r.y, r.width, r.height] };
+        });
+        assert.ok(button.ok, `the button is in the window at ${size}: ${JSON.stringify(button)}`);
+      },
+      { expect: ["429"], before: () => (state.dropHook = () => ({ status: 429, body: { error: "You have dropped 3 bottles today. Try again tomorrow." } })) },
+    );
   }
 });
 

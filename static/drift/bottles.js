@@ -177,6 +177,39 @@ function spriteFor(glass, ashore, scale) {
 const RING = 0.82;
 const TAG_FONT = '500 15px "Alegreya Sans", sans-serif';
 
+/** The ring around a bottle at (0, 0) of the context's transform. */
+function strokeRing(ctx, radius) {
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, 6.2832);
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+  ctx.stroke();
+  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+}
+
+/**
+ * One bottle in its glass at a point of the window, for what is not one of the sea's bottles: `height`
+ * in pixels, `angle` in radians, with a ring around it or not. Leaves the context as the chart has it.
+ */
+export function drawBottleAt(ctx, x, y, glass, { height, dpr, angle = 0, ring = false, alpha = 1 }) {
+  if (ring) {
+    ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+    strokeRing(ctx, height * RING);
+  }
+  const scale = height / 20;
+  const step = Math.max(Math.round(scale * dpr * 4) / 4, 0.25);
+  const picture = spriteFor(glass, false, step);
+  const r = (scale * dpr) / step;
+  const [c, s] = [Math.cos(angle), Math.sin(angle)];
+  ctx.setTransform(c * r, s * r, -s * r, c * r, x * dpr, y * dpr);
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(picture, -picture.width / 2, -picture.height / 2);
+  ctx.globalAlpha = 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
 export function createBottles({ reduced = false } = {}) {
   /** @type {Map<number, any>} */
   const byId = new Map();
@@ -366,14 +399,7 @@ export function createBottles({ reduced = false } = {}) {
         const [c, sn] = [Math.cos(angle), Math.sin(angle)];
         if (b.id === main) {
           ctx.setTransform(dpr, 0, 0, dpr, x * dpr, (y + bob) * dpr);
-          ctx.beginPath();
-          ctx.arc(0, 0, height * RING, 0, 6.2832);
-          ctx.lineWidth = 3.5;
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-          ctx.stroke();
-          ctx.lineWidth = 1.25;
-          ctx.strokeStyle = INK;
-          ctx.stroke();
+          strokeRing(ctx, height * RING);
         }
         // sprites come in steps of a quarter pixel a unit, and are scaled the little that is left
         const step = Math.max(Math.round(scale * dpr * 4) / 4, 0.25);

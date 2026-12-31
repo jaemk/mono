@@ -35,14 +35,79 @@ const state = {
   noForecast: false,
   forecastDelay: 0,
   failForecast: false,
+  /**
+   * Answers to /api/preview and to the POST of a bottle, for a test to change: `async (request, count)` that gives
+   * `{ status, body, delay }`, or `{ lose: true }` to close the connection without an answer (`keep: true` for a
+   * POST that makes the bottle first), or nothing for the made up sea's own answer.
+   */
+  previewHook: null,
+  dropHook: null,
+  /** The words of /api/words in place of the made up sea's, and whether it fails. */
+  words: null,
+  failWords: false,
+  /** The places that were asked for a preview, as [lat, lon], and the bodies of the POSTs. */
+  previews: [],
+  posts: [],
+  /** The bottles that visitors dropped since the page was opened: { id, name, glass, lat, lon }. */
+  dropped: [],
+  /** The place that a dropped bottle is said to be near, in its detail. */
+  droppedPlace: "8 km from Charlestown, Rhode Island",
 };
 
 async function start() {
-  const { madeUpSea } = await import(pathToFileURL(join(__dirname, "../tests/made-up-sea.mjs")).href);
+  const { madeUpSea, previewAt, weekFrom, currentAt } = await import(pathToFileURL(join(__dirname, "../tests/made-up-sea.mjs")).href);
   state.sea = madeUpSea();
   state.flow = state.sea.flow();
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const hourNow = () => Math.floor(state.sea.now / 3600);
+  const droppedSea = (b) => {
+    const [u, v] = currentAt(b.lat, b.lon);
+    return {
+      id: b.id,
+      name: b.name,
+      glass: b.glass,
+      state: "sea",
+      from: [b.lat, b.lon],
+      lat: b.lat,
+      lon: b.lon,
+      hour: hourNow(),
+      current: [Math.round(u * 20) / 20, Math.round(v * 20) / 20],
+      km: 0,
+      dropped: state.sea.now,
+      ended: null,
+      place: null,
+      tail: [],
+    };
+  };
+  const droppedDetail = (id) => {
+    const b = state.dropped.find((x) => x.id === id);
+    if (!b) return null;
+    const [u, v] = currentAt(b.lat, b.lon);
+    return {
+      id,
+      name: b.name,
+      glass: b.glass,
+      state: "sea",
+      dropped: state.sea.now,
+      from: [b.lat, b.lon],
+      from_place: state.droppedPlace,
+      lat: b.lat,
+      lon: b.lon,
+      hour: hourNow(),
+      km: 0,
+      crest: null,
+      ended: null,
+      place: null,
+      current: { u: Math.round(u * 20) / 20, v: Math.round(v * 20) / 20, wave: 1.2 },
+      track: [[hourNow(), b.lat, b.lon]],
+      passed: [],
+      waves: [],
+      forecast: { made: state.sea.now, hour: hourNow(), ashore: false, points: weekFrom(b.lat, b.lon) },
+      land: null,
+    };
+  };
   state.server = createServer(async (request, response) => {
-    const { pathname: path } = new URL(request.url, "http://x");
+    const { pathname: path, searchParams } = new URL(request.url, "http://x");
     state.asked.push(path);
     const json = (status, body, headers = {}) => {
       response.writeHead(status, { "content-type": "application/json", ...headers });
@@ -51,8 +116,35 @@ async function start() {
     if (path === "/api/sea") {
       if (state.failing) return json(state.failing, { error: "The sea is being read." });
       const answer = state.sea.sea();
-      answer.bottles = answer.bottles.map((b) => ({ ...b, ...state.patch[b.id] }));
+      answer.bottles = [...answer.bottles, ...state.dropped.map(droppedSea)].map((b) => ({ ...b, ...state.patch[b.id] }));
       return json(200, answer);
+    }
+    if (path === "/api/preview") {
+      const [lat, lon] = [Number(searchParams.get("lat")), Number(searchParams.get("lon"))];
+      state.previews.push([lat, lon]);
+      const answer = (await state.previewHook?.({ lat, lon }, state.previews.length)) ?? previewAt(lat, lon);
+      if (answer.lose) return request.socket.destroy();
+      if (answer.delay) await sleep(answer.delay);
+      return json(answer.status, answer.body);
+    }
+    if (path === "/api/bottles" && request.method === "POST") {
+      let text = "";
+      for await (const chunk of request) text += chunk;
+      const body = JSON.parse(text);
+      state.posts.push(body);
+      const answer = await state.dropHook?.(body, state.posts.length);
+      const make = () => {
+        const id = 1003 + state.dropped.length;
+        state.dropped.push({ id, name: body.name, glass: body.glass, lat: body.lat, lon: body.lon });
+        return id;
+      };
+      if (answer?.lose) {
+        if (answer.keep) make();
+        return request.socket.destroy();
+      }
+      if (answer?.delay) await sleep(answer.delay);
+      if (answer?.status) return json(answer.status, answer.body);
+      return json(200, { id: make() });
     }
     if (path === "/api/flow") {
       response.writeHead(200, { "content-type": "application/octet-stream", "x-flow-date": "2026-12-31" });
@@ -62,7 +154,7 @@ async function start() {
     if (asked) {
       const id = Number(asked[1]);
       if (state.failingBottles.has(id)) return json(500, { error: "That bottle can't be read right now." });
-      const detail = state.sea.detail(id);
+      const detail = state.sea.detail(id) ?? droppedDetail(id);
       if (!detail) return json(404, { error: "There is no bottle with that number." });
       if (asked[2]) {
         if (state.forecastDelay) await new Promise((done) => setTimeout(done, state.forecastDelay));
@@ -71,7 +163,10 @@ async function start() {
       }
       return json(200, { ...detail, ...state.patch[id], forecast: state.noForecast ? null : detail.forecast });
     }
-    if (path === "/api/words") return json(200, state.sea.words());
+    if (path === "/api/words") {
+      if (state.failWords) return json(503, { error: "No words right now." });
+      return json(200, state.words ?? state.sea.words());
+    }
     const file = join(WEB, path === "/" ? "index.html" : path);
     const body = file.startsWith(WEB) ? await readFile(file).catch(() => null) : null;
     response.writeHead(body ? 200 : 404, { "content-type": TYPES[extname(file)] ?? "text/plain" });
@@ -131,6 +226,12 @@ async function visit([width, height], use, { reduced = true, shot = "", failing 
   state.noForecast = false;
   state.forecastDelay = 0;
   state.failForecast = false;
+  state.previewHook = state.dropHook = state.words = null;
+  state.failWords = false;
+  state.previews = [];
+  state.posts = [];
+  state.dropped = [];
+  state.droppedPlace = "8 km from Charlestown, Rhode Island";
   state.asked = [];
   await before?.(page);
   try {

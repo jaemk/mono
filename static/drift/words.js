@@ -150,11 +150,47 @@ export function rowLine(bottle, units, now) {
 /** The line of one of the visitor's bottles: `312 miles so far, 84 since January 3`. */
 export function yoursLine(bottle, since, units) {
   if (bottle.state !== "sea") return `${bottle.state === "stuck" ? "Stuck" : "Washed ashore"} after ${units.distance(bottle.km)}`;
+  if (bottle.km < 1) return "Has hardly moved yet";
   const so = `${units.distance(bottle.km)} so far`;
   // from the start there is nothing to compare with, and a bottle that has not moved has nothing to tell
   if (!since || since.km < 1 || bottle.km - since.km < 1) return so;
   // the unit stands in the first part already
   return `${so}, ${units.distance(bottle.km - since.km).split(" ")[0]} since ${dayOfYear(since.at)}`;
+}
+
+/** A current slower than this (m/s) is not moving, for the page. */
+export const STILL_MS = 0.05;
+
+/** The sentence about the water at a place that a bottle may be dropped at, from `{ u, v }` (m/s) or null. */
+export function waterSentence(current, units) {
+  if (!current) return "The current there can't be shown right now. You can still drop a bottle here.";
+  const ms = Math.hypot(current.u, current.v);
+  if (ms < STILL_MS) return "The water here is hardly moving now.";
+  return `The water here is going ${compass(bearingOfCurrent(current.u, current.v))} at ${units.speed(ms)}.`;
+}
+
+/** The sentence of the server about a place that does not work, with how far the place that does is, when it has one. */
+export function refusedSentence(message, from, suggest, units) {
+  const why = units.place(message);
+  if (!suggest) return why;
+  const to = [suggest.lat, suggest.lon];
+  return `${why} It is ${units.distance(distanceKm(from, to))} to the ${compass(bearingTo(from, to))}.`;
+}
+
+/** The time of the next full hour, as the visitor writes times, with the space before AM or PM that does not break. */
+export function nextHourText(seconds, { locale, timeZone } = {}) {
+  const next = (Math.floor(seconds / HOUR) + 1) * HOUR * 1000;
+  const text = new Date(next).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", timeZone });
+  return text.replace(/[\u202f\u00a0 ]+(?=[AaPp]\.?[Mm])/, "\u00a0");
+}
+
+/** The first sentences of the card of a bottle that was just dropped. */
+export function freshSentence(bottle, units, now, options) {
+  let place = bottle.from_place ? units.place(bottle.from_place) : null;
+  if (place) place = place.replace(/^on [^,]+, /, "");
+  if (place?.startsWith("on ")) place = null;
+  const at = `It is at sea${place ? `, ${place}` : ""}.`;
+  return `${at} The currents move it once an hour, for the first time at about ${nextHourText(now, options)}. Come back tomorrow and see how far it got.`;
 }
 
 /** The words of the head's first sentence, for the long form and the short one. */

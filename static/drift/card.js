@@ -1,9 +1,9 @@
 // What the panel shows for one bottle: its state in sentences, the week ahead, buttons, and its log.
 // And the short list that asks which one, where several bottles are under a press.
 
-import { bottleIcon, el } from "./dom.js";
+import { bottleIcon, el, glue } from "./dom.js";
 import { logOf } from "./log.js";
-import { count, leadSentence, nowSentence, shortDate, weekSentence } from "./words.js";
+import { count, freshSentence, leadSentence, nowSentence, shortDate, weekSentence } from "./words.js";
 
 export const LOG_SHOWN = 10;
 export const CROWD_SHOWN = 12;
@@ -20,19 +20,27 @@ export const titleIcon = (b) => bottleIcon(b.glass, { ashore: b.state !== "sea" 
 
 /**
  * The content of a card. `ctx`: `units`, `seas` (of land.js), `now()` in seconds, `mine` (whether the
- * visitor dropped it), `playTrip` (a function or null), `onEntry(entry)`, and `copy(text)` that
+ * visitor dropped it), `fresh` (just dropped: the first paragraphs are those of a new bottle), `playTrip` (a function or null), `onEntry(entry)`, and `copy(text)` that
  * answers whether the text was copied. Returns `{ node, week }`; `week` is the paragraph of the week ahead.
  */
-export function cardContent(bottle, { units, seas, now, mine, playTrip, onEntry, copy }) {
+export function cardContent(bottle, { units, seas, now, mine, fresh = false, playTrip, onEntry, copy }) {
   const week = el("p", { class: "week" });
   const sentence = bottle.state === "sea" ? weekSentence(bottle, units) : null;
-  if (sentence) week.textContent = sentence;
+  if (sentence) week.textContent = glue(sentence);
   else week.hidden = true;
 
-  const parts = [el("p", { class: "lead" }, leadSentence(bottle, units, now()))];
-  if (bottle.state === "sea") parts.push(el("p", {}, nowSentence(bottle, units)), week);
-  if (mine) parts.push(el("p", { class: "own" }, "You dropped this bottle. Its address is the way back to it, here or on another device."));
-  parts.push(actions(bottle, { playTrip, copy }));
+  // a bottle that has just been dropped has its own first paragraphs, until its card is closed
+  const parts = [];
+  if (fresh) {
+    parts.push(el("p", { class: "lead" }, freshSentence(bottle, units, now(), { locale: navigator.language })), week);
+    parts.push(el("p", { class: "own" }, "This browser remembers it. To find it from another device, keep its address."));
+    parts.push(actions(bottle, { playTrip: null, copy }));
+  } else {
+    parts.push(el("p", { class: "lead" }, leadSentence(bottle, units, now())));
+    if (bottle.state === "sea") parts.push(el("p", {}, nowSentence(bottle, units)), week);
+    if (mine) parts.push(el("p", { class: "own" }, "You dropped this bottle. Its address is the way back to it, here or on another device."));
+    parts.push(actions(bottle, { playTrip, copy }));
+  }
 
   const log = logOf(bottle, seas, units);
   parts.push(el("h3", {}, "Log"), logList(log, onEntry));

@@ -78,6 +78,43 @@ function loadLand() {
   return buildIndex(parseLand(new Uint8Array(bytes)));
 }
 
+let sharedLand = null;
+const four = (x) => Math.round(x * 1e4) / 1e4;
+
+/** The places of the week after a place, one for each hour, in the currents of the made up sea. */
+export function weekFrom(lat, lon) {
+  const points = [];
+  for (let h = 0; h < 168; h++) {
+    const [u, v] = currentAt(lat, lon);
+    lat += (v * 3.6) / KM_PER_DEGREE;
+    lon = normLon(lon + (u * 3.6) / (KM_PER_DEGREE * Math.max(Math.cos((lat * Math.PI) / 180), 0.1)));
+    points.push([four(lat), four(lon)]);
+  }
+  return points;
+}
+
+/** The answer of /api/preview for a place: { status, body }, as the server answers it. */
+export function previewAt(lat, lon) {
+  sharedLand ??= loadLand();
+  const fails = (la, lo) => isLand(sharedLand, la, lo) || nearestLand(sharedLand, la, lo, 3) !== null;
+  if (!fails(lat, lon)) {
+    const [u, v] = currentAt(lat, lon);
+    return { status: 200, body: { lat, lon, current: { u: Math.round(u * 20) / 20, v: Math.round(v * 20) / 20 } } };
+  }
+  const why = isLand(sharedLand, lat, lon) ? "That place is on land." : "That place is less than 3 km from land.";
+  for (let km = 1; km <= 300; km += km < 20 ? 1 : 5) {
+    for (let k = 0; k < 16; k++) {
+      const a = (k * 22.5 * Math.PI) / 180;
+      const la = four(lat + (km * Math.cos(a)) / KM_PER_DEGREE);
+      const lo = four(normLon(lon + (km * Math.sin(a)) / (KM_PER_DEGREE * Math.max(Math.cos((la * Math.PI) / 180), 0.1))));
+      if (Math.abs(la) < 89 && !fails(la, lo)) {
+        return { status: 422, body: { error: `${why} The nearest place that works is marked.`, suggest: { lat: la, lon: lo } } };
+      }
+    }
+  }
+  return { status: 422, body: { error: `${why} There is no place that works nearby.` } };
+}
+
 /**
  * Walks a bottle for up to `days` days from a place, one day a step, with a little noise. Returns the
  * places, one for each day including the first, and whether it came ashore (the last place is on
@@ -209,15 +246,7 @@ export function madeUpSea({ now = 1_798_700_000, seed = 20_261_231 } = {}) {
 
   function forecastOf(b) {
     if (b.state !== "sea") return null;
-    let [lat, lon] = [b.lat, b.lon];
-    const points = [];
-    for (let h = 0; h < 168; h++) {
-      const [u, v] = currentAt(lat, lon);
-      lat += (v * 3.6) / KM_PER_DEGREE;
-      lon = normLon(lon + (u * 3.6) / (KM_PER_DEGREE * Math.max(Math.cos((lat * Math.PI) / 180), 0.1)));
-      points.push([Math.round(lat * 1e4) / 1e4, Math.round(lon * 1e4) / 1e4]);
-    }
-    return { made: now - 3600, hour: b.lastHour, ashore: false, points };
+    return { made: now - 3600, hour: b.lastHour, ashore: false, points: weekFrom(b.lat, b.lon) };
   }
 
   const tailOf = (b) => {

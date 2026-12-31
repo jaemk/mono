@@ -10,7 +10,7 @@ import { notesContent } from "./notes.js";
 import { createPanels } from "./panels.js";
 import { createPing, PING_MS } from "./ping.js";
 import { createPlot, DRAW_MS } from "./plot.js";
-import { centerView, fitView, kmPerPixel, latOfY } from "./projection.js";
+import { boxOf, centerView, fitView, kmPerPixel, latOfY } from "./projection.js";
 import { FIVE_MINUTES, api, bestTraveled, nextRefresh, openingFor } from "./sea.js";
 import { createUnits } from "./units.js";
 import { createWater, parseFlow } from "./water.js";
@@ -42,10 +42,13 @@ chart.onDraw("trail", (ctx, c) => bottles.drawTails(ctx, c));
 chart.onDraw("trail", (ctx, c, ms) => plot.draw(ctx, c, ms));
 chart.onDraw("trail", (ctx, c, ms) => ping.draw(ctx, c, ms));
 chart.onDraw("top", (ctx, c, ms) => bottles.draw(ctx, c, ms));
-chart.setPicker((x, y) => bottles.pickAt(x, y));
+const pickBottles = (x, y) => bottles.pickAt(x, y);
+chart.setPicker(pickBottles);
 
 /** What the rest of the page works with. */
 export const app = {
+  reduced,
+  pickBottles,
   chart,
   bottles,
   plot,
@@ -60,6 +63,12 @@ export const app = {
   openList: () => openList(),
   openAbout: () => openAbout(),
   freeInsets: () => freeInsets(),
+  keepClear: (lat, lon, options) => keepClear(lat, lon, options),
+  isClear: (lat, lon) => isClear(lat, lon),
+  fitPlaces: (places, maxZoom) => fitPlaces(places, maxZoom),
+  nowSeconds: () => nowSeconds(),
+  clearAddress: () => clearAddress(),
+  leaveFirst: () => endCard(),
   loadSea: () => loadSea(),
   addYours: (id, km = 0) => addYours(id, km),
   provide: (hooks) => provide(hooks),
@@ -129,9 +138,34 @@ const controls = () =>
   [visible($("zoom")), visible($("corner"))].filter(Boolean).map((r) => ({ x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }));
 
 /** Shows the whole trip that is plotted, with the bottle and the place where it was dropped clear of everything. */
-function fitTrip(bottle) {
+function fitTrip(bottle, maxZoom = 9) {
   const box = plot.box();
-  if (box) chart.fitClear(box, [[bottle.lat, bottle.lon], bottle.from], controls(), { insets: freeInsets(), padding: 48 });
+  if (box) chart.fitClear(box, [[bottle.lat, bottle.lon], bottle.from], controls(), { insets: freeInsets(), padding: 48, maxZoom });
+}
+
+/** Whether a place is in the part that nothing covers, 28 px from every panel, button, and the scale, and `margin` px from the edge. */
+function isClear(lat, lon, margin = 40) {
+  const [x, y] = chart.toScreen(lat, lon);
+  // `covered` has 6 px around each part already
+  const under = covered().some((r) => x > r.x0 - 22 && x < r.x1 + 22 && y > r.y0 - 22 && y < r.y1 + 22);
+  return !under && x >= margin && x <= chart.width - margin && y >= margin && y <= chart.height - margin;
+}
+
+/** Fits some places [[lat, lon], ...] in the free part of the window, no closer than `maxZoom`. */
+function fitPlaces(places, maxZoom) {
+  chart.fitClear(boxOf(places), places, controls(), { insets: freeInsets(), padding: 56, maxZoom });
+}
+
+/**
+ * Moves the chart, when it has to, so that a place is in the part that nothing covers: 28 px from panels,
+ * buttons, and the scale, and `margin` px from the edge. Answers whether it moved.
+ */
+function keepClear(lat, lon, { margin = 40, zoom = chart.view.zoom } = {}) {
+  if (isClear(lat, lon, margin) && zoom === chart.view.zoom) return false;
+  const insets = freeInsets();
+  if (NARROW.matches) insets.bottom = Math.max(insets.bottom, ...controls().map((c) => chart.height - c.y0 + 8));
+  chart.show(lat, lon, { insets, zoom });
+  return true;
 }
 
 /** On a narrow window, moves the bottle that has the ring out from under a sheet that has opened. */
@@ -276,6 +310,8 @@ async function startYours() {
 let asked = 0;
 let cardId = null;
 let cardDetail = null;
+/** The number of a bottle that has just been dropped, while its card is open: the card has its own first paragraphs. */
+let freshId = null;
 /** The bottle of the first moment, { id, name }, which has a thin plot and a ring while no card has been opened. */
 let first = null;
 
@@ -287,6 +323,7 @@ function endCard() {
   asked++;
   cardId = null;
   cardDetail = null;
+  freshId = null;
   bottles.select(null);
   bottles.mark(null);
   first = null;
@@ -321,6 +358,9 @@ async function copy(text) {
   }
 }
 
+/** The closest the chart goes to a bottle that has just been dropped, with its week ahead. */
+const FRESH_ZOOM = 8;
+
 const hooks = { openDrop: null, playAll: null, playTrip: null };
 
 /** Part B puts its functions in: `{ openDrop, playAll, playTrip }`. A button that has its function is shown. */
@@ -336,8 +376,7 @@ function wait(text) {
 }
 
 /** Opens the card of a bottle, draws its plot, and asks for its week ahead if it has none. Answers the bottle. */
-async function showCard(id, { address = true, fit = true } = {}) {
-  const quick = id === null ? null : known(id);
+async function showCard(id, { address = true, fit = true, fresh = false, quick = id === null ? null : known(id) } = {}) {
   panels.open("card", {
     title: quick?.name ?? "One bottle",
     icon: quick ? titleIcon(quick) : null,
@@ -351,6 +390,7 @@ async function showCard(id, { address = true, fit = true } = {}) {
   const mine = ++asked;
   cardId = id;
   cardDetail = null;
+  freshId = fresh ? id : null;
   if (address && id !== null) setAddress(id);
   let detail;
   try {
@@ -372,9 +412,9 @@ async function showCard(id, { address = true, fit = true } = {}) {
   plot.setThin(false);
   plot.start();
   chart.quietNames(true);
-  if (fit) fitTrip(detail);
+  if (fit) fitTrip(detail, fresh ? FRESH_ZOOM : 9);
   chart.invalidate();
-  say(`${detail.name}: ${units.distance(detail.km)} traveled.`);
+  say(fresh ? `${detail.name} is at sea.` : `${detail.name}: ${units.distance(detail.km)} traveled.`);
   return detail;
 }
 
@@ -385,6 +425,7 @@ function fillCard(detail, mine = asked) {
     seas: store.seas,
     now: nowSeconds,
     mine: yours.has(detail.id),
+    fresh: freshId === detail.id,
     playTrip: hooks.playTrip,
     onEntry: showEntry,
     copy,
@@ -418,6 +459,7 @@ async function askWeek(detail, week, mine) {
     plot.set(detail);
     // the line is not drawn again from its start
     plot.start(Date.now() - DRAW_MS);
+    if (freshId === detail.id) fitTrip(detail, FRESH_ZOOM);
     chart.invalidate();
   } catch {
     if (mine === asked) restore();
@@ -523,6 +565,8 @@ function openAbout() {
 // ---- the page ----
 
 function say(text) {
+  // what the chart shows, which is told a moment after a move, must not take the place of this
+  clearTimeout(announce);
   $("status").textContent = text;
 }
 

@@ -105,12 +105,13 @@ test("a press on water, away from bottles, does not open a plot", async () => {
 
 test("the wheel zooms toward the pointer and keeps the place under it", async () => {
   await visit(desktop, async (page) => {
-    const before = await page.evaluate(() => window.drift.chart.fromScreen(300, 250));
+    // below the first panel, which has the button to drop a bottle now
+    const before = await page.evaluate(() => window.drift.chart.fromScreen(300, 450));
     const zoom = (await view(page)).zoom;
-    await page.mouse.move(300, 250);
+    await page.mouse.move(300, 450);
     await page.mouse.wheel(0, -300);
     await settle(page);
-    const after = await page.evaluate(() => window.drift.chart.fromScreen(300, 250));
+    const after = await page.evaluate(() => window.drift.chart.fromScreen(300, 450));
     assert.ok((await view(page)).zoom > zoom + 0.2);
     assert.ok(Math.abs(after.lat - before.lat) < 0.05 && Math.abs(after.lon - before.lon) < 0.05, `${JSON.stringify(before)} ${JSON.stringify(after)}`);
   });

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createUnits } from "../../../static/drift/units.js";
 import {
-  bearingOfCurrent, bearingTo, compass, count, dayOfYear, distanceKm, headSentences, isoDate, leadSentence,
-  longDate, nowSentence, rowLine, shortDate, span, weekSentence, withThe, yoursLine,
+  STILL_MS, bearingOfCurrent, bearingTo, compass, count, dayOfYear, distanceKm, freshSentence, headSentences, isoDate, leadSentence,
+  longDate, nextHourText, nowSentence, refusedSentence, rowLine, shortDate, span, waterSentence, weekSentence, withThe, yoursLine,
 } from "../../../static/drift/words.js";
 
 const mi = createUnits({ language: "en-US" });
@@ -113,11 +113,64 @@ test("a row of the list says days and miles, or where and after how long", () =>
 test("a line of the visitor's own bottle", () => {
   const b = bottle({ km: 312 });
   assert.equal(yoursLine(b, null, km), "312 km so far");
+  assert.equal(yoursLine(bottle({ km: 0 }), null, km), "Has hardly moved yet");
   assert.equal(yoursLine(b, { km: 100, at: T0 }, km), "312 km so far, 212 since June 4");
   assert.equal(yoursLine(b, { km: 0, at: T0 }, km), "312 km so far");
   assert.equal(yoursLine(b, { km: 311.5, at: T0 }, km), "312 km so far");
   assert.equal(yoursLine(bottle({ state: "ashore", km: 40 }), null, km), "Washed ashore after 40 km");
   assert.equal(yoursLine(bottle({ state: "stuck", km: 40 }), null, km), "Stuck after 40 km");
+});
+
+test("the water at a place for a drop: its way and speed, hardly moving, or not known", () => {
+  assert.equal(waterSentence({ u: 0.2, v: 0.2 }, mi), "The water here is going northeast at 0.6 mph.");
+  assert.equal(waterSentence({ u: 0.2, v: 0.2 }, km), "The water here is going northeast at 1 km/h.");
+  assert.equal(waterSentence({ u: -0.3, v: 0 }, km), "The water here is going west at 1.1 km/h.");
+  assert.equal(waterSentence({ u: 0.03, v: 0.03 }, km), "The water here is hardly moving now.");
+  assert.equal(waterSentence({ u: 0, v: 0 }, mi), "The water here is hardly moving now.");
+  assert.equal(waterSentence(null, mi), "The current there can't be shown right now. You can still drop a bottle here.");
+  assert.equal(STILL_MS, 0.05);
+  assert.equal(waterSentence({ u: 0.05, v: 0 }, km), "The water here is going east at 0.2 km/h.");
+});
+
+test("a place that does not work: the sentence of the server and how far the one that works is", () => {
+  const message = "That place is on land. The nearest place that works is marked.";
+  const from = [41.28, -71.62];
+  assert.equal(refusedSentence(message, from, { lat: 41.28, lon: -71.55 }, mi), `${message} It is 3.6 miles to the east.`);
+  assert.equal(refusedSentence(message, from, { lat: 41.28, lon: -71.55 }, km), `${message} It is 5.8 km to the east.`);
+  assert.equal(refusedSentence(message, from, { lat: 41.5, lon: -71.62 }, km), `${message} It is 24 km to the north.`);
+  const none = "That place is on land. There is no place that works nearby.";
+  assert.equal(refusedSentence(none, from, null, km), none);
+  assert.equal(refusedSentence("That place is less than 3 km from land.", from, null, mi), "That place is less than 1.9 miles from land.");
+});
+
+test("the next full hour is written as the visitor writes times", () => {
+  const at = Date.UTC(2027, 0, 5, 15, 20) / 1000;
+  assert.equal(nextHourText(at, { locale: "en-US", timeZone: "UTC" }), "4:00\u00a0PM");
+  assert.equal(nextHourText(at, { locale: "en-US", timeZone: "America/New_York" }), "11:00\u00a0AM");
+  assert.equal(nextHourText(at, { locale: "de", timeZone: "UTC" }), "16:00");
+  assert.equal(nextHourText(Date.UTC(2027, 0, 5, 15, 0) / 1000, { locale: "en-US", timeZone: "UTC" }), "4:00\u00a0PM");
+  assert.equal(nextHourText(Date.UTC(2027, 0, 5, 23, 59) / 1000, { locale: "en-US", timeZone: "UTC" }), "12:00\u00a0AM");
+});
+
+test("the card of a bottle that was just dropped says where it is, when the currents move it, and to come back", () => {
+  const at = Date.UTC(2027, 0, 5, 15, 20) / 1000;
+  const options = { locale: "en-US", timeZone: "UTC" };
+  const b = { from_place: "8 km from Charlestown, Rhode Island" };
+  assert.equal(
+    freshSentence(b, mi, at, options),
+    "It is at sea, 5 miles from Charlestown, Rhode Island. The currents move it once an hour, for the first time at about 4:00\u00a0PM. Come back tomorrow and see how far it got.",
+  );
+  assert.match(freshSentence(b, km, at, options), /^It is at sea, 8 km from Charlestown, Rhode Island\. /);
+  assert.match(freshSentence({ from_place: null }, mi, at, options), /^It is at sea\. The currents move it once an hour, for the first time at about 4:00\u00a0PM\./);
+  assert.match(freshSentence({}, mi, at, options), /^It is at sea\. The currents/);
+  assert.match(freshSentence({ from_place: "on Crete, 3 km from Rethymno, Greece" }, km, at, options), /^It is at sea, 3 km from Rethymno, Greece\. /);
+  assert.match(freshSentence({ from_place: "on Crete" }, km, at, options), /^It is at sea\. /);
+});
+
+test("a bottle that is a few hours old reads well", () => {
+  const now = T0 + 5.5 * 3600;
+  assert.equal(leadSentence(bottle({ dropped: T0, km: 5, hour: now / 3600 }), mi, now), "At sea for 5 hours. It has traveled 3.1 miles.");
+  assert.equal(leadSentence(bottle({ dropped: T0, km: 5 }), km, now), "At sea for 5 hours. It has traveled 5 km.");
 });
 
 test("the first sentence of the head, for none, one, and many", () => {

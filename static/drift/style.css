@@ -507,6 +507,210 @@ p.own {
   accent-color: var(--ink);
 }
 
+/* ---- dropping a bottle ---- */
+
+#chart.picking,
+#chart.picking:active {
+  cursor: crosshair;
+}
+#panel[data-panel="drop"] #panel-body {
+  padding-bottom: 0;
+}
+#panel .ask {
+  margin: 0 0 6px;
+  font-size: 19px;
+  line-height: 1.2;
+  font-weight: 500;
+}
+#panel .near {
+  margin: 0 0 10px;
+  font-size: 15px;
+  line-height: 1.3;
+  color: var(--ink2);
+}
+.pick-list {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pick-list select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 8px;
+}
+.coords {
+  margin: 0 0 8px;
+}
+.coords summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.coords summary:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.coords form {
+  padding: 2px 0 4px;
+}
+.field {
+  margin: 0 0 10px;
+}
+.field label {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 15px;
+}
+.field input {
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 10px;
+}
+.field input[aria-invalid] {
+  border-color: var(--magenta);
+  border-width: 2px;
+}
+#panel .field-error {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--magenta);
+}
+.field-error[hidden],
+.refusal[hidden] {
+  display: none;
+}
+.coords form button {
+  min-height: 44px;
+}
+
+#panel .water {
+  margin: 2px 0 0;
+  font-size: 18px;
+  line-height: 1.25;
+}
+#panel .water .again {
+  display: block;
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--ink2);
+}
+.glass {
+  border: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  min-width: 0;
+}
+.glass legend {
+  padding: 0 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.tile {
+  position: relative;
+  display: block;
+}
+.tile input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.tile-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 60px;
+  padding: 4px 2px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 15px;
+}
+.tile-body .bottle {
+  display: grid;
+  place-items: center;
+}
+.tile input:checked + .tile-body {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+  background: #f2f2ec;
+  font-weight: 500;
+}
+.tile input:focus-visible + .tile-body {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tile input:disabled + .tile-body {
+  color: var(--ink2);
+}
+.name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 10px;
+}
+.name .label {
+  font-size: 15px;
+  font-weight: 700;
+}
+.name .chosen {
+  font-size: 18px;
+  font-weight: 500;
+}
+.name .another {
+  margin-left: auto;
+  min-height: 44px;
+}
+.foot {
+  position: sticky;
+  bottom: 0;
+  margin-top: 8px;
+  padding: 10px 0 16px;
+  background: var(--white);
+  box-shadow: 0 -10px 8px -8px rgba(35, 48, 59, 0.18);
+}
+#panel .refusal {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--magenta);
+}
+.go {
+  width: 100%;
+  min-height: 48px;
+  font-size: 17px;
+}
+.go:disabled {
+  background: #e9e9e3;
+  border-color: var(--line);
+  color: var(--ink2);
+}
+
 /* ---- the controls on the chart ---- */
 
 #zoom {
@@ -761,6 +965,10 @@ p.own {
     max-height: 45dvh;
     border-radius: 10px 10px 0 0;
     border-bottom: 0;
+  }
+  /* the glass, the name, and the button are in view on a small phone too */
+  #panel[data-panel="drop"] {
+    max-height: min(64dvh, max(45dvh, 380px));
   }
   #panel.tall {
     max-height: 88dvh;
