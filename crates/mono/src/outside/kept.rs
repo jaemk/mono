@@ -81,6 +81,13 @@ where
         self.last(url).map(|had| had.what)
     }
 
+    /// Whether [`Kept::get`] would have to ask at `url`: there is no new
+    /// answer, and none is on its way.
+    pub fn asks(&self, url: &str) -> bool {
+        let new = self.last(url).is_some_and(|a| Instant::now() < a.until);
+        !new && !lock(&self.asked).contains_key(url)
+    }
+
     fn last(&self, url: &str) -> Option<Answer<T>> {
         lock(&self.answers).cache_get(url).cloned()
     }
@@ -197,6 +204,26 @@ mod tests {
         assert_eq!(timed(kept.get(url)).await, (Ok(1), 0));
         sleep(MINUTE).await;
         assert_eq!(timed(kept.get(url)).await, (Ok(2), 200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_it_says_when_it_would_ask() {
+        let (kept, url) = (kept(), "asks, 300, 200 fail");
+        assert!(kept.asks(url));
+        let while_under_way = async {
+            sleep(MS * 100).await;
+            kept.asks(url)
+        };
+        let (_, asks) = tokio::join!(kept.get(url), while_under_way);
+        assert!(!asks, "it is on its way");
+        assert!(!kept.asks(url), "it is new");
+        sleep(MINUTE * 10).await;
+        assert!(kept.asks(url));
+        // not at once again after a failure
+        assert_eq!(kept.get(url).await, Ok(1));
+        assert!(!kept.asks(url));
+        sleep(MINUTE).await;
+        assert!(kept.asks(url));
     }
 
     #[tokio::test(start_paused = true)]

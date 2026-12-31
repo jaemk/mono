@@ -20,6 +20,7 @@
 - Feature specs live in `spec/`; see `spec/README.md` for status
 - Main binary is `mono` in `crates/mono`
 - Calls to other services go through `common::trace::upstream`, named by host or by what they are to us and never by url, and the background work of a site with a database is begun with `common::trace::spawn`. That way the log says what was slow and whose it was (`spec/watch.md`, WATCH-11). It must not say what a visitor asked for
+- What a visitor's page on outside needs from weather.gov is asked through `Visit::get` (`crates/mono/src/outside/pace.rs`), which limits it (`spec/outside.md`, OUT-11), and never with `Kept::get` alone
 
 ## Build & Check
 ```bash

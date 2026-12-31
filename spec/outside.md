@@ -81,3 +81,19 @@ checked if that is more than 15 minutes.
 A spot with no name of the visitor's own (OUT-5), as from `?at=` or the browser's location, is called after its town by
 `places::near` (PLACE-10), and by its latitude and longitude where there is none. weather.gov is only asked where the
 forecast for a spot is, and its time zone.
+
+### OUT-11
+How much visitors can have asked of other services is limited (`crates/mono/src/outside/pace.rs`), so that nobody can make
+this site send weather.gov request after request by opening one spot after another. Opening a page counts once, and only
+when something has to be asked for it: there is no new answer (OUT-9), and none is on its way. That is up to four
+requests, of which each can be sent a second time. Choosing a place (OUT-6) counts too, as weather.gov is asked whether it
+has forecasts there. Quonnie never counts.
+
+- An address (an IPv6 /64) has 16 at once and gets another every 10 seconds. That is enough to choose all eight saved
+  places one after the other.
+- All visitors together have 40 at once on each machine and get another every 2 seconds, which is about two requests a
+  second when it goes on.
+- One too many shows what is kept, however old. When no forecast is, the page says that too many were opened, as a 429 with
+  `Retry-After`. A place that is chosen then is remembered without knowing whether it has forecasts.
+- An address can have 2000 radar tiles fetched at once, all that four places can play, and gets another every second. Tiles
+  that are kept don't count. One too many is a 429. Over all visitors, 8 are fetched at a time.

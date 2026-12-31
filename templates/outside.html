@@ -816,7 +816,7 @@
 {% else %}
     <section class="outage">
         <h2>No forecast right now</h2>
-        <p>The National Weather Service did not answer. Try again in a few minutes.</p>
+        <p>{{ no_answer }}</p>
         <footer><p>Place names are from <a href="https://www.geonames.org">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p></footer>
     </section>
 {% endif %}

@@ -1995,6 +1995,66 @@ async fn test_outside_when_weather_gov_is_slow() {
     keeps.abort();
 }
 
+/// OUT-11
+#[tokio::test]
+async fn test_outside_asks_only_so_much_for_an_address() {
+    let server = get_server().await;
+    let asked = slow_weather(1, Some(serde_json::json!([])), |_, _| true).await;
+    let ask = |path: &str, accept: &'static str, address: &'static str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+            .add_header("fly-client-ip", address)
+    };
+    let (hurried, other) = ("198.51.100.20", "198.51.100.21");
+    let denver = "/?at=39.74,-104.99";
+    ask(denver, "*/*", other).await.assert_status_ok();
+    let before = asked.lock().unwrap().len();
+
+    // there are no forecasts for these, which has to be asked for each
+    let elsewhere = |i: usize| format!("/?at=51.51,{i}");
+    let mut opened = 0;
+    let refused = loop {
+        let page = ask(&elsewhere(opened), "text/html", hurried).await;
+        if page.status_code() != StatusCode::NOT_FOUND {
+            break page;
+        }
+        opened += 1;
+    };
+    // one more for each ten seconds that this took
+    assert!((16..20).contains(&opened), "{opened}");
+    refused.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    refused.assert_header(header::RETRY_AFTER, "60");
+    let html = refused.text();
+    assert!(html.contains("No forecast right now"));
+    assert!(html.contains("Too many forecasts were opened"));
+    assert!(!html.contains("did not answer"));
+    assert!(html.contains(TO_CHARLESTOWN));
+    let text = ask(&elsewhere(opened), "*/*", hurried).await;
+    text.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert!(text.text().contains("Too many forecasts were opened"));
+    // choosing a place asks too
+    let chosen = server
+        .post("/outside/places")
+        .add_header(header::HOST, "outside.kominick.com")
+        .add_header("fly-client-ip", hurried)
+        .form(&[("go", "40,-70 At sea")])
+        .await;
+    chosen.assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(asked.lock().unwrap().len(), before + opened);
+
+    // what is kept is still shown, and Quonnie whether it is or not
+    let page = ask(denver, "*/*", hurried).await;
+    page.assert_status_ok();
+    assert!(page.text().contains("First: 40 F"));
+    assert_eq!(asked.lock().unwrap().len(), before + opened);
+    ask("/", "*/*", hurried).await.assert_status_ok();
+    // and others aren't held back
+    let page = ask(&elsewhere(opened), "*/*", other).await;
+    page.assert_status(StatusCode::NOT_FOUND);
+}
+
 /// A tile as the radar's source draws it, 30 dBZ all over.
 fn radar_tile() -> Vec<u8> {
     let mut tile = Vec::new();

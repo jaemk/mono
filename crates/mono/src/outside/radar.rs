@@ -8,16 +8,16 @@
 
 mod paint;
 
-use super::{fetch, CLIENT};
+use super::{fetch, pace::address, CLIENT};
 use axum::body::Bytes;
 use axum::extract::Path;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cached::proc_macro::cached;
-use common::trace;
+use common::{auth::Limiter, trace};
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Timestamp};
 use serde::Serialize;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -32,6 +32,9 @@ const RUN_FOR: SignedDuration = SignedDuration::from_hours(12);
 
 /// How many tiles are fetched at a time, over all visitors.
 static FETCHES: Semaphore = Semaphore::const_new(8);
+/// How many an address can have fetched at once, and in how many seconds it
+/// gets another (OUT-11). A place can play about 500.
+static TILES: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(2000.0, 1.0));
 
 /// Read per request so a test can point it at its own server.
 fn api_url() -> String {
@@ -227,10 +230,17 @@ impl Drop for Laps {
     key = "String",
     convert = r#"{ url.to_string() }"#
 )]
-async fn get_tile_cached(url: &str, laps: &Laps) -> Result<Bytes, String> {
+async fn get_tile_cached(
+    url: &str,
+    address: Option<&str>,
+    laps: &Laps,
+) -> Result<Bytes, StatusCode> {
+    if !TILES.allow(address) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
     get_tile(url, laps).await.map_err(|e| {
         tracing::error!("failed to get a radar tile: {e:#}");
-        e.to_string()
+        StatusCode::BAD_GATEWAY
     })
 }
 
@@ -260,7 +270,10 @@ async fn get_tile(url: &str, laps: &Laps) -> anyhow::Result<Bytes> {
     Ok(paint::repaint(&tile)?.into())
 }
 
-pub async fn tile(Path((frame, z, x, y)): Path<(String, u32, u32, String)>) -> Response {
+pub async fn tile(
+    headers: HeaderMap,
+    Path((frame, z, x, y)): Path<(String, u32, u32, String)>,
+) -> Response {
     let y = y.strip_suffix(".png").and_then(|y| y.parse().ok());
     let (Some(frame), Some(y)) = (Frame::named(&frame, Timestamp::now()), y) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -272,7 +285,7 @@ pub async fn tile(Path((frame, z, x, y)): Path<(String, u32, u32, String)>) -> R
     let url = format!("{}/cache/tile.py/1.0.0/{layer}/{z}/{x}/{y}.png", api_url());
     // until [`get_tile`] begins, someone else is getting this tile
     let laps = Laps::begin("waiting for another visitor's fetch");
-    match get_tile_cached(&url, &laps).await {
+    match get_tile_cached(&url, address(&headers), &laps).await {
         Ok(tile) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
@@ -281,11 +294,7 @@ pub async fn tile(Path((frame, z, x, y)): Path<(String, u32, u32, String)>) -> R
             tile,
         )
             .into_response(),
-        Err(_) => (
-            StatusCode::BAD_GATEWAY,
-            [(header::CACHE_CONTROL, "no-store")],
-        )
-            .into_response(),
+        Err(status) => (status, [(header::CACHE_CONTROL, "no-store")]).into_response(),
     }
 }
 
@@ -295,6 +304,20 @@ mod tests {
 
     fn at(time: &str) -> Timestamp {
         format!("2026-12-25T{time}:00Z").parse().unwrap()
+    }
+
+    /// OUT-11
+    #[tokio::test]
+    async fn test_an_address_has_only_so_many_tiles_fetched() {
+        let hurried = "198.51.100.8";
+        let most = (0..).take_while(|_| TILES.allow(Some(hurried))).count();
+        assert!((2000..2010).contains(&most), "{most}");
+        let mut headers = HeaderMap::new();
+        headers.insert(common::auth::CLIENT_IP_HEADER, hurried.parse().unwrap());
+        let frame = Frame::Seen(Timestamp::now()).name();
+        let answer = tile(headers, Path((frame, 6, 19, "23.png".to_string()))).await;
+        assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(answer.headers()[header::CACHE_CONTROL], "no-store");
     }
 
     #[test]
