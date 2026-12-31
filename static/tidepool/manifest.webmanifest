@@ -1,0 +1,16 @@
+{
+  "name": "Tide pool",
+  "short_name": "Tide pool",
+  "description": "Simulated tide pools that follow the actual tide and weather. Everyone who visits sees the same ones.",
+  "id": "/tidepool/",
+  "start_url": "/tidepool/",
+  "scope": "/tidepool/",
+  "display": "standalone",
+  "background_color": "#12302f",
+  "theme_color": "#12302f",
+  "icons": [
+    { "src": "/tidepool/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/tidepool/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/tidepool/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

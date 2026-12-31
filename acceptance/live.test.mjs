@@ -503,6 +503,32 @@ test("threeway, bells, tidepool, and unplugged serve their pages and files", asy
   for (const script of scripts) await expectStatus(await c.get(`/tidepool/${script}`), 200, script);
 });
 
+/** That `page` links the manifest at `at`, which starts at `start` and whose icons are there. */
+async function installs(c, page, at, start) {
+  const html = await expectStatus(await c.get(page, { headers: { accept: "text/html" } }), 200, page);
+  const link = html.match(/<link rel="manifest" href="([^"]+)"/)?.[1];
+  // the pools' pages name their files relative to /tidepool/
+  assert.equal(new URL(link, new URL(start, "https://site.test")).pathname, at, page);
+  const answer = await c.get(at);
+  const manifest = JSON.parse(await expectStatus(answer, 200, at));
+  assert.equal(answer.headers.get("content-type"), "application/manifest+json");
+  assert.equal(manifest.start_url, start);
+  for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
+}
+
+test("tick, komino, and tidepool can be installed", async () => {
+  const c = new Client();
+  await installs(c, "/tick", "/tick/static/manifest.webmanifest", "/tick");
+  await installs(c, "/komino", "/komino/static/manifest.webmanifest", "/komino");
+  for (const place of ["", "monterey/", "oahu/", "bar-harbor/"]) {
+    await installs(c, `/tidepool/${place}`, "/tidepool/manifest.webmanifest", "/tidepool/");
+  }
+});
+
+hostTest("outside can be installed", async () => {
+  await installs(new Client("https://outside.kominick.com"), "/", "/static/outside/manifest.webmanifest", "/");
+});
+
 test("herring serves its page and its files", async () => {
   const c = new Client();
   expectRedirect(await c.get("/herring"), "/herring/", "/herring");

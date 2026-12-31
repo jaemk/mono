@@ -1630,6 +1630,64 @@ async fn test_outside_shows_what_is_left_of_the_forecast() {
     assert!(!html.contains("No hourly forecast"));
 }
 
+/// OUT-1, SIDE-12, TICK-38, UI-48
+#[tokio::test]
+async fn test_sites_can_be_installed() {
+    let server = get_server().await;
+    fake_weather(0, Some(serde_json::json!([]))).await;
+    let get = |host: &str, path: &str| {
+        server
+            .get(path)
+            .add_header(header::HOST, host)
+            .add_header(header::ACCEPT, "text/html")
+    };
+    let (outside, home) = ("outside.kominick.com", "kominick.com");
+    // the pools name their files relative to /tidepool/
+    for (host, page, files, scope) in [
+        (outside, "/", "/static/outside/", "/"),
+        (home, "/tick", "/tick/static/", "/tick"),
+        (home, "/komino", "/komino/static/", "/komino"),
+        (home, "/tidepool/", "", "/tidepool/"),
+        (home, "/tidepool/monterey/", "", "/tidepool/"),
+        (home, "/tidepool/oahu/", "", "/tidepool/"),
+        (home, "/tidepool/bar-harbor/", "", "/tidepool/"),
+    ] {
+        let html = get(host, page).await;
+        html.assert_status_ok();
+        let html = html.text();
+        for (rel, file) in [
+            ("manifest", "manifest.webmanifest"),
+            ("apple-touch-icon", "icon-192.png"),
+        ] {
+            let link = format!("<link rel=\"{rel}\" href=\"{files}{file}\"");
+            assert!(html.contains(&link), "{link} on {page}");
+        }
+
+        let files = if files.is_empty() { scope } else { files };
+        let answer = get(host, &format!("{files}manifest.webmanifest")).await;
+        answer.assert_status_ok();
+        answer.assert_header(header::CONTENT_TYPE, "application/manifest+json");
+        let manifest: serde_json::Value = answer.json();
+        assert_eq!(manifest["display"], "standalone", "{page}");
+        for key in ["id", "start_url", "scope"] {
+            assert_eq!(manifest[key], scope, "{key} of {page}");
+        }
+        get(host, scope).await.assert_status_ok();
+        // every icon is there, at the size it says
+        let icons = manifest["icons"].as_array().unwrap();
+        let purposes: Vec<_> = icons.iter().map(|icon| &icon["purpose"]).collect();
+        assert_eq!(purposes, ["any", "any", "maskable"], "{page}");
+        for icon in icons {
+            let got = get(host, icon["src"].as_str().unwrap()).await;
+            got.assert_status_ok();
+            got.assert_header(header::CONTENT_TYPE, icon["type"].as_str().unwrap());
+            let bytes = got.as_bytes();
+            let size = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+            assert_eq!(format!("{}x{}", size(16), size(20)), icon["sizes"]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn test_outside_opens_with_the_alerts() {
     let server = get_server().await;

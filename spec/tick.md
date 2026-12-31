@@ -14,6 +14,11 @@ and stylesheet are served under `/tick/static/`. No other route exists under `/t
 The server keeps no state for tick: no database, no cookies, no config flag. Audio never
 leaves the browser.
 
+### TICK-38
+The page links a web app manifest (`/tick/static/manifest.webmanifest`: name `tick`, start url and scope
+`/tick`, standalone display) with 192px, 512px, and maskable 512px icons, so tick can be installed to a
+home screen or desktop. There is no service worker.
+
 ## Capture
 
 ### TICK-3

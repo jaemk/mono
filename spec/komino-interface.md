@@ -9,6 +9,12 @@ The lobby shows a hand of 4 as the opening peek does, then the two ways in: `cre
 field for a room code. The settings for a new room (SET-1) are folded under `room settings`,
 next to a line naming the ones chosen, worded as in the room (SET-4).
 
+### UI-48
+Every page links a web app manifest (`/komino/static/manifest.webmanifest`: name `komino`, start url and
+scope `/komino`, standalone display) with 192px, 512px, and maskable 512px icons, so komino can be
+installed to a home screen or desktop. It opens at the lobby. There is no service worker: there is no
+game without a connection.
+
 ## Card faces
 
 ### UI-1
