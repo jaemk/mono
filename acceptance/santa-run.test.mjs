@@ -18,6 +18,7 @@ const PAGE = `${BASE}/santa-run/2026`;
 const TIMEOUT_MS = 60000;
 const RUNS = [1, 2, 3, 4, 5];
 const CORS = { "access-control-allow-origin": "*" };
+const TILES = /tile\.openstreetmap\.org|nationalmap\.gov/;
 
 let browser;
 let close;
@@ -54,11 +55,14 @@ function stub(req, { photon = "found", routes = true, tiles = false }) {
     const body = { code: "Ok", routes: [{ geometry: { coordinates: coords } }], waypoints: coords.map(() => ({ distance: 1 })) };
     return req.respond({ headers: CORS, status: 200, contentType: "application/json", body: JSON.stringify(body) });
   }
-  if (!tiles && /tile\.openstreetmap\.org|nationalmap\.gov/.test(url)) return req.respond({ status: 404, body: "" });
+  if (!tiles && TILES.test(url)) return req.respond({ status: 404, body: "" });
   return req.continue();
 }
 
-/** Open the page in a fresh context (no route cache) and wait for its routes. */
+/**
+ * Open the page in a fresh context (no route cache) and wait for its routes.
+ * `tiles` has the answer to each map tile it asked for, from the start on.
+ */
 async function open(t, opts = {}) {
   const context = await browser.createBrowserContext();
   t.after(() => context.close());
@@ -66,11 +70,15 @@ async function open(t, opts = {}) {
   await page.setViewport(opts.viewport || { width: 1200, height: 900 });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  const tiles = [];
+  page.on("response", (r) => {
+    if (TILES.test(r.url())) tiles.push({ status: r.status(), url: r.url() });
+  });
   await page.setRequestInterception(true);
   page.on("request", (r) => stub(r, opts).catch(() => {}));
   await page.goto(`${PAGE}${opts.query || ""}`, { waitUntil: "load" });
   await settled(page);
-  return { page, errors };
+  return { page, errors, tiles };
 }
 
 /** Wait until no run is still loading. */
@@ -378,27 +386,24 @@ test("santa-run keeps checked runs in full color while one is expanded, and dims
 });
 
 test("santa-run basemaps load OpenStreetMap and USGS tiles with their credits", async (t) => {
-  const { page } = await open(t, { tiles: true });
-  const seen = [];
-  page.on("response", (r) => {
-    if (/tile\.openstreetmap\.org|nationalmap\.gov/.test(r.url())) seen.push({ status: r.status(), url: r.url() });
-  });
+  const { page, tiles } = await open(t, { tiles: true });
   const buttons = await page.$$eval("button[data-basemap]", (bs) => bs.map((b) => b.dataset.basemap));
   assert.deepEqual(buttons, ["streets", "satellite"]);
   for (const [key, host, credit] of [
     ["satellite", "basemap.nationalmap.gov", /USGS The National Map/],
     ["streets", "tile.openstreetmap.org", /OpenStreetMap contributors/],
   ]) {
-    seen.length = 0;
     await page.click(`button[data-basemap="${key}"]`);
     await page.waitForFunction(
       (h) => [...document.querySelectorAll(".leaflet-tile-loaded")].some((img) => img.src.includes(h)),
       { timeout: TIMEOUT_MS },
       host,
     );
-    const tiles = seen.filter((s) => s.url.includes(host));
-    assert.ok(tiles.length > 0, `${key}: no tiles from ${host}`);
-    assert.deepEqual(tiles.filter((s) => s.status !== 200), [], `${key}: tiles that failed`);
+    // the page opens with the street map, so the browser has those tiles by now
+    // and may only ask whether they are still good (304)
+    const got = tiles.filter((s) => s.url.includes(host));
+    assert.ok(got.some((s) => s.status === 200), `${key}: no tiles from ${host}`);
+    assert.deepEqual(got.filter((s) => ![200, 304].includes(s.status)), [], `${key}: tiles that failed`);
     assert.match((await ui(page)).attribution, credit, `${key} credit`);
   }
   // the imagery is scaled up past its native zoom 16 instead of going blank
