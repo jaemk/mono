@@ -148,6 +148,13 @@ test("places are found for other services, from pages of any site too", async ()
   assert.ok(near.places[0].distance_miles < 2, `it is ${near.places[0].distance_miles} miles away`);
   const { error } = await c.json("GET", "/places", {}, 400);
   assert.match(error, /\?q=TEXT/);
+
+  // the documentation, also for a browser at the address without a search
+  const page = await c.get("/places", { headers: { accept: "text/html" }, redirect: "follow" });
+  assert.match(await expectStatus(page, 200, "the documentation"), /<h1>Places API<\/h1>/);
+  const dots = await c.get("/places/towns.bin");
+  assert.equal(dots.status, 200, "the towns of its map");
+  assert.ok((await dots.arrayBuffer()).byteLength > 10_000);
 });
 
 const hostTest = HOSTS ? test : test.skip;
@@ -172,6 +179,7 @@ const SITES = [
   "https://kominick.com/tick",
   "https://kominick.com/flip",
   "https://kominick.com/santa-run/2026",
+  "https://kominick.com/places/",
   "https://ip.kominick.com",
 ];
 

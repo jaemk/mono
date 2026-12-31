@@ -115,7 +115,7 @@ is from there, straight over the ground and to one decimal. In the answer to a `
   Both have `{"error": "..."}` that says what to do.
 - An answer can be cached for a day. Only the path is logged, never the search or the spot.
 
-The weather page lists places from it while a search is typed (OUT-8).
+The weather page lists places from it while a search is typed (OUT-8). Its documentation is PLACE-11.
 
 ### PLACE-10
 `places::near(lat, long)` gives the town that a spot is in or near, with no other service asked. The nearest place is
@@ -133,3 +133,19 @@ often a street of houses or a trailer park, so how many people live in a place c
 
 Of the spots of the ZIP codes, three in four get the town that the post office names, and 999 in 1000 its state. The
 others mostly get a part of that town or a neighbor. It looks at every place once, which takes about a millisecond.
+
+### PLACE-11
+`https://kominick.com/places/` is the documentation of PLACE-9, one page with no build step (`static/places`). A browser
+that opens `/places` with no search is led there, and a program is still told how to ask. The homepage has a card for it.
+
+- At the top the API can be tried. Text that is typed is searched for once the keys stop, and latitude and longitude ask
+  for the town there. The page shows the address that it asks, the answer as it came, the first place on a sign, and the
+  others in a list, where each can be put on the sign.
+- The map has a dot for every town with people, larger ones for larger towns, and the places found are marked on it. A
+  click on it asks for the town there. Alaska, Hawaii, and the territories have panels of their own around the other states.
+- The rest says how to ask, what each field is, the limits, the errors, and how to credit GeoNames. A test compares it
+  with the API: the example answer, the fields, the numbers, and the searches in the table.
+- Without scripts the documentation is all there, and the form leads to the answer.
+
+The dots are in `static/places/towns.bin` (46 KB), which `node bin/places-dots.mjs` writes from `places.tsv`. It is run
+after `bin/places-data.mjs`, and a test fails when it wasn't.

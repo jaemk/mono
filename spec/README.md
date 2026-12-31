@@ -38,7 +38,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Herring | done | [herring.md](herring.md) |
 | Drift | done | [drift.md](drift.md) |
 | Outside: installing it, places, a slow weather.gov | done | [outside.md](outside.md) |
-| Places: a search for towns and ZIP codes | done | [places.md](places.md) |
+| Places: a search for towns and ZIP codes, its API and documentation | done | [places.md](places.md) |
 | Database: connections, starting without it, backups | done | [database.md](database.md) |
 | Watch | done | [watch.md](watch.md) |
 

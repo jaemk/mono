@@ -253,6 +253,20 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
 
+  places:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-places
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/places-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
+
   unplugged:
     runs-on: ubuntu-latest
     timeout-minutes: 20
