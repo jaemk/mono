@@ -2031,90 +2031,10 @@ async fn test_outside_at_a_spot_without_a_forecast() {
     assert!(page.text().contains(TO_CHARLESTOWN));
 }
 
-/// Run a stand-in for Open-Meteo's search, and have outside ask it. It knows
-/// Denver in Colorado and in Germany, and a few more, it breaks on "broken", and
-/// says that it was asked too often on "too much". Returns what it was asked for.
-async fn fake_places() -> Arc<std::sync::Mutex<Vec<String>>> {
-    type Params = std::collections::HashMap<String, String>;
-    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = asked.clone();
-    let search = move |axum::extract::Query(params): axum::extract::Query<Params>| async move {
-        let country = params.get("countryCode").map(String::as_str);
-        let name = params["name"].to_lowercase();
-        let line = [Some(name.as_str()), country].into_iter().flatten();
-        log.lock()
-            .unwrap()
-            .push(line.collect::<Vec<_>>().join(" in "));
-        let place =
-            |name: &str, code: &str, state: &str, county: Option<&str>, lat: f64, long: f64| {
-                serde_json::json!({
-                    "name": name, "country_code": code, "admin1": state, "admin2": county,
-                    "latitude": lat, "longitude": long,
-                })
-            };
-        let found = match (name.as_str(), country) {
-            ("denver" | "denver, colorado", None) => vec![
-                place(
-                    "Denver",
-                    "US",
-                    "Colorado",
-                    Some("Denver"),
-                    39.739_15,
-                    -104.990_25,
-                ),
-                place("Denver", "DE", "Bavaria", None, 48.0, 11.0),
-            ],
-            ("newport ri", None) => {
-                let park = ("Newport River Park", "North Carolina", Some("Carteret"));
-                vec![place(park.0, "US", park.1, park.2, 34.78, -76.86)]
-            }
-            ("newport, rhode island", None) => {
-                let county = Some("Newport");
-                vec![place(
-                    "Newport",
-                    "US",
-                    "Rhode Island",
-                    county,
-                    41.49,
-                    -71.31,
-                )]
-            }
-            ("port washington", None) => {
-                let state = "New York";
-                vec![place(
-                    "Port Washington",
-                    "US",
-                    state,
-                    Some("Nassau"),
-                    40.83,
-                    -73.7,
-                )]
-            }
-            ("san juan", Some("PR")) => {
-                vec![place(
-                    "San Juan", "PR", "San Juan", None, 18.46633, -66.10572,
-                )]
-            }
-            ("broken", _) => return Err(StatusCode::SERVICE_UNAVAILABLE),
-            ("too much", _) => return Err(StatusCode::TOO_MANY_REQUESTS),
-            // it leaves the list out
-            _ => return Ok(axum::Json(serde_json::json!({"generationtime_ms": 0.5}))),
-        };
-        Ok(axum::Json(serde_json::json!({ "results": found })))
-    };
-    let api = axum::Router::new().route("/v1/search", axum::routing::get(search));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, api).await });
-    std::env::set_var("PLACES_API_URL", url);
-    asked
-}
-
 /// OUT-3
 #[tokio::test]
 async fn test_outside_searches_for_places() {
     let server = get_server().await;
-    let asked = fake_places().await;
     let ask = |path: &str, accept: &'static str| {
         server
             .get(path)
@@ -2124,68 +2044,151 @@ async fn test_outside_searches_for_places() {
     let page = ask("/?q=Denver", "text/html").await;
     page.assert_status_ok();
     let html = page.text();
-    let button = "<button name=\"go\" value=\"39.74,-104.99 Denver, CO\"";
-    assert_eq!(html.matches(button).count(), 1, "{html}");
-    assert!(!html.contains("Bavaria"), "it has no forecasts");
+    let button = "<button name=\"go\" value=\"39.74,-104.9";
+    assert!(html.contains(button), "{html}");
+    assert!(html.contains(" Denver, CO\"><b>Denver, CO</b> <span>Denver County</span>"));
     assert!(html.contains(TO_CHARLESTOWN));
+    assert!(html.contains(
+        "<p>Place names are from <a href=\"https://www.geonames.org\">GeoNames</a> (<a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>).</p>"
+    ));
+    assert!(html.contains("/static/outside/search.js"));
+    // a search is not an outage
+    assert!(!html.contains("No forecast right now"));
+    assert!(!html.contains("No forecast for this spot"));
 
-    // the state needs no comma, and an answer is kept
-    for _ in 0..2 {
-        let text = ask("/?q=Denver+CO", "*/*").await;
+    // the state needs no comma, and text with a name and a state is not taken for another name
+    for path in [
+        "/?q=Newport,+RI",
+        "/?q=Newport+RI",
+        "/?q=newport+rhode+island",
+    ] {
+        let text = ask(path, "*/*").await;
         text.assert_status_ok();
-        assert_eq!(
-            text.text(),
-            "Denver, CO (Denver): outside.kominick.com/?at=39.74,-104.99\n"
+        let text = text.text();
+        assert!(
+            text.starts_with("Newport, RI (Newport County): outside.kominick.com/?at=41.4"),
+            "{path}: {text}"
         );
     }
-    for path in ["/?q=san+juan,+pr", "/?q=San+Juan+Puerto+Rico"] {
-        let text = ask(path, "*/*").await.text();
-        assert_eq!(
-            text,
-            "San Juan, PR: outside.kominick.com/?at=18.47,-66.11\n"
-        );
-    }
-    assert_eq!(
-        *asked.lock().unwrap(),
-        [
-            "denver",
-            "denver co",
-            "denver, colorado",
-            "san juan in PR",
-            "san juan puerto rico",
-            "san juan in PR",
-        ]
-    );
-
-    // the start of another name isn't taken for one with its state, nor a name that has a state's
-    // in it for a town there
-    let text = ask("/?q=Newport+RI", "*/*").await.text();
-    assert!(text.starts_with("Newport, RI (Newport)"), "{text}");
     let text = ask("/?q=Port+Washington", "*/*").await.text();
     assert!(text.starts_with("Port Washington, NY"), "{text}");
+    let text = ask("/?q=San+Juan+Puerto+Rico", "*/*").await.text();
+    assert!(text.starts_with("San Juan, PR"), "{text}");
 
-    let page = ask("/?q=Nowhere", "text/html").await;
+    // misspelled
+    let text = ask("/?q=Provedence,+RI", "*/*").await.text();
+    assert!(text.starts_with("Providence, RI"), "{text}");
+
+    // a ZIP code is in the name, also in the one that is remembered
+    let text = ask("/?q=02813", "*/*").await.text();
+    assert!(
+        text.starts_with("Charlestown, RI 02813 (Washington County): outside.kominick.com/?at=41."),
+        "{text}"
+    );
+    let html = ask("/?q=02813", "text/html").await.text();
+    assert!(
+        html.contains(" Charlestown, RI 02813\"><b>Charlestown, RI 02813</b>"),
+        "{html}"
+    );
+
+    // no more than 8, and nothing found
+    let text = ask("/?q=Springfield", "*/*").await.text();
+    assert_eq!(text.lines().count(), 8, "{text}");
+    let page = ask("/?q=Qqqqqxz", "text/html").await;
     page.assert_status_ok();
-    assert!(page.text().contains("No place found"));
-    let text = ask("/?q=Nowhere", "*/*").await.text();
-    assert_eq!(text, "No place found for Nowhere.\n");
+    assert!(page.text().contains("No place found for Qqqqqxz"));
+    let text = ask("/?q=Qqqqqxz", "*/*").await.text();
+    assert_eq!(text, "No place found for Qqqqqxz.\n");
 
-    // an outage isn't told as there being no such place
-    let page = ask("/?q=broken", "text/html").await;
-    page.assert_status(StatusCode::BAD_GATEWAY);
-    assert!(!page.text().contains("No place found"));
-    let text = ask("/?q=broken", "*/*").await;
-    text.assert_status(StatusCode::BAD_GATEWAY);
-    assert!(text.text().contains("did not answer"));
+    // what is searched for is escaped
+    let html = ask("/?q=%22%3E%3Cscript%3Ealert(1)%3C/script%3E", "text/html").await;
+    let html = html.text();
+    assert!(!html.contains("<script>alert"), "{html}");
+    assert!(html.contains("No place found for"));
+}
 
-    // told that it was too much, it isn't asked again for a while (so this stays last), but what is
-    // known can still be found
-    for path in ["/?q=too+much", "/?q=Boulder"] {
-        let text = ask(path, "*/*").await;
-        text.assert_status(StatusCode::BAD_GATEWAY);
+/// OUT-8
+#[tokio::test]
+async fn test_outside_lists_places_as_json() {
+    let server = get_server().await;
+    fake_weather(1, Some(serde_json::json!([]))).await;
+    let list = |path: &str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "outside.kominick.com")
+    };
+    let answer = list("/outside/places?q=Newport,+RI").await;
+    answer.assert_status_ok();
+    // what is typed is not kept by the browser
+    answer.assert_header(header::CACHE_CONTROL, "no-store");
+    assert!(answer
+        .header(header::CONTENT_TYPE)
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    let json: serde_json::Value = answer.json();
+    let first = &json["places"][0];
+    assert_eq!(first["name"], "Newport, RI");
+    assert_eq!(first["county"], "Newport County");
+    let at = first["at"].as_str().unwrap();
+    assert!(at.starts_with("41.4") && at.contains(",-71.3"), "{at}");
+    assert_eq!(first.as_object().unwrap().len(), 3, "{first}");
+    // the same list as the page's
+    let page = server
+        .get("/?q=Newport,+RI")
+        .add_header(header::HOST, "outside.kominick.com")
+        .add_header(header::ACCEPT, "text/html")
+        .await
+        .text();
+    assert!(page.contains(&format!("<button name=\"go\" value=\"{at} Newport, RI\">")));
+
+    let many: serde_json::Value = list("/outside/places?q=Springfield").await.json();
+    assert_eq!(many["places"].as_array().unwrap().len(), 8);
+
+    // the ZIP code is in the name
+    let zip: serde_json::Value = list("/outside/places?q=02813").await.json();
+    assert_eq!(zip["places"][0]["name"], "Charlestown, RI 02813");
+    assert_eq!(zip["places"][0].as_object().unwrap().len(), 3);
+
+    let misspelled: serde_json::Value = list("/outside/places?q=Provedence").await.json();
+    assert_eq!(misspelled["places"][0]["name"], "Providence, RI");
+
+    // without a search, or with one that can't be read, it is a mistake, and an empty one is not
+    for path in [
+        "/outside/places",
+        "/outside/places?x=1",
+        "/outside/places?q=%FF",
+    ] {
+        list(path).await.assert_status(StatusCode::BAD_REQUEST);
     }
-    assert_eq!(asked.lock().unwrap().last().unwrap(), "too much");
-    ask("/?q=Denver", "*/*").await.assert_status_ok();
+    for path in [
+        "/outside/places?q=",
+        "/outside/places?q=+++",
+        "/outside/places?q=Qqqqqxz",
+    ] {
+        let answer = list(path).await;
+        answer.assert_status_ok();
+        answer.assert_header(header::CACHE_CONTROL, "no-store");
+        assert_eq!(answer.text(), "{\"places\":[]}", "{path}");
+    }
+
+    // only the first 100 letters count: what comes after them is left out
+    let long = format!("/outside/places?q=Springfield{}z", "+".repeat(200));
+    let long = list(&long).await;
+    long.assert_status_ok();
+    let long: serde_json::Value = long.json();
+    let short: serde_json::Value = list("/outside/places?q=Springfield").await.json();
+    assert_eq!(long["places"].as_array().unwrap().len(), 8);
+    assert_eq!(long, short);
+
+    // the form's POST goes on working
+    let chosen = server
+        .post("/outside/places")
+        .add_header(header::HOST, "outside.kominick.com")
+        .form(&[("go", "41.49,-71.31 Newport, RI")])
+        .await;
+    chosen.assert_status(StatusCode::SEE_OTHER);
+    chosen.assert_header(header::LOCATION, "/?at=41.49,-71.31");
 }
 
 /// OUT-4, OUT-5, OUT-6, OUT-7

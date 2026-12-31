@@ -1,12 +1,18 @@
-use axum::{body::Body, http::Request, middleware::Next, response::Response};
+use axum::{
+    body::Body,
+    http::{Request, Uri},
+    middleware::Next,
+    response::Response,
+};
 
 /// The length of the tokens in links that let someone in, a sha-256's in hex.
 const TOKEN_CHARS: usize = 64;
 
-/// `path` for the log, without the tokens in it: whoever has a link to join
-/// or to set a password can use it. A radar tile's is left out too, as it says
-/// where a visitor to the weather page is.
-fn loggable(path: &str) -> String {
+/// The path of `uri` for the log, never its query (a search is typed text), and without the
+/// tokens in it: whoever has a link to join or to set a password can use it. A radar tile's is
+/// left out too, as it says where a visitor to the weather page is.
+fn loggable(uri: &Uri) -> String {
+    let path = uri.path();
     if path.starts_with("/outside/radar/") {
         return "/outside/radar/(tile)".to_string();
     }
@@ -25,7 +31,7 @@ fn loggable(path: &str) -> String {
 }
 
 pub async fn trace_middleware(request: Request<Body>, next: Next) -> Response {
-    let path = loggable(request.uri().path());
+    let path = loggable(request.uri());
     let host = request
         .headers()
         .get("host")
@@ -79,22 +85,32 @@ pub async fn trace_middleware(request: Request<Body>, next: Next) -> Response {
 mod tests {
     use super::*;
 
+    fn logged(text: &str) -> String {
+        loggable(&text.parse::<Uri>().expect("a uri"))
+    }
+
     #[test]
     fn what_is_private_in_a_path_is_not_logged() {
         let token = common::auth::new_token().unwrap();
-        assert_eq!(loggable(&format!("/nod/join/{token}")), "/nod/join/(token)");
-        assert_eq!(loggable(&format!("/join/{token}")), "/join/(token)");
+        assert_eq!(logged(&format!("/nod/join/{token}")), "/nod/join/(token)");
+        assert_eq!(logged(&format!("/join/{token}")), "/join/(token)");
         assert_eq!(
-            loggable(&format!("/nod/api/reset/{token}/")),
+            logged(&format!("/nod/api/reset/{token}/")),
             "/nod/api/reset/(token)/"
         );
         assert_eq!(
-            loggable("/outside/radar/seen-202612251750/6/19/23.png"),
+            logged("/outside/radar/seen-202612251750/6/19/23.png"),
             "/outside/radar/(tile)"
         );
         let commit = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         for path in ["/", "/nod/api/reset/use", &format!("/pr/{commit}")] {
-            assert_eq!(loggable(path), path);
+            assert_eq!(logged(path), path);
         }
+    }
+
+    #[test]
+    fn what_is_searched_for_is_not_logged() {
+        assert_eq!(logged("/outside/places?q=x"), "/outside/places");
+        assert_eq!(logged("/?q=x"), "/");
     }
 }

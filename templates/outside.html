@@ -107,8 +107,9 @@
             color: var(--muted);
         }
         .elsewhere .find { display: flex; gap: 0.75rem; flex: 0 1 20rem; }
+        .elsewhere .field { position: relative; flex: 1; min-width: 0; }
         .elsewhere input {
-            flex: 1;
+            width: 100%;
             min-width: 0;
             height: 2.5rem;
             padding: 0 0.7rem;
@@ -151,6 +152,74 @@
             outline-offset: 2px;
         }
         .elsewhere [hidden] { display: none; }
+
+        /* the places listed under the search field, from search.js */
+        .suggestions {
+            position: absolute;
+            z-index: 10;
+            top: calc(100% + 0.25rem);
+            left: 0;
+            min-width: 100%;
+            width: max-content;
+            max-width: min(24rem, calc(100vw - 2rem));
+            padding: 0.25rem 0;
+            border: 1px solid var(--border);
+            border-radius: 0.35rem;
+            background: var(--sky);
+            color: var(--muted);
+            box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.25);
+        }
+        .suggestions ul { margin: 0; padding: 0; list-style: none; }
+        .suggestions .none { margin: 0; padding: 0.7rem 0.75rem; color: var(--muted); }
+        .suggestions li {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: 0 0.6rem;
+            min-height: 2.75rem;
+            padding: 0.45rem 0.75rem 0.45rem calc(0.75rem - 0.25rem);
+            border-left: 0.25rem solid transparent;
+            font-size: 1rem;
+            line-height: 1.25;
+            overflow-wrap: anywhere;
+            cursor: pointer;
+        }
+        .suggestions b {
+            font-family: var(--display);
+            font-size: 1.2rem;
+            font-weight: 500;
+            color: var(--ink);
+        }
+        .suggestions li:hover { background: var(--sky-deep); }
+        /* the bar and the underline mark it without color */
+        .suggestions [aria-selected="true"] {
+            background: var(--sky-deep);
+            border-left-color: var(--ink);
+        }
+        .suggestions [aria-selected="true"] b { text-decoration: underline; text-underline-offset: 0.15em; }
+        /* muted is 3.9:1 on these backgrounds in light mode */
+        .suggestions li:hover span, .suggestions [aria-selected="true"] span { color: var(--ink); }
+        /* the bars are drawn in forced colors, so the others are made to match the box */
+        @media (forced-colors: active) {
+            .suggestions li { border-left-color: Canvas; }
+            .suggestions [aria-selected="true"] {
+                /* its colors are the system's pair, and no backplate is drawn behind the text */
+                forced-color-adjust: none;
+                background: Highlight;
+                border-left-color: HighlightText;
+            }
+            .suggestions [aria-selected="true"] b, .suggestions [aria-selected="true"] span {
+                color: HighlightText;
+            }
+        }
+        .sr {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+        }
         .elsewhere svg {
             width: 1em;
             height: 1em;
@@ -606,7 +675,7 @@
 {% endif %}
     <nav class="elsewhere" aria-label="Places">
         <form class="find" action="/" role="search">
-            <input type="search" name="q" value="{{ query | default(value="") }}" placeholder="Town or ZIP code" aria-label="Town or ZIP code" maxlength="100" autocomplete="off" enterkeyhint="search" required>
+            <div class="field"><input type="search" name="q" value="{{ query | default(value="") }}" placeholder="Town or ZIP code" aria-label="Town or ZIP code" maxlength="100" autocomplete="off" enterkeyhint="search" required></div>
             <button>Search</button>
         </form>
         <form id="here" method="post" action="/outside/places" {% if places.follow %}data-follow="{{ at }}"{% endif %}>
@@ -713,6 +782,7 @@
         {% if radar_zone %}
         <p>The radar is the National Weather Service's and its forecast is from NOAA's HRRR model, both by way of the <a href="https://mesonet.agron.iastate.edu/">Iowa Environmental Mesonet</a>. The map is made with <a href="https://www.naturalearthdata.com/">Natural Earth</a>.</p>
         {% endif %}
+        <p>Place names are from <a href="https://www.geonames.org">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). What you type in the search is sent to this site as you type, and isn't kept.</p>
         <p>Your location is only used if you select it, and again when you come back while it is the place you chose last. It is rounded to about half a mile before it leaves your browser. The places you save and the last one you chose are kept in a cookie in your browser.</p>
         {% if spot.home %}
         <p>For plain text: <code>curl outside.kominick.com</code></p>
@@ -724,13 +794,11 @@
     <section class="outage">
         <h2>No forecast for this spot</h2>
         <p>{{ no_forecast }}</p>
+        <footer><p>Place names are from <a href="https://www.geonames.org">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p></footer>
     </section>
 {% elif query %}
     <section class="found">
-    {% if unanswered %}
-        <h1>The search isn't working right now</h1>
-        <p>Try again in a few minutes.</p>
-    {% elif found %}
+    {% if found %}
         <h1>Places found for {{ query }}</h1>
         <form method="post" action="/outside/places">
             <ul>
@@ -743,12 +811,13 @@
         <h1>No place found for {{ query }}</h1>
         <p>Search for a town in the United States, with or without its state, or for a ZIP code.</p>
     {% endif %}
-        <footer><p>The places are from <a href="https://www.geonames.org">GeoNames</a>, by way of <a href="https://open-meteo.com/">Open-Meteo</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), which is asked for what you search for but not told who you are.</p></footer>
+        <footer><p>Place names are from <a href="https://www.geonames.org">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p></footer>
     </section>
 {% else %}
     <section class="outage">
         <h2>No forecast right now</h2>
         <p>The National Weather Service did not answer. Try again in a few minutes.</p>
+        <footer><p>Place names are from <a href="https://www.geonames.org">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p></footer>
     </section>
 {% endif %}
 </main>
@@ -804,7 +873,10 @@
             const { latitude, longitude } = position.coords;
             // about 1.4 miles, so standing between two spots doesn't switch them
             const moved = Math.max(Math.abs(latitude - lat), Math.abs(longitude - long)) > 0.02;
-            if (moved && !asking) go(position);
+            // a search that is being typed would be thrown away
+            const field = document.querySelector(".find input");
+            const typing = field && (document.activeElement === field || field.value !== field.defaultValue);
+            if (moved && !asking && !typing) go(position);
         };
         navigator.permissions?.query({ name: "geolocation" }).then(
             ({ state }) => state === "granted" && navigator.geolocation.getCurrentPosition(follow, () => {}, settings),
@@ -815,5 +887,6 @@
 {% if view and radar_zone %}
 <script src="/static/outside/radar.js"></script>
 {% endif %}
+<script src="/static/outside/search.js"></script>
 </body>
 </html>

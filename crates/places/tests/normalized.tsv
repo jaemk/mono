@@ -1,0 +1,47 @@
+# Text and what it is normalized to (PLACE-2). Read by the tests of src/text.rs and of
+# bin/places-data.mjs, so that the two cannot drift apart. Lines starting with # are skipped.
+# Text with nothing left is not here, as the tool that writes this drops what ends a line.
+Newport	newport
+  NEWPORT ,  	newport
+San José	san jose
+Cañon City	canon city
+Winston-Salem	winston salem
+Coeur d'Alene	coeur dalene
+coeur dalene	coeur dalene
+O’Fallon	ofallon
+OFallon	ofallon
+Hawaiʻi	hawaii
+Ælfred Straße	aelfred strasse
+Łódź	lodz
+Nuuk!!!	nuuk
+route 66	route 66
+Café de L’Eau	cafe de leau
+Montréal	montreal
+St. Louis	saint louis
+St Louis	saint louis
+Saint Louis	saint louis
+Ste. Genevieve	sainte genevieve
+Sault Ste. Marie	sault sainte marie
+Sainte Marie	sainte marie
+Ft. Lauderdale	fort lauderdale
+Mt Vernon	mount vernon
+Port St Lucie	port saint lucie
+W Palm Beach	west palm beach
+N Platte	north platte
+S. Bend	south bend
+E Lansing	east lansing
+Palm W	palm w
+W	w
+N	n
+Mc Allen	mcallen
+McAllen	mcallen
+Mc	mc
+Washington D.C.	washington dc
+Washington D. C.	washington d c
+Washington, D.C.	washington dc
+U.S.A.	usa
+L.A.	la
+St.Louis	saint louis
+Москва	москва
+שלום עולם	שלום עולם
+İstanbul	istanbul

@@ -35,6 +35,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Unplugged | done | [unplugged.md](unplugged.md) |
 | Herring | done | [herring.md](herring.md) |
 | Outside: installing it, places | done | [outside.md](outside.md) |
+| Places: a search for towns and ZIP codes | done | [places.md](places.md) |
 | Database: connections, starting without it, backups | done | [database.md](database.md) |
 | Watch | done | [watch.md](watch.md) |
 

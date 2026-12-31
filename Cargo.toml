@@ -16,6 +16,7 @@ members = [
     "crates/tidepool-sim",
     "crates/unplugged",
     "crates/herring",
+    "crates/places",
 ]
 resolver = "2"
 
@@ -31,6 +32,7 @@ axum-extra = { version = "0.12", features = ["typed-header", "cookie"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "cors"] }
 tracing = "0.1"
+fst = "0.4"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "tracing-log"] }
 log = "0.4"
 # bundle the tz database so zone lookups work in the slim runtime image
@@ -82,6 +84,7 @@ threeway = { path = "crates/threeway" }
 tidepool = { path = "crates/tidepool" }
 tidepool-sim = { path = "crates/tidepool-sim" }
 herring = { path = "crates/herring" }
+places = { path = "crates/places" }
 
 # Its tests live through months, a minute at a time.
 [profile.dev.package.tidepool-sim]
@@ -93,6 +96,11 @@ opt-level = 3
 
 # The checker tries every way to lose power.
 [profile.dev.package.unplugged]
+opt-level = 3
+
+# A search looks at a bounded part of the data through a trie, but its tests run thousands of
+# searches, which are slow in an unoptimized build.
+[profile.dev.package.places]
 opt-level = 3
 
 # static/tidepool/tidepool.wasm (make tidepool-wasm)

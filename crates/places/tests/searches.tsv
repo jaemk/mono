@@ -1,0 +1,259 @@
+# What a search has to answer: the text, how, and the place.
+#   first     the first place of the answer
+#   state     the state code of the first place
+#   zip       the ZIP code of the first place
+#   in 8      among the first 8
+#   none      nothing is found
+# A place is its name and state. Lines starting with # and empty ones are skipped.
+
+# with a state
+Newport RI	first	Newport, RI
+newport, ri	first	Newport, RI
+Newport, Rhode Island	first	Newport, RI
+newport rhode island	first	Newport, RI
+  NEWPORT ,  RI  	first	Newport, RI
+Charlestown RI	first	Charlestown, RI
+Charlestown, RI, USA	first	Charlestown, RI
+Charlestown RI United States	first	Charlestown, RI
+Kansas City MO	first	Kansas City, MO
+Kansas City KS	first	Kansas City, KS
+Charleston WV	first	Charleston, WV
+Charleston West Virginia	first	Charleston, WV
+Portland Maine	first	Portland, ME
+Santa Fe New Mexico	first	Santa Fe, NM
+Delaware OH	first	Delaware, OH
+Nevada MO	first	Nevada, MO
+California MD	first	California, MD
+Indiana PA	first	Indiana, PA
+Wyoming MI	first	Wyoming, MI
+Washington UT	first	Washington, UT
+San Juan PR	first	San Juan, PR
+San Juan, Puerto Rico	first	San Juan, PR
+
+# a code that is also the start of other states
+Jackson, MI	first	Jackson, MI
+Rochester MI	first	Rochester, MI
+Springfield MI	first	Springfield, MI
+Clinton MA	first	Clinton, MA
+Prescott AR	first	Prescott, AR
+Highland, PA	first	Highland, PA
+Highland, MI	first	Highland, MI
+Orange, PA	first	Orange, PA
+Washington, District of Columbia, USA	first	Washington, DC
+
+# a state that is written out comes before one that is started, also when the name is misspelled
+Jcakson, MI	first	Jackson, MI
+Hanovre, MA	first	Hanover, MA
+Rcohester, MI	state	MI
+Rcohester, MI	in 8	Rochester, MI
+Pittsbrugh, P	first	Pittsburgh, PA
+
+# older abbreviations
+Miami, Fla.	first	Miami, FL
+Miami Fla	first	Miami, FL
+Newport, R. I.	first	Newport, RI
+Newark, N. J.	first	Newark, NJ
+Wheeling, W. Va.	first	Wheeling, WV
+Fargo N Dakota	first	Fargo, ND
+Philadelphia, Penna	first	Philadelphia, PA
+
+# the country, and what is unfinished after a state
+Billings MT USA	first	Billings, MT
+Newport, RI,	first	Newport, RI
+Newport, RI, U	first	Newport, RI
+Newport RI U	first	Newport, RI
+
+# addresses and townships
+350 5th Ave, New York, NY	first	New York City, NY
+Newport, Newport County, RI	first	Newport, RI
+Brooklyn, New York, NY	first	Brooklyn, NY
+Cherry Hill Township NJ	first	Cherry Hill, NJ
+City of Boston	first	Boston, MA
+Cherry Hill Boro NJ	first	Cherry Hill, NJ
+Lock Haven Boro, PA	first	Lock Haven, PA
+Cherry Hill Municipality NJ	first	Cherry Hill, NJ
+
+# separators
+02813;	zip	02813
+[02813	zip	02813
+02813]	zip	02813
+Newport, RI;	first	Newport, RI
+Newport, RI]	first	Newport, RI
+Newport [RI]	first	Newport, RI
+
+# without one, and names with a state in them
+Newport	first	Newport, RI
+Springfield	first	Springfield, MO
+Springfield	in 8	Springfield, IL
+Springfield	in 8	Springfield, MA
+Portland	first	Portland, OR
+Portland	in 8	Portland, ME
+Columbus	first	Columbus, OH
+Port Washington	in 8	Port Washington, NY
+Port Washington	in 8	Port Washington, WI
+Washington	first	Washington, DC
+Kansas City	first	Kansas City, MO
+Oklahoma City	first	Oklahoma City, OK
+Virginia Beach	first	Virginia Beach, VA
+Truth or Consequences	first	Truth or Consequences, NM
+Quonochontaug	first	Quonochontaug, RI
+
+# DC, and other names
+Washington DC	first	Washington, DC
+Washington, DC	first	Washington, DC
+Washington D.C.	first	Washington, DC
+Washington, District of Columbia	first	Washington, DC
+DC	first	Washington, DC
+New York	first	New York City, NY
+New York, NY	first	New York City, NY
+New York City	first	New York City, NY
+NYC	first	New York City, NY
+Bronx	first	The Bronx, NY
+Philly	first	Philadelphia, PA
+LA	first	Los Angeles, CA
+Vegas	first	Las Vegas, NV
+Carmel CA	first	Carmel-by-the-Sea, CA
+
+# shortened, and punctuation
+St Louis	first	St. Louis, MO
+Saint Louis MO	first	St. Louis, MO
+St. Paul	first	Saint Paul, MN
+Ft Worth	first	Fort Worth, TX
+Ft. Lauderdale	first	Fort Lauderdale, FL
+Mt Vernon NY	first	Mount Vernon, NY
+W Palm Beach	first	West Palm Beach, FL
+W Warwick RI	first	West Warwick, RI
+Winston Salem	first	Winston-Salem, NC
+coeur d'alene	first	Coeur d'Alene, ID
+coeur dalene	first	Coeur d'Alene, ID
+OFallon MO	first	O'Fallon, MO
+Mc Allen TX	first	McAllen, TX
+San José	first	San Jose, CA
+
+# a state on its own
+Rhode Island	first	Providence, RI
+Puerto Rico	first	San Juan, PR
+
+# ZIP codes
+02813	first	Charlestown, RI
+02813-1234	first	Charlestown, RI
+Charlestown, RI 02813	first	Charlestown, RI
+02840	first	Newport, RI
+99501	first	Anchorage, AK
+20001	first	Washington, DC
+00901	first	San Juan, PR
+350 5th Ave, New York, NY 10118, USA	first	New York City, NY
+Charlestown, RI 02813 USA	first	Charlestown, RI
+02813,	first	Charlestown, RI
+Providence RI 02906.	zip	02906
+Providence, RI 02906.	zip	02906
+Charlestown, RI (02813)	first	Charlestown, RI
+02813 RI	first	Charlestown, RI
+Charlestown, RI 0	first	Charlestown, RI
+Charlestown, RI 0281	first	Charlestown, RI
+02813-12	first	Charlestown, RI
+19010	first	Bryn Mawr, PA
+45069	first	West Chester, OH
+West Chester, OH	first	West Chester, OH
+18052	first	Whitehall, PA
+08043	first	Voorhees, NJ
+08527	first	Jackson, NJ
+70068	first	Laplace, LA
+78066	first	Riomedina, TX
+Rio Medi	first	Riomedina, TX
+La Pla	in 8	Laplace, LA
+028	in 8	Coventry, RI
+00000	none
+99999	none
+
+# unfinished
+Port	first	Portland, OR
+bosto	first	Boston, MA
+new y	first	New York City, NY
+san f	first	San Francisco, CA
+charlest	first	Charleston, SC
+Newport, R	first	Newport, RI
+Newport, Rho	first	Newport, RI
+Jackson, M	first	Jackson, MS
+Glendale, A	first	Glendale, AZ
+Orange, C	in 8	Orange, CA
+Temple, Te	first	Temple, TX
+Davis, C	first	Davis, CA
+truth or con	first	Truth or Consequences, NM
+Anchor	first	Anchorage, AK
+Long	first	Long Beach, CA
+Fran	first	San Francisco, CA
+Paso	first	El Paso, TX
+York	first	York, PA
+
+# the U.S. Virgin Islands
+St Thomas	first	St Thomas, VI
+St. John, USVI	first	Saint John, VI
+Charlotte Amalie, USVI	first	Charlotte Amalie, VI
+
+# a town and the country, with no state
+Boston, USA	first	Boston, MA
+Boston, US	first	Boston, MA
+Boston USA	first	Boston, MA
+Denver, United States	first	Denver, CO
+Newport, USA	first	Newport, RI
+Miami USA	first	Miami, FL
+Bostn, USA	first	Boston, MA
+Charlotte, US	first	Charlotte, NC
+Little America	first	Little America, WY
+Paris, France	none
+
+# misspelled
+Charelstown	in 8	Charlestown, RI
+Charelstown RI	first	Charlestown, RI
+Pheonix	in 8	Phoenix, AZ
+Pheonix AZ	first	Phoenix, AZ
+Tuscon AZ	first	Tucson, AZ
+Tuscon	in 8	Tucson, AZ
+Cincinatti	first	Cincinnati, OH
+Albuquerqe	first	Albuquerque, NM
+Milwakee	first	Milwaukee, WI
+San Fransisco	first	San Francisco, CA
+Minneaplis	first	Minneapolis, MN
+Chatanooga	first	Chattanooga, TN
+Talahassee	first	Tallahassee, FL
+Sacremento	first	Sacramento, CA
+Pittsburg PA	in 8	Pittsburgh, PA
+Westerley RI	first	Westerly, RI
+Quonachontaug	first	Quonochontaug, RI
+albuqu	first	Albuquerque, NM
+albuque r	in 8	Albuquerque, NM
+Rneo	first	Reno, NV
+Miai	first	Miami, FL
+# a later word of a large place that only starts with the text doesn't keep the misspellings out
+Settle	in 8	Seattle, WA
+Washingtn	in 8	Washington, DC
+# and one that is the text does
+Vegas	first	Las Vegas, NV
+Angeles	first	Los Angeles, CA
+Rouge	first	Baton Rouge, LA
+Diego	first	San Diego, CA
+Antonio	first	San Antonio, TX
+# three letters are not looked for misspelled
+Aad	none
+
+Prot Washington	in 8	Port Washington, NY
+Huston	in 8	Houston, TX
+
+# islands
+Maui	first	Maui, HI
+Oahu	first	Oahu, HI
+Martha's Vineyard	first	Martha's Vineyard, MA
+Cape Cod	first	Cape Cod, MA
+Block Island	first	Block Island, RI
+Kauai	first	Kauai, HI
+Long Island	first	Long Island, NY
+Big Island	in 8	Island of Hawaii, HI
+
+# not one
+Qqqqqxz	none
+Paris, France	none
+London, UK	none
+Toronto, Canada	none
+!!!	none
+,	none

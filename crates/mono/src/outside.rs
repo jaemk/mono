@@ -8,7 +8,7 @@ mod alerts;
 mod hourly;
 pub mod places;
 pub mod radar;
-mod search;
+pub mod search;
 mod spot;
 
 use crate::{handlers::wants_html, TERA};
@@ -349,31 +349,22 @@ fn no_forecast(places: Option<&Places>, status: StatusCode, why: &str) -> Respon
 }
 
 /// The places that match a search (OUT-3).
-async fn found(places: Option<&Places>, text: &str) -> Response {
-    let found = search::search_cached(&search::api_url(), text).await;
-    let status = match found {
-        Ok(_) => StatusCode::OK,
-        Err(_) => StatusCode::BAD_GATEWAY,
-    };
+fn found(places: Option<&Places>, text: &str) -> Response {
+    let found = search::search(text);
     let Some(places) = places else {
-        let said = found.map_or_else(
-            |_| "The search did not answer. Try again in a few minutes.\n".to_string(),
-            |found| search::plain_text(text, &found),
-        );
-        return (status, said).into_response();
+        return search::plain_text(text, &found).into_response();
     };
     let mut context = page_context(places, None);
     context.insert("query", text);
-    context.insert("unanswered", &found.is_err());
-    context.insert("found", &found.unwrap_or_default());
-    render_with(status, &context)
+    context.insert("found", &found);
+    render(&context)
 }
 
 pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
     let html = wants_html(&headers);
     let places = html.then(|| Places::from_jar(&CookieJar::from_headers(&headers)));
     if let Some(text) = search::asked(&uri) {
-        return found(places.as_ref(), &text).await;
+        return found(places.as_ref(), &text);
     }
     let Some(asked) = Spot::asked(&uri) else {
         return no_forecast(
@@ -513,8 +504,13 @@ mod tests {
 
     /// The page for `spot`.
     fn page(view: Option<View>, spot: Spot) -> String {
+        page_with(&Places::default(), view, spot)
+    }
+
+    /// The page for `spot`, for a visitor who has saved `places`.
+    fn page_with(places: &Places, view: Option<View>, spot: Spot) -> String {
         let alerts = alerts::view(None, jiff::Timestamp::now(), &eastern());
-        let mut context = page_context(&Places::default(), Some(&spot));
+        let mut context = page_context(places, Some(&spot));
         context.insert("view", &view);
         context.insert("alerts", &alerts);
         context.insert("spot", &spot);
@@ -694,6 +690,10 @@ mod tests {
         assert!(html.contains("Use my location"));
         assert!(html.contains("href=\"https://www.weather.gov/box/\""));
         assert!(html.contains("curl outside.kominick.com<"));
+        assert!(html.contains("<script src=\"/static/outside/search.js\"></script>"));
+        assert!(html.contains(
+            "Place names are from <a href=\"https://www.geonames.org\">GeoNames</a> (<a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>). What you type in the search is sent to this site as you type, and isn't kept."
+        ));
         // there is nowhere to go, and nothing to save
         assert!(!html.contains(TO_CHARLESTOWN));
         assert!(!html.contains("Save this place"));
@@ -731,6 +731,28 @@ mod tests {
         assert!(html.contains("curl 'outside.kominick.com/?at=39.74,-104.99'"));
     }
 
+    /// A visitor with `n` places saved.
+    fn saved(n: usize) -> Places {
+        use axum_extra::extract::cookie::{Cookie, CookieJar};
+        use base64::Engine as _;
+        let saved: Vec<String> = (1..=n).map(|i| format!("{i}.5,-70.5 Saved {i}")).collect();
+        let json = serde_json::json!({ "saved": saved }).to_string();
+        let value = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json);
+        Places::from_jar(&CookieJar::new().add(Cookie::new("outside", value)))
+    }
+
+    #[test]
+    fn test_template_says_when_8_places_are_saved() {
+        let save = "Save this place";
+        let words = "8 places are saved, which is the most there can be.";
+        let html = page_with(&saved(7), view(&evening()), denver());
+        assert!(html.contains(save) && !html.contains(words));
+        let html = page_with(&saved(8), view(&evening()), denver());
+        assert!(!html.contains(save), "no button for a ninth");
+        assert!(html.contains(words));
+        assert_eq!(html.matches("name=\"go\" value=\"").count(), 1 + 8);
+    }
+
     #[test]
     fn test_template_has_the_radar_where_there_is_some() {
         let html = page(view(&evening()), denver());
@@ -749,6 +771,10 @@ mod tests {
     fn test_template_renders_the_outage() {
         let html = page(None, Spot::home());
         assert!(html.contains("did not answer"));
+        assert!(html.contains("/static/outside/search.js"));
+        assert!(html.contains(
+            "<p>Place names are from <a href=\"https://www.geonames.org\">GeoNames</a> (<a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>).</p>"
+        ));
         assert!(html.contains("check for weather alerts."));
         assert!(!html.contains(TO_CHARLESTOWN));
         assert!(page(None, denver()).contains(TO_CHARLESTOWN));
@@ -761,6 +787,9 @@ mod tests {
         let html = workspace_tera().render("outside.html", &context).unwrap();
         assert!(html.contains("No forecast for this spot"));
         assert!(html.contains("Only land."));
+        assert!(html.contains(
+            "<p>Place names are from <a href=\"https://www.geonames.org\">GeoNames</a> (<a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>).</p>"
+        ));
         assert!(html.contains(TO_CHARLESTOWN));
     }
 
@@ -768,7 +797,6 @@ mod tests {
     fn test_template_escapes_a_search() {
         let mut context = page_context(&Places::default(), None);
         context.insert("query", "\"><script>alert(1)</script>");
-        context.insert("unanswered", &false);
         context.insert("found", &Vec::<search::Match>::new());
         let html = workspace_tera().render("outside.html", &context).unwrap();
         assert!(html.contains("No place found"));

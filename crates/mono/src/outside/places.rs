@@ -22,7 +22,7 @@ const COOKIE_DAYS: i64 = 365;
 
 /// With names this long in any script, the cookie stays under the 4096 bytes that a browser takes.
 const MOST_SAVED: usize = 8;
-const LONGEST_NAME: usize = 60;
+pub const LONGEST_NAME: usize = 60;
 
 /// What the page's forms call Charlestown.
 const HOME: &str = "home";
