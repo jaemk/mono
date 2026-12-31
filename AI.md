@@ -4,7 +4,7 @@
 - `cd` is aliased in this shell — always use `builtin cd` instead
 
 ## Project
-- Rust workspace with seventeen crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`, `crates/threeway`, `crates/tidepool`, `crates/tidepool-sim`, `crates/unplugged`, `crates/herring`, `crates/places`
+- Rust workspace with eighteen crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`, `crates/threeway`, `crates/tidepool`, `crates/tidepool-sim`, `crates/unplugged`, `crates/split-brain`, `crates/herring`, `crates/places`
 - `crates/places` searches places of the United States and its territories by name, state, or ZIP code (`places::search(text, most)`, `spec/places.md`). Its `build.rs` packs `crates/places/data/places.tsv` and `zips.tsv` (an FST of names plus fixed-size records, under 4 MB) and the crate embeds only that, searching it in place with nothing built at start. The TSVs come from GeoNames (CC BY 4.0, credit with a link to https://www.geonames.org/). To refresh them, download the files named in the header of `bin/places-data.mjs` into a directory and run `node bin/places-data.mjs DIR`; the output is deterministic. `crates/places/tests/searches.tsv` is the acceptance list, and `cargo test -p places --release --test perf -- --ignored --nocapture` prints timings and heap.
 - `static/herring` is herring's page, plain modules with no build step. `static/herring/days.json` holds the daily means of the two gauges up to the day `bin/herring-days.mjs` was run (`node bin/herring-days.mjs [YYYY-MM-DD]`); after it the server keeps one row an hour in its own database (`HERRING_DATABASE_URL`, migrations in `migrations/herring`, served at `/herring/api/hours/{year}`), and a row is never changed once written. What a spring that has begun comes to must not change either: a new formula goes in `FORMULAS` in `static/herring/run.js` for later years, and `crates/herring/tests/springs.json` pins the springs that are over (`spec/herring.md`, HERRING-19)
 - `static/threeway` is a copy of a page built and tested in its own repository; change it there, then run `bin/side-projects.sh`
@@ -12,6 +12,7 @@
 - `static/bells` is the source of the bells page (no build step, no server code): ES modules for the ringing, tested by `make test-bells` and `bin/bells-e2e.sh` (`crates/mono/tests/bells`). The spec is `spec/bells.md`. The page is served by `crates/mono` as `/bells/`
 - `static/fireflies` is the source of the fireflies page (no build step, no server code): ES modules for the kinds, flights, evening, and answers, tested by `make test-fireflies` and `bin/fireflies-e2e.sh` (`crates/mono/tests/fireflies`). The spec is `spec/fireflies.md`; the numbers about a kind are only in `species.js`. The page is served by `crates/mono` as `/fireflies/`; it asks `/tidepool/api/inputs` for `Tonight`. Rosario (`rosario.woff2`, `rosario-italic.woff2`) is under the SIL OFL (`OFL.txt`)
 - `crates/unplugged` (no dependencies, no database) is the engine and checker of `/unplugged/`; `static/unplugged` is its page, but for `unplugged.wasm`: run `make unplugged-wasm` after a change to the crate, or CI fails. `make test-unplugged` runs its Rust and wasm tests, `bin/unplugged-e2e.sh` its page in a browser (`crates/unplugged/e2e`; `spec/unplugged.md`)
+- `crates/split-brain` (no dependencies, no database) is the engine and checker of `/split-brain/`; `static/split-brain` is its page, but for `split-brain.wasm`: run `make split-brain-wasm` after a change to the crate, or CI fails. `make test-split-brain` runs its Rust and wasm tests and the node tests of the page's sentences (`crates/split-brain/tests/words.test.mjs`), `bin/split-brain-e2e.sh` its page in a browser (`crates/split-brain/e2e`; `spec/split-brain.md`, SPLIT-14 to 21). `words.js` writes every sentence from the engine's records; a new level or record kind needs its sentence there and a test
 - threeway's puzzles are in its database. Never commit one here whose day has not started: this repository is public, and a puzzle has its answer in it. They are written, checked, and added from threeway's own repository (`node refill.mjs`)
 - What tidepool's animals go by is in its database, table `rules`, by place. Change it with a migration that adds a row (`spec/side-projects.md`, SIDE-5), never by updating one: everyone's pool is worked out from them again on each visit
 - strata's page is the `@jaemk/strata` npm package, built in its own repository. `crates/strata/web/package.json` names the version, `make test-rust` installs it, and `bin/strata-page.sh TARBALL` tries an unpublished build
@@ -43,9 +44,9 @@ make test
 reachable without a password (as in CI) or starts a throwaway `postgres:18` container, and
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-tidepool` tests tidepool's page with node from PATH, and
-`make test-bells` the modules of the bells page, `make test-fireflies` those of the fireflies page, `make test-unplugged` the engine and the wasm of unplugged,
+`make test-bells` the modules of the bells page, `make test-fireflies` those of the fireflies page, `make test-unplugged` the engine and the wasm of unplugged, `make test-split-brain` the same for split brain and its sentences,
 `make test-herring` herring's model, fish, and seasons (`crates/herring/tests/*.test.mjs`), and
-`make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The eight can be run apart.
+`make test-bin` the scripts in `bin/` that have tests and the watcher in `watch/`. The nine can be run apart.
 
 Rust tests run side by side. One that uses a database gets its URL from `common::test_utils::own_database`: a copy
 made by `bin/test-db.sh` that no other test uses until it ends. It has what tests before left in it, so a
@@ -70,8 +71,8 @@ with stand-ins for weather.gov and the radar (`bin/outside-e2e.mjs`); it needs `
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), in one job for nod and one for the other
-crates but `tidepool-sim` and `unplugged`, which have no database and jobs of their own, the client tests
-with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/outside-e2e.sh`, `bin/tidepool-e2e.sh`, the `bells` job (`make test-bells` and `bin/bells-e2e.sh`), the `fireflies` job (`make test-fireflies` and `bin/fireflies-e2e.sh`), the `unplugged` job (`make test-unplugged`, and that its wasm is built from the source), `bin/unplugged-e2e.sh`, `make test-herring`, `bin/herring-e2e.sh`, and a
+crates but `tidepool-sim`, `unplugged`, and `split-brain`, which have no database and jobs of their own, the client tests
+with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/outside-e2e.sh`, `bin/tidepool-e2e.sh`, the `bells` job (`make test-bells` and `bin/bells-e2e.sh`), the `fireflies` job (`make test-fireflies` and `bin/fireflies-e2e.sh`), the `unplugged` job (`make test-unplugged`, and that its wasm is built from the source), `bin/unplugged-e2e.sh`, the `split-brain` job (`make test-split-brain`, and that its wasm is built from the source), `bin/split-brain-e2e.sh`, `make test-herring`, `bin/herring-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
 14 days of threeway's puzzles are left. `.github/workflows/watch-check.yml` does the same when
 the watcher is gone.

@@ -46,7 +46,7 @@ jobs:
           - part: nod
             tests: cargo test -p nod
           - part: others
-            tests: cargo test --workspace --exclude nod --exclude tidepool-sim --exclude unplugged
+            tests: cargo test --workspace --exclude nod --exclude tidepool-sim --exclude unplugged --exclude split-brain
     name: test (${{ matrix.part }})
     services:
       postgres:
@@ -272,6 +272,25 @@ jobs:
       - name: the page has the wasm of this source
         run: make unplugged-wasm && git diff --exit-code --stat -- static/unplugged
 
+  split-brain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # TIDEPOOL_RUST in the Makefile, which the wasm of split-brain is built with too
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-split-brain
+      - run: cargo clippy -p split-brain --lib --target wasm32-unknown-unknown -- -D warnings
+      - name: the page has the wasm of this source
+        run: make split-brain-wasm && git diff --exit-code --stat -- static/split-brain
+
   unplugged-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -282,6 +301,19 @@ jobs:
           node-version: 24
       # the runner's preinstalled chrome is the browser
       - run: ./bin/unplugged-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
+
+  split-brain-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/split-brain-e2e.sh
         env:
           CHROME: /usr/bin/google-chrome
 

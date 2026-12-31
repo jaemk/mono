@@ -17,6 +17,7 @@ members = [
     "crates/unplugged",
     "crates/herring",
     "crates/places",
+    "crates/split-brain",
 ]
 resolver = "2"
 
@@ -103,6 +104,10 @@ opt-level = 3
 [profile.dev.package.places]
 opt-level = 3
 
+# The checker tries every state within the limits of the last level.
+[profile.dev.package.split-brain]
+opt-level = 3
+
 # static/tidepool/tidepool.wasm (make tidepool-wasm)
 [profile.wasm]
 inherits = "release"
@@ -114,3 +119,8 @@ strip = true
 # static/unplugged/unplugged.wasm (make unplugged-wasm), made small: the checker is fast enough
 [profile.wasm.package.unplugged]
 opt-level = "s"
+
+# static/split-brain/split-brain.wasm (make split-brain-wasm), fast: the checker has to try
+# millions of states in a tab
+[profile.wasm.package.split-brain]
+opt-level = 3
