@@ -14,13 +14,21 @@ fn set_workspace_root() {
 }
 
 async fn get_state() -> State {
+    let state = get_state_without_sweeper().await;
+    service::start(&state);
+    state
+}
+
+/// The same with no background work, for a test that ticks games or cleans up
+/// by hand. The sweeper does both once it has its lock, at any point of a test,
+/// and would leave the test nothing to do or be halfway through it.
+async fn get_state_without_sweeper() -> State {
     set_workspace_root();
     let mut config = Config::load();
     config.database_url = common::test_utils::own_database(&config.database_url);
     let state = service::init(config)
         .await
         .expect("failed to initialize komino state");
-    service::start(&state);
     komino::test_utils::clean_komino_db(&state.db).await;
     state
 }
@@ -577,7 +585,7 @@ async fn test_a_faster_reaction_beats_an_earlier_arrival() {
 /// A claim whose waiter is gone still settles on the next timer pass.
 #[tokio::test]
 async fn test_tick_settles_an_abandoned_claim() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, _guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -617,7 +625,7 @@ async fn test_tick_settles_an_abandoned_claim() {
 /// pass after its deadline (RULE-19).
 #[tokio::test]
 async fn test_tick_gives_an_owed_card_once_due() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, _guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -665,7 +673,7 @@ async fn game_version(state: &State, code: &str) -> i64 {
 /// something due (RT-14).
 #[tokio::test]
 async fn test_tick_saves_only_games_with_something_due() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, _guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -698,7 +706,7 @@ async fn sweep_columns(state: &State, code: &str) -> (Option<i64>, Option<String
 /// next due and does not read it again until then (RT-14).
 #[tokio::test]
 async fn test_tick_passes_over_a_game_until_it_is_due() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, _guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -745,7 +753,7 @@ async fn test_tick_passes_over_a_game_until_it_is_due() {
 /// though none of its timers is due (RT-14, ROOM-14).
 #[tokio::test]
 async fn test_tick_notices_the_turn_player_go_and_come_back() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, _guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -1114,7 +1122,7 @@ async fn test_websocket_pushes_views_and_takes_actions() {
 
 #[tokio::test]
 async fn test_tick_fires_scoring_after_the_delay() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, _guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -1621,7 +1629,7 @@ async fn test_presence_ends_when_the_last_socket_closes() {
 
 #[tokio::test]
 async fn test_idle_rooms_and_dead_observer_leases_are_cleaned() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let host = client(&state);
     let idle = create_room(&host).await;
     let fresh = create_room(&host).await;
@@ -1710,7 +1718,7 @@ async fn test_rooms_default_their_settings() {
 /// sweep; a removed bot just leaves, and bots go with their room (BOT-*).
 #[tokio::test]
 async fn test_bots_join_play_and_leave() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, guest, code) = room_of_two(&state).await;
     let resp = guest.post(&format!("/api/rooms/{code}/bots")).await;
     resp.assert_status(StatusCode::FORBIDDEN);
@@ -1861,7 +1869,7 @@ async fn score_with(state: &State, code: &str, hands: Vec<[i8; 4]>) {
 /// and a player joining mid match starts level with the highest (SET-14).
 #[tokio::test]
 async fn test_a_match_carries_totals_until_the_target() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let host = client(&state);
     let guest = client(&state);
     let late = client(&state);
@@ -2260,7 +2268,7 @@ async fn test_a_failed_peek_reveal_does_not_spend_it() {
 
 #[tokio::test]
 async fn test_client_keys_are_bound_to_one_player_for_five_minutes() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, guest, code) = room_of_two(&state).await;
     act(&host, &code, json!({ "type": "start" }))
         .await
@@ -2658,7 +2666,7 @@ async fn test_wrong_logins_fail_alike_and_lock_the_account() {
 
 #[tokio::test]
 async fn test_wrong_passwords_lock_only_the_address_they_came_from() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let owner = client(&state);
     signup(&owner, "ada", "correct horse")
         .await
@@ -2751,7 +2759,7 @@ async fn test_logout_ends_the_session_for_good() {
 
 #[tokio::test]
 async fn test_sessions_expire_and_extend() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let server = client(&state);
     signup(&server, "ada", "correct horse")
         .await
@@ -3101,7 +3109,7 @@ fn partners(stats: &Value) -> Vec<(String, i64)> {
 
 #[tokio::test]
 async fn test_lifetime_stats_add_up_across_rooms_and_outlive_them() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, guest, code) = room_of_two(&state).await;
     signup(&host, "ada", "correct horse")
         .await
@@ -3909,7 +3917,7 @@ async fn test_password_checks_are_limited_per_address() {
 
 #[tokio::test]
 async fn test_quiet_anonymous_players_are_forgotten() {
-    let state = get_state().await;
+    let state = get_state_without_sweeper().await;
     let (host, guest, _code) = room_of_two(&state).await;
     let in_room = me(&guest).await;
     let account = client(&state);
