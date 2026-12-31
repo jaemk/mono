@@ -265,6 +265,7 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         "/threeway/",
         "/tidepool/",
         "/unplugged/",
+        "/split-brain/",
         "/herring/",
     ] {
         server.get(path).await.assert_status_ok();
@@ -1051,6 +1052,7 @@ async fn test_homepage_host() {
         "https://kominick.com/fireflies/",
         "https://kominick.com/bells/",
         "https://kominick.com/unplugged/",
+        "https://kominick.com/split-brain/",
         "https://kominick.com/threeway/",
         "https://kominick.com/komino",
         "https://kominick.com/tick",
@@ -1318,6 +1320,19 @@ async fn test_sites_of_files_serve() {
         ),
         ("unplugged", "Unplugged", "worker.js", "text/javascript"),
         ("unplugged", "Unplugged", "spline-sans.woff2", "font/woff2"),
+        (
+            "split-brain",
+            "Split brain",
+            "split-brain.wasm",
+            "application/wasm",
+        ),
+        ("split-brain", "Split brain", "worker.js", "text/javascript"),
+        (
+            "split-brain",
+            "Split brain",
+            "sofia-sans.woff2",
+            "font/woff2",
+        ),
         ("herring", "Herring", "app.js", "text/javascript"),
         ("herring", "Herring", "days.json", "application/json"),
     ] {

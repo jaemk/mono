@@ -219,3 +219,65 @@ and fails at its last move, and that hints lead to a failure when followed. Test
 with `node --test` compare it with the native one. Browser tests solve level 1 by its own instructions,
 a level with restarts, one with copies, and one with bookings, undo, go back in the diagram, follow
 hints, give up on level 11, and use the workbench, at a phone's width as well.
+
+## The page, desk first
+
+### SPLIT-22
+The desk comes first. At 1280x800 on a first visit to level 1 the four `Time out` buttons and the mail
+headings are on the first screen and the desk begins above 430 px. On any other level the desk begins
+above 330 px once its first-time note is read (above 420 px with the note). At 390x844 the buttons of
+the servers are above the bar without scrolling, on every level. The intro is shown in full only on
+level 1 until it is solved. After that the title has a `How it works` button beside it (under the intro
+before), which opens a panel of six lines and is closed by the same button.
+
+### SPLIT-23
+From 900 px the open level's card has the title, then the goal and the mistake beside each other. The
+bar is one row, sticky, the width of the page: two lines of text at the left, the buttons and the move
+count at the right. The result is in two columns (what happened and why at the left, the rule, names, and
+buttons at the right) and is not much higher than 260 px. The history is a table: the lanes at the left
+(about 55%), each move's text with its button at the right, about 42 px a row, with a header row of the
+server names that stays under the bar. On a phone the levels are one row that scrolls sideways with the
+open level in view, and the history's `Back to here` is a small `Back` button at the right of the text.
+
+### SPLIT-24
+A server's card shows what it is. A follower is white with a band in its color, a candidate is lightly
+tinted, a leader is in full color with a large crown and `Leads round N` as the largest text of the
+card. A leader that has not heard of a later round says `Hasn't heard of round N`, is lightly tinted, and
+has an outline crown. A follower in round 0 says `No leader yet` and nothing of a vote. The card of the
+server that a move changed gets a ring in its color for about 700 ms, except with reduced motion.
+
+### SPLIT-25
+Messages that would change nothing are in one closed fold at the end of the column (`3 old messages`,
+`3 messages that change nothing`, or `3 that would change nothing`). The fold stays as the player left
+it for this game and opens when a hint points into it. In levels with copies the button for a copy is a
+part of the envelope at its right (below it on a phone with four servers), at least 40 px high and wide.
+
+### SPLIT-26
+What the player did is shown in ink with a green check and a green edge (`Solved: two leaders in round 1`,
+`Solved: Ana's booking is lost`, `No way breaks them`), red stays for what is broken. The shortest way is
+headed `The shortest way: ...` without a check, a workbench game `They broke: ...`. The moves line is
+`6 moves, the fewest possible.` or `9 moves. It can be done in 6.`, with `Your best is 7.` only when that
+is another number. First-time notes are one box with one `Got it` and are hidden while a result is
+shown. What happened and why they let it happen do not repeat each other. The line of what is left to use
+names only what is left (`Left to use: 1 restart, 1 copy, 1 booking.`).
+
+### SPLIT-27
+The workbench has its own text for each of the ten rules in the engine's order (a test that the count is
+the engine's), titled `The rules of Raft`, each rule that is off marked `off`, an `All on` button
+(disabled when all are on), and a result that lists the rules that were off.
+
+### SPLIT-28
+A customer's ticket has two parts with a perforated line: the name with the state, and a stub with the
+seat. A lost booking is torn along that line: the stub is turned and set off, the edges are jagged and
+red, and the state says `lost`.
+
+### SPLIT-29
+The shortest way plays a move every 1500 ms, also with reduced motion (without the flights). The bar
+says `Showing the shortest way, move 3 of 6.` with `Stop here` and `Skip to the end` in place of the other
+buttons. The page scrolls to the bar when it starts, and a click on the desk stops it.
+
+### SPLIT-30
+The keyboard focus is not lost: `Next level` moves it to the level's title, a level button keeps it, and
+`Show me` and `Got it` move it to the bar. The result is not a live region, and the focus is on its
+headline. If the engine does not load the page says `The page could not load. Reload it to try again.`
+in place of the desk, and without JavaScript a sentence says that the page needs it.

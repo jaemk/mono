@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Split brain</title>
+    <meta property="og:title" content="Split brain" />
+    <meta
+      property="og:description"
+      content="Eleven puzzles about servers that sell the seats of a small theater: be the network between them, and make them elect two leaders or lose a booking."
+    />
+    <meta
+      name="description"
+      content="Eleven puzzles about servers that sell the seats of a small theater: be the network between them, and make them elect two leaders or lose a booking."
+    />
+    <meta name="theme-color" content="#eceaf2" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%23b3122b' d='M2 4h7l-2 4 3 2-3 3 2 5H2zM18 4h-7l2 4-3 2 3 3-2 5h7z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header class="top intro-on" id="top">
+      <h1 id="title">Split brain</h1>
+      <p class="intro" id="intro"></p>
+      <button type="button" id="how-button" class="how" aria-expanded="false" aria-controls="how">How it works</button>
+
+      <nav class="levels" id="levels" aria-label="Levels">
+        <ol id="level-list"></ol>
+        <button type="button" id="workbench-link" class="level own">Your own servers</button>
+      </nav>
+
+      <div class="how-panel" id="how" hidden>
+        <ul id="how-list"></ul>
+      </div>
+    </header>
+
+    <noscript><p class="noscript">This page needs JavaScript to play the servers.</p></noscript>
+
+    <main>
+      <section class="task" id="task" aria-labelledby="task-title">
+        <h2 id="task-title" tabindex="-1"></h2>
+        <p class="goal" id="goal"></p>
+        <p class="mistake" id="mistake"></p>
+        <div id="notes" class="notes"></div>
+      </section>
+
+      <section class="bench" id="bench" aria-labelledby="bench-title" hidden>
+        <h2 id="bench-title">Your own servers</h2>
+        <p id="bench-text"></p>
+        <form id="bench-form" autocomplete="off">
+          <fieldset class="rules" id="bench-rules">
+            <legend>The rules of Raft</legend>
+            <p class="rules-help">Turn off a rule to give your servers that mistake.</p>
+          </fieldset>
+          <div class="numbers">
+            <fieldset id="bench-servers">
+              <legend>Servers</legend>
+              <label><input type="radio" name="servers" value="3" checked /> 3</label>
+              <label><input type="radio" name="servers" value="4" /> 4</label>
+            </fieldset>
+            <label>Bookings <select id="bench-bookings"></select></label>
+            <label>Restarts <select id="bench-restarts"></select></label>
+            <label>Copies <select id="bench-copies"></select></label>
+          </div>
+          <div class="actions">
+            <button type="button" id="bench-check" class="primary">Look for a way to break them</button>
+            <button type="button" id="bench-stop" hidden>Stop</button>
+          </div>
+        </form>
+        <div id="bench-out" class="bench-out" hidden>
+          <progress id="bench-progress" max="1" value="0" aria-label="How far the checker is"></progress>
+          <p id="bench-status" role="status" aria-live="polite"></p>
+          <button type="button" id="bench-show" class="primary" hidden>Show me</button>
+        </div>
+      </section>
+
+      <section class="result" id="result" hidden></section>
+
+      <div class="play" id="play">
+        <section class="bar" id="bar" aria-label="What happened, and the controls">
+          <div class="news">
+            <p id="say" role="status" aria-live="polite"></p>
+            <p id="next"></p>
+          </div>
+          <div class="controls" id="controls">
+            <button type="button" id="undo">Undo</button>
+            <button type="button" id="again">Start again</button>
+            <button type="button" id="hint-button">Hint</button>
+            <button type="button" id="give-up" class="primary" hidden>I give up</button>
+            <span class="count" id="count"></span>
+          </div>
+          <div class="controls" id="playing" hidden>
+            <button type="button" id="stop-way">Stop here</button>
+            <button type="button" id="skip-way" class="primary">Skip to the end</button>
+          </div>
+          <div class="extra">
+            <div id="hint" class="hint" hidden></div>
+            <div id="bar-notes" class="notes"></div>
+            <div id="give-up-out" class="give-up-out" hidden>
+              <progress id="give-up-progress" max="1" value="0" aria-label="How far the checker is"></progress>
+              <p id="give-up-status" role="status" aria-live="polite"></p>
+              <button type="button" id="give-up-stop">Stop</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="desk-wrap" id="desk-wrap" aria-label="The servers and their mail">
+          <div class="above">
+            <p id="left" class="left"></p>
+            <ul id="customers" class="customers" aria-label="The customers" hidden></ul>
+          </div>
+          <div id="desk" class="desk"></div>
+        </section>
+      </div>
+
+      <section class="history" aria-labelledby="history-title">
+        <h2 id="history-title">What has happened</h2>
+        <p class="about" id="history-about"></p>
+        <div id="lanes" class="lanes" aria-hidden="true"></div>
+        <ol id="rows" class="rows"></ol>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        The servers run the Raft consensus algorithm, written in Rust and built to WebAssembly. The hints come from
+        a checker in your browser that tries every order of messages.
+      </p>
+      <ul>
+        <li><a href="https://raft.github.io/raft.pdf">The Raft paper</a></li>
+        <li><a href="https://raft.github.io/">The Raft site, with an animation</a></li>
+      </ul>
+    </footer>
+  </body>
+</html>
