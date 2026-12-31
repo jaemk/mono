@@ -1,9 +1,56 @@
 //! Places by name or ZIP code (OUT-3), from GeoNames by way of Open-Meteo.
 
 use super::{fetch, places::Place, spot::Spot};
-use axum::{extract::Query, http::Uri};
+use axum::{
+    extract::Query,
+    http::{StatusCode, Uri},
+};
 use cached::proc_macro::cached;
+use common::auth::Limiter;
 use serde::{Deserialize, Serialize};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+/// Open-Meteo's free API is for less than 600 calls a minute, 5,000 an hour, 10,000 a day, and
+/// 300,000 a month (<https://open-meteo.com/en/terms>), all of this server's together. Each machine
+/// can ask `BURST` times at once and then once every `REFILL_SECS`, 1,500 times a day.
+const BURST: f64 = 60.0;
+const REFILL_SECS: f64 = 60.0;
+
+/// How long nothing is asked after Open-Meteo said that it was too much.
+const PAUSE: Duration = Duration::from_secs(10 * 60);
+
+lazy_static::lazy_static! {
+    static ref CALLS: Calls = Calls::new();
+}
+
+/// The calls that are left for Open-Meteo.
+struct Calls {
+    limiter: Limiter,
+    paused_at: Mutex<Option<Instant>>,
+}
+
+impl Calls {
+    fn new() -> Self {
+        Calls {
+            limiter: Limiter::new(BURST, REFILL_SECS),
+            paused_at: Mutex::default(),
+        }
+    }
+
+    /// Take one, false when there is none.
+    fn take(&self, now: Instant) -> bool {
+        let paused_at = *self.paused_at.lock().unwrap();
+        paused_at.is_none_or(|at| now.saturating_duration_since(at) >= PAUSE)
+            && self.limiter.take("", now)
+    }
+
+    fn pause(&self, now: Instant) {
+        *self.paused_at.lock().unwrap() = Some(now);
+    }
+}
 
 const MOST: usize = 8;
 
@@ -167,7 +214,12 @@ async fn ask(api: &str, name: &str, region: Option<(&str, &str)>) -> anyhow::Res
         None => params.push(("name", name)),
     }
     let url = reqwest::Url::parse_with_params(&format!("{api}/v1/search"), params)?;
-    let found: Response = fetch(url.as_str()).await?;
+    anyhow::ensure!(CALLS.take(Instant::now()), "no calls left for Open-Meteo");
+    let found: Response = fetch(url.as_str()).await.inspect_err(|e| {
+        if e.status() == Some(StatusCode::TOO_MANY_REQUESTS) {
+            CALLS.pause(Instant::now());
+        }
+    })?;
     let mut matches: Vec<Match> = Vec::new();
     for found in found.results.into_iter().filter_map(Found::into_match) {
         // an island and its town, say
@@ -256,6 +308,32 @@ pub fn plain_text(text: &str, found: &[Match]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_calls_stay_far_below_the_limits() {
+        let calls = Calls::new();
+        let start = Instant::now();
+        let mut taken = Vec::new();
+        for second in 0..86400 {
+            let now = start + Duration::from_secs(second);
+            taken.extend(std::iter::repeat_n(second, 5).filter(|_| calls.take(now)));
+        }
+        let within = |secs: u64| taken.iter().filter(|at| **at < secs).count();
+        assert_eq!(within(60), 60);
+        assert_eq!(within(3600), 119);
+        assert_eq!(within(86400), 1499);
+    }
+
+    #[test]
+    fn test_nothing_is_asked_for_a_while_after_too_much() {
+        let calls = Calls::new();
+        let start = Instant::now();
+        assert!(calls.take(start));
+        calls.pause(start);
+        assert!(!calls.take(start));
+        assert!(!calls.take(start + PAUSE - Duration::from_secs(1)));
+        assert!(calls.take(start + PAUSE));
+    }
 
     #[test]
     fn test_what_is_searched_for() {

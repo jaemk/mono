@@ -19,6 +19,12 @@ before one with a state after it). A place is given with its state or territory,
 and kept for a day, so Open-Meteo learns nothing of the visitor. Anything but a browser gets the list as
 text, a `?at=` address with each. When Open-Meteo doesn't answer the page says so, with a 502.
 
+The search is Open-Meteo's free API, whose [terms](https://open-meteo.com/en/terms) are for pages without
+ads or subscriptions, and for less than 600 calls a minute, 5,000 an hour, 10,000 a day, and 300,000 a
+month. Each machine asks at most 60 times at once and then once a minute, 1,500 a day, and nothing for 10
+minutes after Open-Meteo has answered 429. Past that the page says that the search isn't working, with
+a 502. The page links Open-Meteo, GeoNames, and their license.
+
 ### OUT-4
 A place chosen from a search, from the saved ones, or by `Use my location` is remembered, and `/` shows
 it from then on. `/?at=LAT,LONG` shows a spot without choosing it, so opening a link changes nothing.
