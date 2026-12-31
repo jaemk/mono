@@ -16,6 +16,7 @@
 - strata's page is the `@jaemk/strata` npm package, built in its own repository. `crates/strata/web/package.json` names the version, `make test-rust` installs it, and `bin/strata-page.sh TARBALL` tries an unpublished build
 - Feature specs live in `spec/`; see `spec/README.md` for status
 - Main binary is `mono` in `crates/mono`
+- Calls to other services go through `common::trace::upstream`, named by host or by what they are to us and never by url, and the background work of a site with a database is begun with `common::trace::spawn`. That way the log says what was slow and whose it was (`spec/watch.md`, WATCH-11). It must not say what a visitor asked for
 
 ## Build & Check
 ```bash

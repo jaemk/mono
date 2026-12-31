@@ -1,5 +1,6 @@
 //! What is asked of GitHub, as the signed in user (DWEB-8).
 
+use common::trace::upstream;
 use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -213,7 +214,8 @@ async fn grant(state: &Resources, wide: bool, with: &[(&str, &str)]) -> Result<G
     form.extend_from_slice(with);
     let url = format!("{}/login/oauth/access_token", state.config.github_url);
     let sent = state.http.post(url).header("accept", "application/json");
-    let answer: Value = sent.form(&form).send().await?.json().await?;
+    let answer = upstream("GitHub", sent.form(&form).send()).await?;
+    let answer: Value = answer.json().await?;
     // A refused code or token is answered 200 with an error.
     if let Some(error) = answer["error"].as_str() {
         return Err(match error {
@@ -280,7 +282,7 @@ const MATCHED: &str = "application/vnd.github.text-match+json";
 async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Response, Error> {
     let request = sent.build()?;
     let again = request.try_clone();
-    let answer = state.http.execute(request).await?;
+    let answer = upstream("GitHub", state.http.execute(request)).await?;
     if !matches!(answer.status().as_u16(), 301 | 302 | 307 | 308) {
         return Ok(answer);
     }
@@ -290,7 +292,7 @@ async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Respo
     match (to.and_then(|to| to.parse().ok()), again) {
         (Some(to), Some(mut again)) => {
             *again.url_mut() = to;
-            Ok(state.http.execute(again).await?)
+            Ok(upstream("GitHub", state.http.execute(again)).await?)
         }
         _ => Ok(answer),
     }

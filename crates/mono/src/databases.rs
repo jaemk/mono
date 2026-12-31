@@ -2,13 +2,14 @@
 
 use crate::{startup::Waiting, CONFIG};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
-use common::db::DbPool;
+use common::{db::DbPool, trace};
 use std::{
     collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{sync::Mutex, task::JoinSet};
+use tracing::Instrument;
 
 /// A healthy one takes milliseconds.
 const LONGEST: Duration = Duration::from_secs(5);
@@ -60,7 +61,8 @@ impl Databases {
         let mut asked = JoinSet::new();
         for (name, db) in self.sites.clone() {
             let waits = self.waiting.has(name);
-            asked.spawn(async move { (name, !waits && common::db::writable(&db, LONGEST).await) });
+            let ask = async move { (name, !waits && common::db::writable(&db, LONGEST).await) };
+            asked.spawn(ask.instrument(trace::site(name)));
         }
         let answers: Answers = asked.join_all().await.into_iter().collect();
         *last = Some((Instant::now(), answers.clone()));

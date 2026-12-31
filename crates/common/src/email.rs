@@ -45,7 +45,8 @@ impl Mailer {
             "from": self.from, "to": [to], "subject": subject, "text": text,
         });
         let sent = self.client.post(&self.url).bearer_auth(&self.key);
-        let status = sent.json(&body).send().await?.status();
+        let sent = crate::trace::upstream("the email service", sent.json(&body).send());
+        let status = sent.await?.status();
         if status.is_success() {
             Ok(())
         } else {

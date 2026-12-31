@@ -42,15 +42,14 @@ async fn ask(
     request: Vec<u8>,
 ) -> Result<reqwest::Response, Error> {
     let url = format!("{}/{repo}.git/git-upload-pack", state.config.github_url);
-    let answer = (state.http.post(url))
+    let sent = (state.http.post(url))
         .basic_auth("x-access-token", Some(token))
         .header("git-protocol", "version=2")
         .header("content-type", "application/x-git-upload-pack-request")
         .header("accept", "application/x-git-upload-pack-result")
         .timeout(PACK_WAIT)
-        .body(request)
-        .send()
-        .await?;
+        .body(request);
+    let answer = common::trace::upstream("GitHub", sent.send()).await?;
     match answer.status().as_u16() {
         200 => Ok(answer),
         // The API was asked with the same token just before, so it is not the token.

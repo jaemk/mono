@@ -132,6 +132,7 @@ async fn main() {
         }
         return;
     }
+    tokio::spawn(common::trace::keep_watch());
     let waiting = Waiting::on(&sites);
     let app = app(state, &waiting);
     let strata_config = strata::Config::load();

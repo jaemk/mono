@@ -1,17 +1,22 @@
-use axum::http::{header, StatusCode};
-use axum::Router;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::{routing, Router};
 use axum_extra::extract::cookie::Cookie;
 use axum_test::TestServer;
+use common::trace;
 use mono::{
     app,
     startup::{self, Pace, Site, Waiting},
     AppState, CONFIG,
 };
+use serde_json::Value;
 use std::cell::RefCell;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
+use tower::ServiceExt;
 
 thread_local! {
     static TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
@@ -32,9 +37,13 @@ fn set_workspace_root() {
     std::env::set_current_dir(workspace_root).unwrap();
 }
 
+async fn get_server() -> TestServer {
+    TestServer::new(get_app().await)
+}
+
 /// Build the full app using ephemeral config loaded from the current
 /// environment (set by bin/test-db.sh during `make test`).
-async fn get_server() -> TestServer {
+async fn get_app() -> Router {
     set_workspace_root();
 
     let spot_state = spot::service::init(spot::Config::load())
@@ -79,7 +88,7 @@ async fn get_server() -> TestServer {
         tidepool_state: Some(tidepool_state),
         herring_state: Some(herring_state),
     };
-    TestServer::new(app(state, &Waiting::default()))
+    app(state, &Waiting::default())
 }
 
 #[tokio::test]
@@ -1839,6 +1848,19 @@ async fn test_outside_at_another_spot() {
     assert!(html.contains("Use my location"));
 }
 
+/// A tile as the radar's source draws it, 30 dBZ all over.
+fn radar_tile() -> Vec<u8> {
+    let mut tile = Vec::new();
+    let mut encoder = png::Encoder::new(&mut tile, 256, 256);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[0x0b, 0x84, 0x0e, 0xff].repeat(256 * 256))
+        .unwrap();
+    writer.finish().unwrap();
+    tile
+}
+
 /// Run a stand-in for the radar's source, and have outside ask it. Its tiles
 /// are 30 dBZ all over. If the first one asked for is in row 24 the answer is
 /// an error, and in row 25 there is none.
@@ -1849,15 +1871,7 @@ async fn fake_radar() -> (Arc<AtomicUsize>, jiff::Timestamp) {
         .increment(5)
         .mode(jiff::RoundMode::Trunc);
     let seen = jiff::Timestamp::now().round(five_minutes).unwrap();
-    let mut tile = Vec::new();
-    let mut encoder = png::Encoder::new(&mut tile, 256, 256);
-    encoder.set_color(png::ColorType::Rgba);
-    let mut writer = encoder.write_header().unwrap();
-    writer
-        .write_image_data(&[0x0b, 0x84, 0x0e, 0xff].repeat(256 * 256))
-        .unwrap();
-    writer.finish().unwrap();
-
+    let tile = radar_tile();
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
     let images = "/data/gis/images/4326";
@@ -2315,4 +2329,381 @@ async fn test_outside_remembers_places() {
         .await;
     foreign.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(set(&foreign), None);
+}
+
+/// What is logged while `work` runs, as in production: the json of each line.
+async fn logged<T>(work: impl Future<Output = T>) -> (T, Vec<Value>) {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let fly = include_str!("../../../fly.toml");
+    let levels = fly.lines().find_map(|line| {
+        let (name, value) = line.split_once(" = ")?;
+        (name.trim() == "LOG_LEVEL").then(|| value.trim().trim_matches('"'))
+    });
+    // what is slow is counted for the whole program: no other test adds to it meanwhile, and what an
+    // earlier one left to tell isn't told here
+    set_workspace_root();
+    trace::tell_slow();
+    let log = Log::default();
+    let to = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_current_span(false)
+        .with_env_filter(levels.unwrap())
+        .with_writer(move || to.clone())
+        .finish();
+    let done = {
+        // for this thread, which is the only one of a test
+        let _guard = tracing::subscriber::set_default(subscriber);
+        work.await
+    };
+    let log = log.0.lock().unwrap();
+    let lines = str::from_utf8(&log).unwrap().lines();
+    (
+        done,
+        lines.map(|l| serde_json::from_str(l).unwrap()).collect(),
+    )
+}
+
+/// Those of `lines` about something slow, which are all as the watcher's own tests have them
+/// (`watch/slow.log`), but for the numbers. So what it makes of them there is what it does with these.
+fn slow(lines: &[Value]) -> Vec<&Value> {
+    let known = include_str!("../../../watch/slow.log");
+    let shape = |line: &Value| {
+        let mut line = line.clone();
+        line.as_object_mut().unwrap().remove("timestamp");
+        // the stand-ins are all here
+        let line = line.to_string().replace("127.0.0.1", "api.weather.gov");
+        let parts = line.split(|c: char| c.is_ascii_digit());
+        let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+        parts.join("#")
+    };
+    let known: Vec<_> = known
+        .lines()
+        .map(|line| shape(&serde_json::from_str(line).unwrap()))
+        .collect();
+    let about = |line: &&Value| {
+        let target = line["target"].as_str().unwrap();
+        line["fields"]["slow"] == true || target.starts_with("sqlx::")
+    };
+    let slow: Vec<_> = lines.iter().filter(about).collect();
+    for line in &slow {
+        assert!(
+            known.contains(&shape(line)),
+            "not in watch/slow.log: {line}"
+        );
+    }
+    slow
+}
+
+fn get(path: &str) -> Request<Body> {
+    let request = Request::builder().uri(path);
+    let request = request.header(header::HOST, "outside.kominick.com");
+    request.body(Body::empty()).unwrap()
+}
+
+const OVER_A_SECOND: Duration = Duration::from_millis(1100);
+
+/// WATCH-11
+#[tokio::test]
+async fn test_a_slow_request_is_marked_and_a_fast_one_is_not() {
+    let wait = || tokio::time::sleep(OVER_A_SECOND);
+    let stream = move || async move {
+        let body = async move {
+            wait().await;
+            Ok::<_, std::convert::Infallible>("made while it is sent")
+        };
+        Body::from_stream(futures_util::stream::once(body))
+    };
+    let router = Router::new()
+        .route("/fast", routing::get(|| async {}))
+        .route("/slow/{token}", routing::get(wait))
+        .route(
+            "/broken",
+            routing::get(move || async move {
+                wait().await;
+                StatusCode::INTERNAL_SERVER_ERROR
+            }),
+        )
+        .route("/stream", routing::get(stream))
+        .layer(axum::middleware::from_fn(
+            mono::middleware::trace_middleware,
+        ));
+    let ask = |path: &str| router.clone().oneshot(get(path));
+    let slow_path = format!("/slow/{}?q=secret", "ab".repeat(32));
+    let (_, lines) = logged(async {
+        ask("/fast").await.unwrap();
+        tokio::join!(
+            async { ask(&slow_path).await.unwrap() },
+            async { ask("/broken").await.unwrap() },
+            async {
+                let answer = ask("/stream").await.unwrap();
+                let body = axum::body::to_bytes(answer.into_body(), 100).await;
+                assert_eq!(body.unwrap(), "made while it is sent");
+            },
+        );
+        // two that leave: one early, which was nothing slow, and one late
+        for patience in [Duration::from_millis(10), Duration::from_millis(1050)] {
+            let left = tokio::time::timeout(patience, ask(&slow_path));
+            assert!(left.await.is_err());
+        }
+    })
+    .await;
+
+    let field = |line: &Value, name: &str| line["fields"][name].clone();
+    let paths: Vec<_> = lines.iter().map(|line| field(line, "path")).collect();
+    let token = "/slow/(token)";
+    assert_eq!(paths[..2], ["/fast", "/stream"], "{lines:?}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    for quick in &lines[..2] {
+        assert!(quick["fields"]["ms"].as_u64().unwrap() < 1000, "{quick}");
+        assert_eq!(quick["fields"].get("slow"), None);
+    }
+    let slow = slow(&lines);
+    assert_eq!(slow.len(), 3, "{slow:?}");
+    for line in &slow {
+        assert!(field(line, "ms").as_u64().unwrap() > 1000, "{line}");
+    }
+    let find = |path: &str| slow.iter().find(|line| field(line, "path") == path);
+    // the level is still that of the status
+    let answered = find(token).unwrap();
+    assert_eq!(answered["level"], "INFO");
+    assert_eq!(field(answered, "status"), "200 OK");
+    assert_eq!(find("/broken").unwrap()["level"], "ERROR");
+    let left = slow.last().unwrap();
+    assert_eq!(field(left, "path"), token);
+    assert_eq!(field(left, "message"), "ended without an answer");
+    assert_eq!(field(left, "status"), Value::Null);
+    assert!(!format!("{lines:?}").contains("secret"));
+}
+
+/// Run a stand-in for the radar's source, and have outside ask it. It never answers the first request
+/// for a tile, and any other after a third of a second. Returns the addresses of that many tiles.
+async fn slow_radar(tiles: u32) -> Vec<String> {
+    let known = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let source = Router::new().fallback(move |uri: axum::http::Uri| {
+        let is_new = known.lock().unwrap().insert(uri);
+        async move {
+            if is_new {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_millis(333)).await;
+            radar_tile()
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, source).await });
+    std::env::set_var("RADAR_API_URL", url);
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d%H%M");
+    (0..tiles)
+        .map(|i| format!("/outside/radar/seen-{stamp}/8/77/{}.png", 90 + i))
+        .collect()
+}
+
+/// The milliseconds of each step that a line about a slow tile tells of.
+fn steps(line: &Value) -> Vec<(u64, String)> {
+    let said = line["fields"]["message"].as_str().unwrap();
+    let (_, steps) = said.split_once(" ms: ").unwrap();
+    let steps = steps.split(", ").map(|step| {
+        let (ms, name) = step.split_once(" ms ").unwrap();
+        (ms.parse().unwrap(), name.to_string())
+    });
+    steps.collect()
+}
+
+/// WATCH-11
+#[tokio::test]
+async fn test_slow_radar_tiles_say_where_their_time_went() {
+    let app = get_app().await;
+    let tiles = slow_radar(10).await;
+    let ask = |i: usize| app.clone().oneshot(get(&tiles[i]));
+    let about = |what: &str, lines: &[Value]| {
+        let starts = |line: &&&Value| {
+            let said = line["fields"]["message"].as_str();
+            said.is_some_and(|said| said.starts_with(what))
+        };
+        let line = slow(lines).iter().find(starts).copied().cloned();
+        line.unwrap_or_else(|| panic!("no {what} in {lines:?}"))
+    };
+    let theirs = "waiting for another visitor's fetch";
+    let (turn, first) = ("waiting for a turn", "first try");
+    let (second, paint) = ("second try after a timeout", "repainting");
+    let names = |laps: &[(u64, String)]| -> Vec<_> { laps.iter().map(|l| l.1.clone()).collect() };
+
+    // the first visitor leaves, and the second waited for that fetch until then
+    let (_, left) = logged(async {
+        let leaves = tokio::time::timeout(OVER_A_SECOND, ask(0));
+        let (left, stays) = tokio::join!(leaves, ask(0));
+        assert!(left.is_err());
+        assert_eq!(stays.unwrap().status(), StatusCode::OK);
+        trace::tell_slow();
+    })
+    .await;
+    let tile = about("slow radar tile: ", &left);
+    assert_eq!(tile["fields"]["count"], 2, "{tile}");
+    let laps = steps(&tile);
+    assert_eq!(names(&laps), [theirs, turn, first, paint]);
+    assert!(laps[0].0 >= 1000 && laps[2].0 >= 300, "{laps:?}");
+
+    // one more than are fetched at a time, so the last one waits for a turn too
+    let (_, queue) = logged(async {
+        let mut all = tokio::task::JoinSet::new();
+        for i in 1..10 {
+            all.spawn(ask(i));
+        }
+        for answer in all.join_all().await {
+            assert_eq!(answer.unwrap().status(), StatusCode::OK);
+        }
+        trace::tell_slow();
+    })
+    .await;
+    let tile = about("slow radar tile: ", &queue);
+    assert_eq!(tile["fields"]["count"], 9, "{tile}");
+    let laps = steps(&tile);
+    assert_eq!(names(&laps), [theirs, turn, first, second, paint]);
+    // now and then two of them share a lock, and then it's the other's fetch that one waits for
+    assert!(laps[0].0 + laps[1].0 >= 2000, "{laps:?}");
+    assert!(laps[2].0 >= 1900 && laps[3].0 >= 300, "{laps:?}");
+    let all: u64 = laps.iter().map(|lap| lap.0).sum();
+    let ms = tile["fields"]["ms"].as_u64().unwrap();
+    assert!(all <= ms && ms - all <= 5, "{all} of {ms}: {laps:?}");
+    // each first try, by the source's name alone
+    let calls = about("slow call to 127.0.0.1: ", &queue);
+    assert!(calls["fields"]["count"].as_u64().unwrap() >= 9, "{calls}");
+
+    // which tile it was says where a visitor is
+    let frame = tiles[0].split('/').nth(3).unwrap();
+    let all = format!("{left:?}{queue:?}");
+    for part in [frame, "77/", ".png", "tile.py", "N0Q"] {
+        assert!(!all.contains(part), "{part}: {all}");
+    }
+}
+
+/// WATCH-11
+#[tokio::test]
+async fn test_a_slow_database_is_told_of_with_whose_it_is() {
+    let url = spot::Config::load().db_url;
+    let db = common::db::init_pool_sized(&url, 1).unwrap();
+    // it connects before anything is measured
+    sqlx::query("SELECT 1").execute(&db).await.unwrap();
+    let sleep = |db: common::db::DbPool| async move {
+        let slept = sqlx::query("SELECT pg_sleep(1.1)").execute(&db).await;
+        slept.unwrap();
+    };
+    // one asks for itself and one in the background, and the second waits for the one connection
+    let (here, there) = (db.clone(), db.clone());
+    let site = Router::new()
+        .route("/here", routing::get(move || sleep(here)))
+        .route(
+            "/there",
+            routing::get(move || async move { trace::spawn(sleep(there)).await.unwrap() }),
+        );
+    let site = Waiting::default().gate("spot", site, Router::new());
+    let (_, lines) = logged(async {
+        let ask = |path| site.clone().oneshot(get(path));
+        let (here, there) = tokio::join!(ask("/here"), ask("/there"));
+        assert_eq!(here.unwrap().status(), StatusCode::OK);
+        assert_eq!(there.unwrap().status(), StatusCode::OK);
+    })
+    .await;
+    let slow = slow(&lines);
+    for line in &slow {
+        assert_eq!(line["spans"][0]["site"], "spot", "{line}");
+    }
+    let seconds = |target: &str, name: &str| -> Vec<_> {
+        let lines = slow.iter().filter(|line| line["target"] == target);
+        lines
+            .map(|line| line["fields"][name].as_f64().unwrap())
+            .collect()
+    };
+    let statements = seconds("sqlx::query", "elapsed_secs");
+    let waits = seconds("sqlx::pool::acquire", "acquired_after_secs");
+    assert_eq!((statements.len(), waits.len()), (2, 1), "{lines:?}");
+    assert!(statements.iter().chain(&waits).all(|secs| *secs > 1.0));
+}
+
+/// WATCH-11
+#[tokio::test]
+async fn test_what_a_site_does_in_the_background_is_logged_as_its_own() {
+    let url = spot::Config::load().db_url;
+    let (done, is_done) = tokio::sync::oneshot::channel();
+    let db = common::db::init_pool(&url).unwrap();
+    let one = Site::new("one", &db, true, || {
+        trace::spawn(async {
+            tracing::warn!("at work");
+            done.send(()).unwrap();
+        });
+    });
+    let (_, lines) = logged(async {
+        startup::run(vec![one], Waiting::default(), None, QUICK)
+            .await
+            .unwrap();
+        is_done.await.unwrap();
+    })
+    .await;
+    let said = |line: &&Value| line["fields"]["message"] == "at work";
+    let line = lines.iter().find(said).unwrap();
+    assert_eq!(line["spans"][0]["site"], "one", "{line}");
+}
+
+/// WATCH-11
+#[tokio::test]
+async fn test_the_program_says_when_it_stood_still() {
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut running = program(port, &spot::Config::load().db_url);
+    let mut running = running.env("LOG_JSON", "true").spawn().unwrap();
+    let signal = |name: &'static str| {
+        let id = running.id().unwrap().to_string();
+        let sent = std::process::Command::new("kill")
+            .args([name, &id])
+            .status();
+        assert!(sent.unwrap().success());
+    };
+    let status = format!("http://127.0.0.1:{port}/status");
+    let watched = async {
+        while reqwest::get(&status).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        signal("-STOP");
+        let asked = tokio::spawn(reqwest::get(status.clone()));
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        signal("-CONT");
+        asked.await.unwrap().unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(60), watched)
+        .await
+        .expect("it answers");
+
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut said = BufReader::new(running.stdout.take().unwrap()).lines();
+    let mut timed = false;
+    let stalled = async {
+        loop {
+            let line = said.next_line().await.unwrap().expect("it runs");
+            let line: Value = serde_json::from_str(&line).unwrap();
+            timed |= line["fields"]["path"] == "/status" && line["fields"]["ms"].is_u64();
+            let message = line["fields"]["message"].as_str().unwrap_or_default();
+            // a busy machine can have shorter ones of its own
+            let long = line["fields"]["ms"].as_u64() >= Some(1000);
+            if message.starts_with("stalled: ") && long {
+                return line;
+            }
+        }
+    };
+    let line = tokio::time::timeout(Duration::from_secs(30), stalled)
+        .await
+        .expect("it says so");
+    assert_eq!(slow(&[line]).len(), 1);
+    assert!(timed);
 }

@@ -16,6 +16,7 @@ use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::CookieJar;
 use cached::proc_macro::cached;
+use common::trace;
 use hourly::{Hour, HourRow};
 use jiff::tz::TimeZone;
 use places::Places;
@@ -38,7 +39,8 @@ fn api_url() -> String {
 }
 
 /// What weather.gov answers at `url`. The error leaves the url out, which can
-/// say where a visitor is, and errors are logged.
+/// say where a visitor is, and errors are logged. So is a slow answer, by its
+/// host alone.
 async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, reqwest::Error> {
     let get = async {
         CLIENT
@@ -49,7 +51,8 @@ async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, reqwest::Error> {
             .json()
             .await
     };
-    get.await.map_err(reqwest::Error::without_url)
+    let got = trace::upstream(&trace::host(url), get).await;
+    got.map_err(reqwest::Error::without_url)
 }
 
 /// The day and time in the spot's zone.

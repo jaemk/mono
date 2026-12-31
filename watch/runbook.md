@@ -36,6 +36,15 @@ but its owner looked after.
 - After two of those the old primary could not join again, and the new one kept its log for it: 5.6 GB in a
   day.
 
+This one was on `kom-mono`, and its cause is not proven:
+
+- 2026-12-31, about 03:55 to 04:05 UTC: 27 of 745 requests took over a second, all of them in iad, and then
+  it was fast again. Fly didn't hold back the cpu, 68% of memory was free, nothing waited for a lock, the
+  replica followed, and nothing was answered 500 or 504. One statement of spot's
+  (`update spot.users set last_poll`) took over a second at 04:03:52, but the connections at work were 0.01 on
+  average, about 6 seconds in all. Which requests were slow isn't known, as the log didn't say then how long
+  they took. It does now, as below, so the next one like it can be told.
+
 ## When it is slow
 
 What was measured on 2026-12-29, to compare with:
@@ -55,6 +64,46 @@ Where to look:
   little saved. When that is gone Fly holds it back, and everything it serves is slow.
 - Many connections that wait for a lock, or a transaction that stays open: something holds rows that others
   need. `fly mpg queries active` has what it runs.
+
+### What the log says of it
+
+mono logs what takes over a second (`spec/watch.md`, WATCH-11). A session gets it under "Requests that took
+over a second" and "What was slow behind them", a line for each kind and hour with the first time, the last,
+and the slowest. In `fly logs` it is every line with `"slow":true`, and those of sqlx. Compare the times: first
+which requests were slow, then what else was at that time.
+
+- Look for `stalled: ` first, with how long. The program stood still, so everything under way took that much
+  longer, and other lines from that time tell of the same thing. Requests of sites that have nothing in common
+  are slow together. Either Fly didn't run the machine (compare "seconds of ten minutes that Fly kept a machine
+  from its cpu") or some work of ours held the only thread. The log doesn't say which.
+- The radar: the slow requests are `/outside/radar/*`, and there is `slow radar tile: ` with the steps of the
+  slowest one.
+  - `first try` of 2000 ms, then `second try after a timeout`: its source was slow or lost the first request.
+    `slow call to mesonet.agron.iastate.edu` comes with it, and counts each try.
+  - `waiting for a turn`: only 8 tiles are fetched at a time for everybody, and these waited for others. When
+    the source is slow too, that is why.
+  - `waiting for another visitor's fetch`: someone else had asked for the same tile, or rarely for one that
+    shares its lock.
+  - `repainting`: our own work on the picture.
+- A database:
+  - `sqlx::query of SITE: slow statement: execution time exceeded alert threshold: ` and how the statement
+    begins.
+  - `sqlx::pool::acquire of SITE: acquired connection, but time to acquire exceeded slow threshold`: the wait
+    for a connection, as all of the pool's were taken or a new one took long to open. The log doesn't say which.
+  - Of several sites at once, it is the database or the way to it. Of one site, it is what that site does.
+- Another service: `slow call to NAME: `. NAME is a host (`api.weather.gov` and others for the weather, the
+  pools, and the stream), or `GitHub`, `GitHub for a sign in` (threeway's, three calls together), `Spotify`,
+  `the email service`, `a push service`, or `paste's storage`.
+- None of mono's: "answers that took over a second in ten minutes" has clearly more than there are slow requests
+  in the log for that time and region. mono had its answer ready in time, and what took long was sending it,
+  Fly's proxy (which also waits for a machine that starts), or the visitor's connection. The log doesn't say
+  which.
+- A slow request and nothing slow behind it: the handler's own work, a visitor who sent something large slowly,
+  or a call that isn't timed: detente's previews of what is written, the end of a job's log, and signing out of
+  detente or strata.
+
+`and no answer` is a request that ended first, mostly as its visitor left. A slow statement or call without a
+slow request at the time is work in the background, for which nobody waits.
 
 ## Commands
 

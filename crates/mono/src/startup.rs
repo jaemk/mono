@@ -7,7 +7,10 @@ use axum::{
     response::IntoResponse,
     Router,
 };
-use common::db::{DbPool, Unusable};
+use common::{
+    db::{DbPool, Unusable},
+    trace,
+};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -20,6 +23,7 @@ use tokio::{
     time::{sleep, timeout, timeout_at, Instant},
 };
 use tower::ServiceExt;
+use tracing::Instrument;
 
 /// A healthy one takes milliseconds.
 const LONGEST_ANSWER: Duration = Duration::from_secs(5);
@@ -49,7 +53,8 @@ impl Waiting {
         self.0.write().unwrap().remove(site);
     }
 
-    /// `site`'s `router`, in whose place `shut` answers while the site waits.
+    /// `site`'s `router`, in whose place `shut` answers while the site waits. What is logged
+    /// meanwhile says that it is the site's.
     pub fn gate<S>(&self, site: &'static str, router: Router<S>, shut: Router) -> Router<S>
     where
         S: Clone + Send + Sync + 'static,
@@ -60,7 +65,7 @@ impl Waiting {
             async move {
                 match shut {
                     Some(shut) => shut.oneshot(request).await.into_response(),
-                    None => next.run(request).await,
+                    None => next.run(request).instrument(trace::site(site)).await,
                 }
             }
         }))
@@ -160,7 +165,8 @@ pub async fn run(
     for site in sites {
         let (tell, first) = oneshot::channel();
         told.push((site.name, first));
-        tokio::spawn(startup.clone().open(site, tell));
+        let span = trace::site(site.name);
+        tokio::spawn(startup.clone().open(site, tell).instrument(span));
     }
     let mut broken = Vec::new();
     // all of them, so none is stopped in the middle of a migration

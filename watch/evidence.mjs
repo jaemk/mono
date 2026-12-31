@@ -119,7 +119,15 @@ export async function evidence({ told, state, seen, fly, followers, now }) {
         .slice(-12),
     )],
     ["Metrics of the last 6 hours, every 10 minutes, by machine", 20_000, metrics],
-    ...followers.map((f) => [`Trouble in the log of ${f.app}, ${f.reach(now - 6 * HOUR)}`, 7000, () => f.text(now - 6 * HOUR)]),
+    ...followers.flatMap((f) => {
+      const since = now - 6 * HOUR;
+      const log = `in the log of ${f.app}, ${f.reach(since)}`;
+      return [
+        [`Requests that took over a second, by kind, ${log}`, 4000, () => f.requests.text(since)],
+        [`What was slow behind them, ${log}`, 4000, () => f.causes.text(since)],
+        [`Trouble ${log}`, 7000, () => f.trouble.text(since)],
+      ];
+    }),
   ];
   const parts = await Promise.all(
     sections.map(async ([title, most, get]) => `## ${title}\n${ending(await settled(get), most)}`),

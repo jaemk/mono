@@ -68,7 +68,7 @@ const POOL_SIZE: u32 = 10;
 /// change made through any machine reaches every connected player. Listens
 /// on its own connection, outside the pool.
 pub fn init_listener(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         loop {
             match PgListener::connect(&state.config.database_url).await {
                 Ok(mut listener) => {
@@ -111,7 +111,7 @@ const LEADER_CHECK_TICKS: u64 = 15;
 /// lives. Each due game is still re-checked under its row lock, so a deadline
 /// applies once even if two machines briefly both sweep.
 pub fn init_sweeper(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         loop {
             if let Err(e) = lead(&state).await {
                 error!("komino sweeper error: {e}");

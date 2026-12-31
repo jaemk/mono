@@ -105,7 +105,7 @@ const MAPOUR_SWEEP_LOCK_ID: i64 = 0x6d61706f75725f73_u64 as i64;
 /// Periodically delete anonymous maps that have outlived their ttl, along
 /// with their photo objects in S3.
 pub fn init_expiry_sweeper(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
             interval.tick().await;

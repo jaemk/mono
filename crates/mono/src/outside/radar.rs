@@ -14,9 +14,11 @@ use axum::extract::Path;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cached::proc_macro::cached;
+use common::trace;
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Timestamp};
 use serde::Serialize;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 const STAMP: &str = "%Y%m%d%H%M";
@@ -182,6 +184,38 @@ fn on_map(z: u32, x: u32, y: u32) -> bool {
     (5..=8).contains(&z) && x >> (z - 3) <= 3 && (2..=3).contains(&(y >> (z - 3)))
 }
 
+/// The steps of getting a tile and when each began, which ended the one before.
+/// A tile that took long is told of with them (WATCH-11), also when the visitor
+/// left before it came. Which tile it was isn't, as that says where they are.
+struct Laps(Mutex<Vec<(&'static str, Instant)>>);
+
+impl Laps {
+    fn begin(step: &'static str) -> Self {
+        Self(Mutex::new(vec![(step, Instant::now())]))
+    }
+
+    fn next(&self, step: &'static str) {
+        let mut laps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        laps.push((step, Instant::now()));
+    }
+}
+
+impl Drop for Laps {
+    fn drop(&mut self) {
+        let laps = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let took = now - laps[0].1;
+        if took <= trace::SLOW {
+            return;
+        }
+        let ends = laps.iter().skip(1).map(|lap| lap.1).chain([now]);
+        let steps: Vec<_> = (laps.iter().zip(ends))
+            .map(|((step, began), end)| format!("{} ms {step}", trace::millis(end - *began)))
+            .collect();
+        trace::slow("slow radar tile", took, format!(": {}", steps.join(", ")));
+    }
+}
+
 /// Tiles don't change, so they are kept until there are too many: enough for
 /// everything that four places can play. Two visitors who want the same one
 /// wait for the same answer.
@@ -193,27 +227,36 @@ fn on_map(z: u32, x: u32, y: u32) -> bool {
     key = "String",
     convert = r#"{ url.to_string() }"#
 )]
-async fn get_tile_cached(url: &str) -> Result<Bytes, String> {
-    get_tile(url).await.map_err(|e| {
+async fn get_tile_cached(url: &str, laps: &Laps) -> Result<Bytes, String> {
+    get_tile(url, laps).await.map_err(|e| {
         tracing::error!("failed to get a radar tile: {e:#}");
         e.to_string()
     })
 }
 
-async fn get_tile(url: &str) -> anyhow::Result<Bytes> {
+async fn get_tile(url: &str, laps: &Laps) -> anyhow::Result<Bytes> {
+    laps.next("waiting for a turn");
     let _turn = FETCHES.acquire().await?;
-    let ask = |patience| async move {
-        let response = CLIENT.get(url).timeout(patience).send().await?;
-        response.error_for_status()?.bytes().await
+    let host = &trace::host(url);
+    let ask = |patience| {
+        trace::upstream(host, async move {
+            let response = CLIENT.get(url).timeout(patience).send().await?;
+            response.error_for_status()?.bytes().await
+        })
     };
+    laps.next("first try");
     // most take a tenth of a second. One in hundreds takes many, and a second
     // request for it doesn't.
     let tile = match ask(Duration::from_secs(2)).await {
-        Err(e) if e.is_timeout() => ask(Duration::from_secs(10)).await,
+        Err(e) if e.is_timeout() => {
+            laps.next("second try after a timeout");
+            ask(Duration::from_secs(10)).await
+        }
         answer => answer,
     };
     // which tile it is can say where a visitor is, and errors are logged
     let tile = tile.map_err(reqwest::Error::without_url)?;
+    laps.next("repainting");
     Ok(paint::repaint(&tile)?.into())
 }
 
@@ -227,7 +270,9 @@ pub async fn tile(Path((frame, z, x, y)): Path<(String, u32, u32, String)>) -> R
     }
     let layer = frame.layer();
     let url = format!("{}/cache/tile.py/1.0.0/{layer}/{z}/{x}/{y}.png", api_url());
-    match get_tile_cached(&url).await {
+    // until [`get_tile`] begins, someone else is getting this tile
+    let laps = Laps::begin("waiting for another visitor's fetch");
+    match get_tile_cached(&url, &laps).await {
         Ok(tile) => (
             [
                 (header::CONTENT_TYPE, "image/png"),

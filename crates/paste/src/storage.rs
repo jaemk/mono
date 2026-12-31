@@ -20,6 +20,7 @@
 use anyhow::anyhow;
 use aws_sdk_s3::error::DisplayErrorContext;
 use base64::Engine as _;
+use common::trace::upstream;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -251,6 +252,9 @@ pub fn decode_blob(blob: &[u8]) -> anyhow::Result<(Box<dyn BlobHeaderDecrypt>, V
 // S3 operations
 // ---------------------------------------------------------------------------
 
+/// What the log calls it when it is slow.
+const STORAGE: &str = "paste's storage";
+
 /// An sdk error prints as little as "service error"; the reason is in its
 /// sources.
 fn s3_error(call: &str, key: &str, e: &(impl std::error::Error + 'static)) -> anyhow::Error {
@@ -267,12 +271,12 @@ pub async fn put_object(
     key: &str,
     data: Vec<u8>,
 ) -> anyhow::Result<()> {
-    client
+    let put = client
         .put_object()
         .bucket(bucket)
         .key(key)
-        .body(ByteStream::from(data))
-        .send()
+        .body(ByteStream::from(data));
+    upstream(STORAGE, put.send())
         .await
         .map_err(|e| s3_error("put_object", key, &e))?;
     Ok(())
@@ -284,18 +288,21 @@ pub async fn get_object(
     bucket: &str,
     key: &str,
 ) -> anyhow::Result<Option<Vec<u8>>> {
-    let resp = match client.get_object().bucket(bucket).key(key).send().await {
-        Ok(resp) => resp,
-        Err(e) if e.as_service_error().is_some_and(|e| e.is_no_such_key()) => return Ok(None),
-        Err(e) => return Err(s3_error("get_object", key, &e)),
+    let get = async {
+        let resp = match client.get_object().bucket(bucket).key(key).send().await {
+            Ok(resp) => resp,
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_no_such_key()) => return Ok(None),
+            Err(e) => return Err(s3_error("get_object", key, &e)),
+        };
+        let bytes = resp
+            .body
+            .collect()
+            .await
+            .map_err(|e| s3_error("read body", key, &e))?
+            .into_bytes();
+        Ok(Some(bytes.to_vec()))
     };
-    let bytes = resp
-        .body
-        .collect()
-        .await
-        .map_err(|e| s3_error("read body", key, &e))?
-        .into_bytes();
-    Ok(Some(bytes.to_vec()))
+    upstream(STORAGE, get).await
 }
 
 /// Delete the object at `key` from `bucket`.  A missing object is not an error.
@@ -304,7 +311,8 @@ pub async fn delete_object(
     bucket: &str,
     key: &str,
 ) -> anyhow::Result<()> {
-    match client.delete_object().bucket(bucket).key(key).send().await {
+    let delete = client.delete_object().bucket(bucket).key(key);
+    match upstream(STORAGE, delete.send()).await {
         Ok(_) => Ok(()),
         // S3 answers 204 for a missing object, but not every store does
         Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 404) => Ok(()),

@@ -21,6 +21,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
+use tracing::{Instrument, Span};
 
 pub const PLAYER_COOKIE: &str = "komino_player";
 pub const SESSION_COOKIE: &str = "komino_session";
@@ -663,7 +664,10 @@ pub async fn ws(
         .ok_or_else(|| ApiError::forbidden("load the room page first"))?;
     let room = models::room_by_code(&state.db, &code).await?;
     models::require_member(&state.db, room.id, &player).await?;
-    Ok(upgrade.on_upgrade(move |socket| socket_loop(state, room, Who::Member(player), socket)))
+    let span = Span::current();
+    Ok(upgrade.on_upgrade(move |socket| {
+        socket_loop(state, room, Who::Member(player), socket).instrument(span)
+    }))
 }
 
 /// The watch socket. The observer slot is claimed after the upgrade so a
@@ -679,7 +683,8 @@ pub async fn watch_ws(
         .ok_or_else(|| ApiError::forbidden("load the watch page first"))?;
     let room = models::room_by_code(&state.db, &code).await?;
     models::require_not_removed(&state.db, room.id, &player).await?;
-    Ok(upgrade.on_upgrade(move |socket| watch_loop(state, room, player, socket)))
+    let span = Span::current();
+    Ok(upgrade.on_upgrade(move |socket| watch_loop(state, room, player, socket).instrument(span)))
 }
 
 async fn watch_loop(state: State, room: Room, player: String, mut socket: WebSocket) {
@@ -831,7 +836,7 @@ async fn handle_text(
         Ok(Acted::Claimed { id, deadline }) => {
             // wait off the socket loop so views keep flowing meanwhile
             let (db, room_id, later) = (state.db.clone(), room.id, later.clone());
-            tokio::spawn(async move {
+            common::trace::spawn(async move {
                 let result = models::claim_result(&db, room_id, &id, deadline).await;
                 let _ = later.send(result_msg(reference, result));
             });

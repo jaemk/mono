@@ -1,5 +1,6 @@
 //! What is asked of GitHub's sign in and its API, as the signed in user. Git is in `pack`.
 
+use common::trace::upstream;
 use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -68,7 +69,8 @@ async fn grant(state: &Resources, wide: bool, with: &[(&str, &str)]) -> Result<G
     form.extend_from_slice(with);
     let url = format!("{}/login/oauth/access_token", state.config.github_url);
     let sent = state.http.post(url).header("accept", "application/json");
-    let answer: Value = sent.form(&form).send().await?.json().await?;
+    let answer = upstream("GitHub", sent.form(&form).send()).await?;
+    let answer: Value = answer.json().await?;
     // A refused code or token is answered 200 with an error.
     if let Some(error) = answer["error"].as_str() {
         return Err(match error {
@@ -116,10 +118,10 @@ pub async fn revoke(state: &Resources, wide: bool, token: &str) -> Result<(), Er
 
 pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let ask = |url: String| {
-        (state.http.get(url).bearer_auth(token))
+        let sent = (state.http.get(url).bearer_auth(token))
             .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .send()
+            .header("x-github-api-version", "2022-11-28");
+        upstream("GitHub", sent.send())
     };
     let mut answer = ask(format!("{}{path}", state.config.api_url)).await?;
     // A repository that was renamed or moved is answered with where it is by its id.

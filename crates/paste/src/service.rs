@@ -64,7 +64,7 @@ pub fn init_deletion_worker(
     state: State,
     mut rx: tokio::sync::mpsc::Receiver<models::DeletionRequest>,
 ) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         while let Some(req) = rx.recv().await {
             let paste_id = req.id;
             match models::Paste::attempt_deletion(&state.db, &state.s3, &state.config, &req).await {
@@ -88,7 +88,7 @@ const PASTE_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Spawns the background task that periodically scans for expired / stale
 /// pastes and enqueues them on the deletion channel.
 pub fn init_sweeper(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let mut interval = tokio::time::interval(PASTE_SWEEP_INTERVAL);
         loop {
             interval.tick().await;

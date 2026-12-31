@@ -50,7 +50,8 @@ impl std::error::Error for SpotifyError {}
 
 /// Send a request, turning any answer but a success into a [`SpotifyError`].
 async fn send(call: &'static str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    let resp = request.send().await.map_err(|e| format!("{call}: {e}"))?;
+    let asked = common::trace::upstream("Spotify", request.send());
+    let resp = asked.await.map_err(|e| format!("{call}: {e}"))?;
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);

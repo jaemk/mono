@@ -164,7 +164,7 @@ impl Resources {
 /// Keeps a row for every hour, for as long as the machine runs. Two machines can do so at once: the
 /// first row of an hour stays.
 pub fn init(state: State) {
-    tokio::spawn(async move {
+    common::trace::spawn(async move {
         let mut hour = Hour::default();
         loop {
             let wait = state.tend(&mut hour).await.max(1);
