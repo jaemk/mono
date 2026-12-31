@@ -271,8 +271,8 @@ fn decode(words: &[u64], setup: &Setup) -> State {
         st.taken[id].round = (bits & 7) as u8;
         st.confirmed[id].round = (bits >> 3) as u8;
     }
-    for round in 1..=usize::from(setup.rounds) {
-        st.elected[round] = r.byte(3);
+    for elected in &mut st.elected[1..=usize::from(setup.rounds)] {
+        *elected = r.byte(3);
     }
     let count = r.get(MESSAGE_COUNT_BITS) as u16;
     for id in 0..count {
