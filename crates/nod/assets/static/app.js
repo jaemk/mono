@@ -106,7 +106,7 @@
   // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
     history: "history", stats: "stats", spent: "spent", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
-    bought: "already bought", connect: "connect an app", agents: "connect an agent", signin: "sign in", start: "start a household", recover: "set a new password" };
+    bought: "already bought", connect: "connect an app", agents: "connect an agent", signin: "sign in", start: "create your account", recover: "set a new password" };
   // the ways in, for someone who isn't in yet
   const WAYS_IN = ["signin", "start", "recover"];
   // the pages `more` leads to (NOD-64)
@@ -1071,7 +1071,7 @@
       const code = input({ name: "code", maxlength: "20", autocapitalize: "none", spellcheck: "false", autocomplete: "one-time-code", required: true });
       const form = el("form", { class: "form", id: "sign-up-code-form" },
         el("p", {}, "nod sent a code to ", el("b", {}, given.email), `. It works once, for ${minutes} minutes. If it doesn't come, look in spam.`),
-        field("Code", code, CODE_HINT), submitButton(path === "/join" ? "join" : "start a household"));
+        field("Code", code, CODE_HINT), submitButton(path === "/join" ? "join" : "create your account"));
       const wrap = door("Check your email.", form);
       let made;
       knock(wrap, form, async () => {
@@ -1128,7 +1128,7 @@
         pushSynced = false;
         return render();
       });
-      show(wrap, connecting ? null : el("div", { class: "other-way" }, el("p", {}, `New to ${NAME}? `, aboutLink("See how it works")), nav(BASE + "/start", "start a household", { class: "btn" })));
+      show(wrap, connecting ? null : el("div", { class: "other-way" }, el("p", {}, `New to ${NAME}? `, aboutLink("See how it works")), nav(BASE + "/start", "create your account", { class: "btn" })));
     }
 
     async function startPage() {
@@ -1136,10 +1136,10 @@
       const emailed = await mails();
       if (turn !== seq) return undefined;
       const form = el("form", { class: "form", id: "household-form" },
-        el("p", {}, ABOUT + " You start a household, then invite your partner to it. ", aboutLink("See how it works")),
-        accountFields("new", emailed), submitButton("start a household"));
-      const wrap = door("Ask before you buy.", form);
-      const view = () => show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+        el("p", {}, ABOUT + " You get a link to send your partner, and can start asking once they've joined."),
+        accountFields("new", emailed), submitButton("create your account"));
+      const wrap = door("Create your account.", form);
+      const view = () => show(wrap, el("div", { class: "other-way" }, el("p", {}, "If your partner sent you a link, open that instead. Have an account already?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
       signUp(wrap, form, "/household", () => ({ tz: deviceTz() }), (made) => codePage(made.recovery_code, signedInAgain), view);
       return view();
     }

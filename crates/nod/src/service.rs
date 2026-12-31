@@ -2,6 +2,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRef},
     http::{header, HeaderValue},
     middleware::from_fn,
+    response::Response,
     routing::{get, post},
     Router,
 };
@@ -205,6 +206,7 @@ where
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
         ))
+        .nest_service("/static/fonts", fonts())
         .nest_service("/static", ServeDir::new("crates/nod/assets/static"))
         // scripts and styles may be kept but are checked each time, so a
         // phone never runs an older client than the server
@@ -219,6 +221,21 @@ where
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
+        ))
+}
+
+/// nod's font, which is kept for a year without checking it, so that text is in
+/// it from the start. A newer version of it needs files with other names.
+fn fonts() -> Router {
+    Router::new()
+        .fallback_service(ServeDir::new("crates/nod/assets/static/fonts"))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            // not one that isn't there yet, on a machine a deploy hasn't reached
+            |resp: &Response| {
+                let there = resp.status().is_success() || resp.status().is_redirection();
+                there.then(|| HeaderValue::from_static("public, max-age=31536000, immutable"))
+            },
         ))
 }
 

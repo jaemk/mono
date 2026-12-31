@@ -516,6 +516,10 @@ mod tests {
             format!("from {} a week", dollars(week.floor_cents)),
             format!("A yes is good for {} days", r.approval_days),
             format!("up to {}% more", r.slack_pct),
+            format!(
+                "The link works once, for {} days",
+                crate::accounts::INVITE_DAYS
+            ),
         ] {
             assert!(html.contains(&says), "the page doesn't say: {says}");
         }

@@ -6,12 +6,12 @@
   <meta name="theme-color" content="#E6EAE1" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#151C1A" media="(prefers-color-scheme: dark)">
   <title>Need a Nod: ask before you buy</title>
-  <meta name="description" content="For two people who want to spend less: each asks the other before buying something for themselves, and sleeps on it first.">
+  <meta name="description" content="A web app for you and your partner: you ask each other before buying something for yourselves, and sleep on the bigger buys.">
   <link rel="canonical" href="{nod}">
   <meta property="og:type" content="website">
   <meta property="og:url" content="{nod}">
   <meta property="og:title" content="Need a Nod: ask before you buy">
-  <meta property="og:description" content="For two people who want to spend less: each asks the other before buying something for themselves, and sleeps on it first.">
+  <meta property="og:description" content="A web app for you and your partner: you ask each other before buying something for yourselves, and sleep on the bigger buys.">
   <meta property="og:image" content="{nod}/static/card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -20,9 +20,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20d%3D%22M10%203H29V29H10L3%2022V10Z%22%20fill%3D%22%232E7A57%22%2F%3E%3Ccircle%20cx%3D%229.5%22%20cy%3D%2216%22%20r%3D%223%22%20fill%3D%22%23E6EAE1%22%2F%3E%3C%2Fsvg%3E">
   <link rel="manifest" href="/nod/static/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/nod/static/icon-192.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Recursive:wght,CASL@300..1000,0..1&display=swap" rel="stylesheet">
+  <link rel="preload" href="/nod/static/fonts/recursive-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/nod/static/app.css">
   <link rel="stylesheet" href="/nod/static/about.css">
 </head>
@@ -35,9 +33,10 @@
     <section class="hero wrap">
       <div class="pitch">
         <h1>Spend less by asking each other first.</h1>
-        <p class="say">Need a Nod is for two people. Before buying something for yourself, you ask the other one. You sleep on it, and get a yes, a not now, or a no.</p>
-        <p><a class="btn yes" href="/nod/start">start a household</a></p>
-        <p class="hint">Then send a link to the one you'd ask.</p>
+        <p class="say">Need a Nod, or nod for short, is a web app for you and your partner. Before buying something for yourself, you ask in the app. Your partner says yes, not now, or no, and bigger buys wait a few days first.</p>
+        <p><a class="btn yes" href="/nod/start">create your account</a></p>
+        <p class="hint">Then send your partner a link to join you.</p>
+        <p class="hint">Free. No bank or card to connect: you tell nod what you want and what you bought.</p>
       </div>
       <div class="try">
         <div class="card-wrap door">
@@ -70,9 +69,9 @@
       <h2>How a request goes</h2>
       <ol class="strung">
         <li><h3>Ask</h3>
-          <p>For anything over $10, say what it is, what it costs, and why now.</p></li>
+          <p>For anything over $10, say what it is, what it costs, and why now. The $10 can be changed, and so can the amounts and waits below.</p></li>
         <li class="sleep"><h3>Sleep on it</h3>
-          <p>From $50 it waits a day before it can get a yes. From $200 it's 3 days, and from $1,000 a week. The other can skip the wait for something you need.</p></li>
+          <p>From $50 it waits a day before it can get a yes. From $200 it's 3 days, and from $1,000 a week. Your partner can skip the wait for something you need.</p></li>
         <li class="heard"><h3>Get an answer</h3>
           <p>Yes, yes up to a price, not now, or no, with a note if there's more to say. Or yes once you've done something first, like getting rid of an old one. It comes to your phone.</p></li>
         <li class="heard"><h3>Buy it, or don't</h3>
@@ -83,71 +82,111 @@
     </section>
 
     <section class="part wrap">
-      <h2>You set each other's rules</h2>
+      <h2>Agree on the rules together</h2>
       <div>
-        <p class="say">The amounts above are where you begin. You change Robin's and Robin changes yours, so neither of you can loosen your own.</p>
+        <p class="say">You both start with the amounts above. After that, you set Robin's limits and Robin sets yours, so talk them through first.</p>
+        <h3 class="example">An example, after you've each made changes</h3>
         <div class="rules">
           <section class="panel readonly">
-            <h3>Robin's rules, set by you</h3>
+            <h4>Robin's rules, set by you</h4>
             <dl>
               <div class="setting"><dt class="k">ask over</dt><dd class="v">$25</dd></div>
               <div class="setting"><dt class="k">sleep on it</dt><dd class="v">2 days from $100</dd></div>
               <div class="setting"><dt class="k">allowance</dt><dd class="v">$300 a month</dd></div>
-              <div class="setting"><dt class="k">purchases</dt><dd class="v">any number</dd></div>
+              <div class="setting"><dt class="k">how many buys</dt><dd class="v">any number</dd></div>
             </dl>
           </section>
           <section class="panel readonly">
-            <h3>Your rules, set by Robin</h3>
+            <h4>Your rules, set by Robin</h4>
             <dl>
               <div class="setting"><dt class="k">ask over</dt><dd class="v">$10</dd></div>
               <div class="setting"><dt class="k">sleep on it</dt><dd class="v">1 day from $50</dd></div>
               <div class="setting"><dt class="k">allowance</dt><dd class="v">$200 a month</dd></div>
-              <div class="setting"><dt class="k">purchases</dt><dd class="v">2 a week</dd></div>
+              <div class="setting"><dt class="k">how many buys</dt><dd class="v">2 a week</dd></div>
             </dl>
           </section>
         </div>
-        <p class="hint">An allowance or a limit stops nobody. It's shown next to the request, for the one who decides.</p>
+        <p class="hint">The allowance and the number of buys don't block anything. They're shown next to a request to help whoever decides.</p>
+      </div>
+    </section>
+
+    <section class="part wrap">
+      <h2>On your phone</h2>
+      <div class="phone">
+        <picture>
+          <source srcset="/nod/static/phone-dark.webp" media="(prefers-color-scheme: dark)">
+          <img src="/nod/static/phone.webp" width="360" height="800" loading="lazy" alt="nod's first page on a phone: $64 of a $200 allowance is spent, a rain jacket can be bought, a lens waits for Robin's answer, and a keyboard waits 2 more days.">
+        </picture>
+        <div>
+          <p class="say">Your requests are on the first page, each with what happens next. What your partner asks is on another, for you to answer.</p>
+          <p>nod is a website that installs like an app and sends notifications. On an iPhone, add it to the Home Screen first. It works on a computer too.</p>
+        </div>
       </div>
     </section>
 
     <section class="part wrap">
       <h2>What else it does</h2>
       <dl class="also">
-        <div><dt>No-buys</dt><dd>A weekend, a month, or days you pick. What you ask for in them waits until they're over.</dd></div>
+        <div><dt>No-buy days</dt><dd>Pick a weekend, a month, or any days. Requests wait until they're over.</dd></div>
         <div><dt>Subscriptions</dt><dd>Decided on by what they cost in a year. nod asks if you still use them.</dd></div>
-        <div><dt>Things you want</dt><dd>A list that asks nobody for anything, where the other finds gift ideas.</dd></div>
-        <div><dt>Gifts</dt><dd>Ask for a gift for the other, who sees only the price until the day you pick.</dd></div>
+        <div><dt>Things you want</dt><dd>A list that asks nobody for anything, where your partner finds gift ideas.</dd></div>
+        <div><dt>Gifts</dt><dd>Ask for a gift for your partner, who sees only the price until the day you pick.</dd></div>
         <div><dt>Offers that end</dt><dd>Say the last day of a sale. Whoever decides sees it, and is reminded the day before.</dd></div>
         <div><dt>Saving for something</dt><dd>Name it, and what you don't buy counts toward it.</dd></div>
-        <div><dt>On your phone</dt><dd>It's a website that installs like an app and sends notifications. On an iPhone, add it to the Home Screen first.</dd></div>
-        <div><dt>Claude and Gemini</dt><dd>Connect yours, and it can ask, look things up, and answer for you. <a href="/nod/agents">How to connect one</a></dd></div>
+        <div><dt>Claude and Gemini</dt><dd>Connect yours, and it can ask, look things up, and answer for you. What it reads in nod, your partner's requests included, goes to the company behind it. <a href="/nod/agents">How to connect one</a></dd></div>
       </dl>
+    </section>
+
+    <section class="part wrap">
+      <h2>Inviting your partner</h2>
+      <div>
+        <p class="say">Once you have an account, nod makes a link for you to send. It opens on this, with your name for Sam's:</p>
+        <div class="card-wrap invite">
+          <div class="card">
+            <h3 class="name">Sam would like your nod.</h3>
+            <p>Before buying something for themselves, Sam wants to check with you first. They'll ask here, and you say yes, not now, or no.</p>
+            <p>It goes both ways: Sam can be your second opinion too, and each of you sets when the other asks.</p>
+          </div>
+        </div>
+        <p>Your partner makes an account of their own there. The link works once, for 7 days, and you can always make another.</p>
+        <p>You can ask for things once they've joined. Until then you can put nod on your phone and turn on notifications, to hear when they do.</p>
+      </div>
     </section>
 
     <section class="part wrap" id="keeps">
       <h2>What nod keeps</h2>
       <div class="keeps">
-        <p><b>It's between the two of you.</b> Nobody else who uses nod sees what you ask for or buy. If you share nod with someone else too, neither sees the other. As with most websites, whoever runs it could look.</p>
+        <p><b>It's between the two of you.</b> Nobody else who uses nod sees what you ask for or buy. If you share nod with someone else too, neither sees the other.</p>
+        <p><b>James runs nod.</b> Like most websites, the person who runs it could technically see what's stored. For questions or help, write to <a href="mailto:help@needanod.com">help@needanod.com</a>.</p>
         <p><b>Your email address stays with nod.</b> You sign up with one, for if you forget your password. Your partner doesn't see it, and nod sends no ads or news there.</p>
+        <p><b>Either of you can connect an AI app.</b> One like Claude or Gemini then reads what the two of you see, and that goes to the company behind it.</p>
         <p><b>No ads or tracking.</b> Its one cookie keeps you signed in.</p>
         <p><b>Leave whenever you like.</b> Your account page lets you download everything, or delete it.</p>
         <details>
           <summary>The technical details</summary>
-          <p>An agent that either of you connects, like Claude or Gemini, sees what the two of you see.</p>
           <p>What you type in isn't end-to-end encrypted. Your password is kept as a hash, which can't be turned back into it.</p>
           <p>Your email address gets a code when you sign up, codes to set a new password, and word of changes to how you sign in. An email service, Resend, delivers those. You can take the address off your account.</p>
-          <p>The server's log has the network address of each visit and the page it asked for. The typeface comes from Google Fonts, so your browser asks Google for it.</p>
+          <p>The server's log has the network address of each visit and the page it asked for. The pages load nothing from other sites.</p>
           <p>Your browser's push service only learns that there's a notification. Your phone gets what it says from nod.</p>
-          <p>Deleting your account deletes what you asked for, bought, and want at once, and backups have it for about a week more. What the other asked for stays theirs, with your name on what you said about it.</p>
+          <p>Deleting your account deletes what you asked for, bought, and want at once, and backups have it for about a week more. What your partner asked for stays theirs, with your name on what you said about it.</p>
         </details>
       </div>
     </section>
 
     <section class="last wrap">
       <h2>Who would you ask?</h2>
-      <p class="say">Start a household and send them the link. If someone sent you one, open that instead: it joins you to theirs.</p>
-      <p><a class="btn yes" href="/nod/start">start a household</a></p>
+      <p class="say">Create your account and send them the link. If someone sent you one, open that instead: it joins you to them.</p>
+      <p><a class="btn yes" href="/nod/start">create your account</a></p>
     </section>
   </main>
+  <footer class="foot wrap">
+    <p>nod is run by <a href="https://kominick.com">James</a>.</p>
+    <nav aria-label="More about nod">
+      <a href="mailto:help@needanod.com">help@needanod.com</a>
+      <a href="#keeps">privacy</a>
+      <a href="/nod/agents">connecting Claude or Gemini</a>
+      <a href="/nod/sign-in">sign in</a>
+    </nav>
+  </footer>
 </body>
 </html>

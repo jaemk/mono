@@ -27,8 +27,8 @@
 .answer .btn { position: relative; padding-inline: 6px; white-space: nowrap; }
 .answer input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .answer .btn:has(:focus-visible) { outline: 3px solid var(--dusk); outline-offset: 2px; }
-/* the one picked stands out, and yes no more than the others once it isn't */
-.answer:has(:checked) .yes:not(:has(:checked)) { background: transparent; color: var(--nod); border-color: var(--nod); }
+/* only the one picked is filled, so none looks picked before that */
+.answer .yes:not(:has(:checked)) { background: transparent; color: var(--nod); border-color: var(--nod); }
 .answer .quiet:has(:checked) { background: var(--muted); border-color: var(--muted); color: var(--stock); }
 .answer .no:has(:checked) { background: var(--plum); border-color: var(--plum); color: var(--stock); }
 
@@ -74,12 +74,25 @@
 .strung h3 { margin: 0 0 4px; font-size: 21px; font-weight: 750; line-height: 1.2; }
 .strung p { margin: 0; max-width: 36em; }
 
-.rules { display: grid; gap: 14px; margin-top: 20px; }
+.example { margin: 24px 0 0; font-size: 16px; font-weight: 600; color: var(--muted); }
+.rules { display: grid; gap: 14px; margin-top: 10px; }
 .rules .panel { margin: 0; padding: 14px 18px 4px; }
-.rules h3 { margin: 0; font-size: 17px; font-weight: 750; }
+.rules h4 { margin: 0; font-size: 17px; font-weight: 750; font-variation-settings: "CASL" 1; }
 .rules dl, .also { margin: 0; }
 .rules dd, .also dd { margin: 0; }
 .rules + .hint { margin-top: 12px; }
+
+/* a phone with nod on it, beside what it says from a tablet's width on */
+.phone { display: grid; gap: 24px; }
+.phone picture { justify-self: center; line-height: 0; border: 8px solid var(--ink); border-radius: 34px; overflow: hidden; }
+.phone img { width: 100%; max-width: 264px; height: auto; }
+.phone .say { margin-top: 0; }
+
+/* the tag that an invite opens on */
+.invite { max-width: 460px; margin: 20px 0 22px; }
+.invite .name { margin: 0 0 10px; font-size: 26px; font-weight: 850; line-height: 1.1; }
+.invite p:last-child { margin-bottom: 0; }
+.invite ~ p { max-width: 36em; }
 
 .also { display: grid; gap: 24px 40px; }
 .also dt { font-size: 18px; font-weight: 750; font-variation-settings: "CASL" 1; margin-bottom: 2px; }
@@ -94,8 +107,14 @@
 .last { padding-block: clamp(80px, 13vw, 140px) clamp(72px, 10vw, 120px); }
 .last .say { margin: 14px 0 22px; }
 
+.foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 28px; padding-block: 18px max(28px, env(safe-area-inset-bottom)); color: var(--muted); font-size: 15px; }
+.foot p { margin: 0; }
+.foot nav { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.foot nav a { padding-block: 10px; }
+
 @media (min-width: 620px) {
   .rules, .also { grid-template-columns: 1fr 1fr; }
+  .phone { grid-template-columns: auto minmax(0, 1fr); gap: 40px; align-items: center; }
 }
 @media (min-width: 900px) {
   .masthead { padding-block: 22px; }
