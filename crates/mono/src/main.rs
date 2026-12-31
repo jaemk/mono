@@ -145,6 +145,7 @@ async fn main() {
         return;
     }
     tokio::spawn(common::trace::keep_watch());
+    tokio::spawn(mono::outside::keep_home());
     let waiting = Waiting::on(&sites);
     let app = app(state, &waiting);
     let strata_config = strata::Config::load();

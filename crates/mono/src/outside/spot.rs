@@ -1,12 +1,13 @@
 //! Where the weather is for: Charlestown, or the spot asked for with
 //! `?at=LAT,LONG`.
 
-use super::fetch;
+use super::{fetch, kept::Kept};
 use axum::extract::Query;
 use axum::http::Uri;
-use cached::proc_macro::cached;
+use futures_util::FutureExt;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
+use std::{sync::LazyLock, time::Duration};
 
 const HOME_LAT: &str = "41.351691";
 const HOME_LONG: &str = "-71.718995";
@@ -61,6 +62,11 @@ impl Spot {
     /// As it is asked for.
     pub fn at(&self) -> String {
         format!("{},{}", self.lat, self.long)
+    }
+
+    /// Where weather.gov says what it knows of it.
+    pub fn lookup(&self, api: &str) -> String {
+        format!("{api}/points/{}", self.at())
     }
 
     /// weather.gov's own page: the office's for Charlestown, else the spot's.
@@ -140,17 +146,15 @@ pub enum Trouble {
     Failed,
 }
 
-/// The last answer that worked, when the next one can't be fetched. Anyone can
-/// ask for any spot, so only so many are kept.
-#[cached(
-    ttl_secs = 86400,
-    max_size = 200,
-    result_fallback = true,
-    key = "String",
-    convert = r#"{ format!("{api}/{lat},{long}") }"#
-)]
-pub async fn get_point_cached(api: &str, lat: &str, long: &str) -> Result<Point, Trouble> {
-    match get_point(api, lat, long).await {
+/// Spots don't move, so a day is only for when weather.gov changes its map, and
+/// an old answer is always good to show.
+pub static POINTS: LazyLock<Kept<Point, Trouble>> = LazyLock::new(|| {
+    let day = Duration::from_secs(24 * 60 * 60);
+    Kept::new(day, Duration::MAX, |url| point(url).boxed())
+});
+
+async fn point(url: String) -> Result<Point, Trouble> {
+    match get_point(&url).await {
         Ok(Some(point)) => Ok(point),
         Ok(None) => Err(Trouble::Uncovered),
         Err(e) => {
@@ -160,8 +164,8 @@ pub async fn get_point_cached(api: &str, lat: &str, long: &str) -> Result<Point,
     }
 }
 
-async fn get_point(api: &str, lat: &str, long: &str) -> anyhow::Result<Option<Point>> {
-    let found: Response = match fetch(&format!("{api}/points/{lat},{long}")).await {
+async fn get_point(url: &str) -> anyhow::Result<Option<Point>> {
+    let found: Response = match fetch(url).await {
         Ok(found) => found,
         Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => return Ok(None),
         Err(e) => return Err(e.into()),

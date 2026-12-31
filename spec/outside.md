@@ -57,3 +57,22 @@ It is a combobox to a screen reader, which is told how many places there are, an
 While typing goes on, the answer to an earlier text can be shown, but never after that of a later one. The place that
 is marked with the arrow keys stays marked when it is in the next answer too. Without scripts, or when the list can't
 be fetched, the search works as in OUT-3.
+
+### OUT-9
+weather.gov can take seconds to answer, above all in the first minutes after the hour (measured: most requests, up to
+12 seconds) and the half hour (some, up to 3). What it said is kept in memory (`crates/mono/src/outside/kept.rs`), for
+up to 200 spots, and is new for a while: where a spot's forecast is for a day, the forecast and its hours for an hour,
+the alerts for five minutes. After that it is asked again, but a visitor waits no more than a second when there is an
+old answer to show: any that says where a forecast is, a forecast and hours of up to six hours ago, and alerts of up
+to 15 minutes ago. The new answer is kept for whoever comes next. An older one is shown when weather.gov fails, and
+that is asked again after a minute. The page says when its forecast was issued, and since when alerts couldn't be
+checked if that is more than 15 minutes.
+
+- Visitors who need the same answer wait for the same request, which goes on when they leave.
+- When there is no answer after 1.5 seconds, the same is asked once more, and the first good answer counts. Each request
+  is given up after 15 seconds.
+- Once the forecast is there, the hours and the alerts have two more seconds. After that the page has the old ones,
+  however old, or goes without them and says so.
+- The answers for Quonnie, the spot in Charlestown that `/` opens at, are renewed in the background from the start of
+  the server on, before they are old, so its page waits for nothing. That is the only spot that is polled. Any other,
+  saved ones included, is asked for only when someone opens it.

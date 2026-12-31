@@ -558,6 +558,7 @@ fn program(port: u16, url: &str) -> tokio::process::Command {
         program.env(format!("HERRING_{source}_URL"), "http://127.0.0.1:1");
     }
     program
+        .env("WEATHER_API_URL", "http://127.0.0.1:1")
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true);
     program
@@ -1586,6 +1587,17 @@ const TO_CHARLESTOWN: &str = "<button name=\"go\" value=\"home\"";
 /// have outside ask it. Without `alerts` it fails to say which there are.
 /// Besides Charlestown it knows Denver, without its hours, and a spot at sea.
 async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
+    slow_weather(hours_ago, alerts, |_, _| true).await;
+}
+
+/// Like [`fake_weather`], and it never answers the requests for which `answers`
+/// is false. That gets the path, and how many times it was asked for by then.
+/// Returns the paths as they are asked for.
+async fn slow_weather(
+    hours_ago: i32,
+    alerts: Option<serde_json::Value>,
+    answers: fn(&str, usize) -> bool,
+) -> Arc<Mutex<Vec<String>>> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let forecast_url = format!("{url}/forecast");
@@ -1670,8 +1682,25 @@ async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)
             }),
         );
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let api = api.layer(axum::middleware::from_fn(
+        move |request: Request<Body>, next: axum::middleware::Next| {
+            let path = request.uri().path().to_string();
+            let mut log = log.lock().unwrap();
+            log.push(path.clone());
+            let times = log.iter().filter(|asked| **asked == path).count();
+            async move {
+                if !answers(&path, times) {
+                    std::future::pending::<()>().await;
+                }
+                next.run(request).await
+            }
+        },
+    ));
     tokio::spawn(async move { axum::serve(listener, api).await });
     std::env::set_var("WEATHER_API_URL", url);
+    asked
 }
 
 #[tokio::test]
@@ -1895,6 +1924,70 @@ async fn test_outside_at_another_spot() {
     assert!(html.contains("<h1>Charlestown, RI</h1>"));
     assert!(html.contains(&until("America/New_York")));
     assert!(html.contains("Use my location"));
+}
+
+/// OUT-9
+#[tokio::test]
+async fn test_outside_when_weather_gov_is_slow() {
+    let server = get_server().await;
+    let ask = |accept: &'static str| {
+        server
+            .get("/")
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+    };
+    let none = || Some(serde_json::json!([]));
+    let in_order = |asked: &Mutex<Vec<String>>| {
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        asked
+    };
+
+    // the forecast and its hours answer a second request, and the alerts none
+    let answers = |path: &str, times| match path {
+        "/alerts/active" => false,
+        "/forecast" | "/grid" => times == 2,
+        _ => true,
+    };
+    let asked = slow_weather(1, none(), answers).await;
+    let began = std::time::Instant::now();
+    let (page, text) = tokio::join!(ask("text/html"), ask("*/*"));
+    let took = began.elapsed().as_millis();
+    assert!((3500..5000).contains(&took), "{took} ms");
+    page.assert_status_ok();
+    let html = page.text();
+    assert!(html.contains("First detail."));
+    assert!(!html.contains("No hourly forecast"));
+    assert!(html.contains("check for weather alerts."));
+    text.assert_status_ok();
+    let opening = "Couldn't check for weather alerts.\n\nFirst: 40 F";
+    assert!(text.text().starts_with(opening), "{}", text.text());
+    // both visitors waited for the same requests
+    let point = "/points/41.351691,-71.718995";
+    let (alerts, forecast, grid) = ("/alerts/active", "/forecast", "/grid");
+    assert_eq!(
+        in_order(&asked),
+        [alerts, alerts, forecast, forecast, grid, grid, point]
+    );
+
+    // Quonnie's answers are there before anyone opens its page, and no other spot is asked for
+    let asked = slow_weather(1, none(), |_, times| times == 1).await;
+    let keeps = tokio::spawn(mono::outside::keep_home());
+    let has_all = async {
+        while asked.lock().unwrap().len() < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(10), has_all).await;
+    waited.expect("it asks for all of them");
+    let page = ask("text/html").await;
+    page.assert_status_ok();
+    let html = page.text();
+    assert!(html.contains("First detail."));
+    assert!(!html.contains("No hourly forecast"));
+    assert!(!html.contains("check for weather alerts."));
+    assert_eq!(in_order(&asked), [alerts, forecast, grid, point]);
+    keeps.abort();
 }
 
 /// A tile as the radar's source draws it, 30 dBZ all over.
