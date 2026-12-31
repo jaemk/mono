@@ -1508,6 +1508,9 @@ async fn test_default_host_behavior() {
     response.assert_header(header::CONTENT_TYPE, "text/html");
 }
 
+/// The button that chooses Charlestown.
+const TO_CHARLESTOWN: &str = "<button name=\"go\" value=\"home\"";
+
 /// Run a stand-in for api.weather.gov whose forecast opens `hours_ago`, and
 /// have outside ask it. Without `alerts` it fails to say which there are.
 /// Besides Charlestown it knows Denver, without its hours, and a spot at sea.
@@ -1812,7 +1815,7 @@ async fn test_outside_at_another_spot() {
     assert!(html.contains("First detail."), "it does without the hours");
     assert!(html.contains("No hourly forecast for this day right now."));
     assert!(html.contains(&until("America/Denver")));
-    assert!(html.contains("Back to Charlestown"));
+    assert!(html.contains(TO_CHARLESTOWN));
 
     // and Charlestown is still what shows without one
     let page = ask("/", "text/html").await;
@@ -2012,5 +2015,278 @@ async fn test_outside_at_a_spot_without_a_forecast() {
     page.assert_status(StatusCode::BAD_GATEWAY);
     assert!(page.text().contains("No forecast right now"));
     assert!(page.text().contains("check for weather alerts."));
-    assert!(page.text().contains("Back to Charlestown"));
+    assert!(page.text().contains(TO_CHARLESTOWN));
+}
+
+/// Run a stand-in for Open-Meteo's search, and have outside ask it. It knows
+/// Denver in Colorado and in Germany, and a few more, and it breaks on "broken".
+/// Returns what it was asked for.
+async fn fake_places() -> Arc<std::sync::Mutex<Vec<String>>> {
+    type Params = std::collections::HashMap<String, String>;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let search = move |axum::extract::Query(params): axum::extract::Query<Params>| async move {
+        let country = params.get("countryCode").map(String::as_str);
+        let name = params["name"].to_lowercase();
+        let line = [Some(name.as_str()), country].into_iter().flatten();
+        log.lock()
+            .unwrap()
+            .push(line.collect::<Vec<_>>().join(" in "));
+        let place =
+            |name: &str, code: &str, state: &str, county: Option<&str>, lat: f64, long: f64| {
+                serde_json::json!({
+                    "name": name, "country_code": code, "admin1": state, "admin2": county,
+                    "latitude": lat, "longitude": long,
+                })
+            };
+        let found = match (name.as_str(), country) {
+            ("denver" | "denver, colorado", None) => vec![
+                place(
+                    "Denver",
+                    "US",
+                    "Colorado",
+                    Some("Denver"),
+                    39.739_15,
+                    -104.990_25,
+                ),
+                place("Denver", "DE", "Bavaria", None, 48.0, 11.0),
+            ],
+            ("newport ri", None) => {
+                let park = ("Newport River Park", "North Carolina", Some("Carteret"));
+                vec![place(park.0, "US", park.1, park.2, 34.78, -76.86)]
+            }
+            ("newport, rhode island", None) => {
+                let county = Some("Newport");
+                vec![place(
+                    "Newport",
+                    "US",
+                    "Rhode Island",
+                    county,
+                    41.49,
+                    -71.31,
+                )]
+            }
+            ("port washington", None) => {
+                let state = "New York";
+                vec![place(
+                    "Port Washington",
+                    "US",
+                    state,
+                    Some("Nassau"),
+                    40.83,
+                    -73.7,
+                )]
+            }
+            ("san juan", Some("PR")) => {
+                vec![place(
+                    "San Juan", "PR", "San Juan", None, 18.46633, -66.10572,
+                )]
+            }
+            ("broken", _) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            // it leaves the list out
+            _ => return Ok(axum::Json(serde_json::json!({"generationtime_ms": 0.5}))),
+        };
+        Ok(axum::Json(serde_json::json!({ "results": found })))
+    };
+    let api = axum::Router::new().route("/v1/search", axum::routing::get(search));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, api).await });
+    std::env::set_var("PLACES_API_URL", url);
+    asked
+}
+
+/// OUT-3
+#[tokio::test]
+async fn test_outside_searches_for_places() {
+    let server = get_server().await;
+    let asked = fake_places().await;
+    let ask = |path: &str, accept: &'static str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+    };
+    let page = ask("/?q=Denver", "text/html").await;
+    page.assert_status_ok();
+    let html = page.text();
+    let button = "<button name=\"go\" value=\"39.74,-104.99 Denver, CO\"";
+    assert_eq!(html.matches(button).count(), 1, "{html}");
+    assert!(!html.contains("Bavaria"), "it has no forecasts");
+    assert!(html.contains(TO_CHARLESTOWN));
+
+    // the state needs no comma, and an answer is kept
+    for _ in 0..2 {
+        let text = ask("/?q=Denver+CO", "*/*").await;
+        text.assert_status_ok();
+        assert_eq!(
+            text.text(),
+            "Denver, CO (Denver): outside.kominick.com/?at=39.74,-104.99\n"
+        );
+    }
+    for path in ["/?q=san+juan,+pr", "/?q=San+Juan+Puerto+Rico"] {
+        let text = ask(path, "*/*").await.text();
+        assert_eq!(
+            text,
+            "San Juan, PR: outside.kominick.com/?at=18.47,-66.11\n"
+        );
+    }
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "denver",
+            "denver co",
+            "denver, colorado",
+            "san juan in PR",
+            "san juan puerto rico",
+            "san juan in PR",
+        ]
+    );
+
+    // the start of another name isn't taken for one with its state, nor a name that has a state's
+    // in it for a town there
+    let text = ask("/?q=Newport+RI", "*/*").await.text();
+    assert!(text.starts_with("Newport, RI (Newport)"), "{text}");
+    let text = ask("/?q=Port+Washington", "*/*").await.text();
+    assert!(text.starts_with("Port Washington, NY"), "{text}");
+
+    let page = ask("/?q=Nowhere", "text/html").await;
+    page.assert_status_ok();
+    assert!(page.text().contains("No place found"));
+    let text = ask("/?q=Nowhere", "*/*").await.text();
+    assert_eq!(text, "No place found for Nowhere.\n");
+
+    // an outage isn't told as there being no such place
+    let page = ask("/?q=broken", "text/html").await;
+    page.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(!page.text().contains("No place found"));
+    let text = ask("/?q=broken", "*/*").await;
+    text.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(text.text().contains("did not answer"));
+}
+
+/// OUT-4, OUT-5, OUT-6, OUT-7
+#[tokio::test]
+async fn test_outside_remembers_places() {
+    let server = get_server().await;
+    fake_weather(1, Some(serde_json::json!([]))).await;
+    let open = |path: &'static str, accept: &'static str, cookie: &str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+            .add_header(header::COOKIE, cookie)
+    };
+    let press = |cookie: &str, form: &[(&str, &str)]| {
+        server
+            .post("/outside/places")
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::COOKIE, cookie)
+            .form(form)
+    };
+    let set = |response: &axum_test::TestResponse| -> Option<String> {
+        let cookie = response.headers().get(header::SET_COOKIE)?;
+        Some(cookie.to_str().unwrap().to_string())
+    };
+    let value = |cookie: String| cookie.split(';').next().unwrap().to_string();
+    let title = |html: &str| {
+        let (_, rest) = html.split_once("<h1>").unwrap();
+        rest.split_once("</h1>").unwrap().0.to_string()
+    };
+
+    // nothing is kept of a visitor who chooses nothing
+    let page = open("/", "text/html", "").await;
+    assert_eq!(title(&page.text()), "Charlestown, RI");
+    assert_eq!(set(&page), None);
+
+    let chosen = press("", &[("go", "39.739235,-104.99 Mile High")]).await;
+    chosen.assert_status(StatusCode::SEE_OTHER);
+    chosen.assert_header(header::LOCATION, "/?at=39.74,-104.99");
+    let cookie = set(&chosen).unwrap();
+    for part in [
+        "outside=",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Lax",
+        "Path=/",
+        "Max-Age=31536000",
+    ] {
+        assert!(cookie.contains(part), "{part} in {cookie}");
+    }
+    let denver = value(cookie);
+
+    // opening the page shows it and keeps it for another year
+    let page = open("/", "text/html", &denver).await;
+    assert_eq!(set(&page).map(value).as_ref(), Some(&denver));
+    let html = page.text();
+    assert_eq!(title(&html), "Mile High");
+    assert!(html.contains("Save this place"));
+    assert!(
+        !html.contains("data-follow"),
+        "it isn't where the browser is"
+    );
+    let text = open("/", "*/*", &denver).await;
+    assert!(
+        text.text().starts_with("First: 40 F"),
+        "it is Charlestown's"
+    );
+    assert_eq!(set(&text), None);
+    // a link's spot isn't one that was chosen
+    let link = open("/?at=41.351691,-71.718995", "text/html", &denver).await;
+    assert_eq!(set(&link), None);
+
+    let saved = press(&denver, &[("save", "39.74,-104.99 Mile High")]).await;
+    saved.assert_header(header::LOCATION, "/?at=39.74,-104.99");
+    let saved = value(set(&saved).unwrap());
+    let html = open("/", "text/html", &saved).await.text();
+    assert!(html
+        .contains("<button name=\"go\" value=\"39.74,-104.99 Mile High\" aria-current=\"true\">"));
+    assert!(html.contains("Remove this place"));
+
+    // Charlestown is back, and Denver is still listed
+    let home = press(&saved, &[("go", "home")]).await;
+    home.assert_header(header::LOCATION, "/");
+    let home = value(set(&home).unwrap());
+    let html = open("/", "text/html", &home).await.text();
+    assert_eq!(title(&html), "Charlestown, RI");
+    assert!(html.contains("value=\"39.74,-104.99 Mile High\""));
+
+    // the last of them leaves no cookie
+    let removed = press(&home, &[("remove", "39.74,-104.99 Mile High")]).await;
+    removed.assert_header(header::LOCATION, "/?at=39.74,-104.99");
+    let cookie = set(&removed).unwrap();
+    assert!(
+        cookie.starts_with("outside=;") && cookie.contains("Max-Age=0"),
+        "{cookie}"
+    );
+
+    // where the browser is, which weather.gov names
+    let here = press("", &[("go", "39.74,-104.99"), ("located", "1")]).await;
+    let here = value(set(&here).unwrap());
+    let html = open("/", "text/html", &here).await.text();
+    assert_eq!(title(&html), "Denver, CO");
+    assert!(html.contains("data-follow=\"39.74,-104.99\""));
+
+    // without forecasts there it stays with what it had, unless that can't be told
+    let at_sea = press(&denver, &[("go", "40,-70 The Sea")]).await;
+    at_sea.assert_header(header::LOCATION, "/?at=40,-70");
+    assert_eq!(set(&at_sea).map(value).as_ref(), Some(&denver));
+    let unsure = press(&denver, &[("go", "35,-90 Memphis")]).await;
+    assert_ne!(set(&unsure).map(value).as_ref(), Some(&denver));
+
+    for bad in [
+        &[("go", "Denver")],
+        &[("save", "91,0 X")],
+        &[("remove", "")],
+        &[("x", "1,1")],
+    ] {
+        let refused = press(&denver, bad).await;
+        refused.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(set(&refused), None);
+    }
+    let foreign = press("", &[("go", "39.74,-104.99")])
+        .add_header("sec-fetch-site", "cross-site")
+        .await;
+    foreign.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(set(&foreign), None);
 }

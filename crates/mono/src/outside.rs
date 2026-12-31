@@ -1,18 +1,24 @@
 //! outside.kominick.com - the National Weather Service forecast and alerts for
 //! the coast in Charlestown, RI, or another spot asked for with `?at=LAT,LONG`.
-//! Browsers get a page; anything else (curl) gets both as plain text.
+//! Browsers get a page; anything else (curl) gets both as plain text. A page
+//! without a spot in its address shows the one that was chosen last. `?q=TEXT`
+//! searches for places.
 
 mod alerts;
 mod hourly;
+pub mod places;
 pub mod radar;
+mod search;
 mod spot;
 
 use crate::{handlers::wants_html, TERA};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use axum_extra::extract::cookie::CookieJar;
 use cached::proc_macro::cached;
 use hourly::{Hour, HourRow};
 use jiff::tz::TimeZone;
+use places::Places;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use spot::{get_point_cached, Spot, Trouble};
 use tera::Context;
@@ -315,33 +321,75 @@ fn render(context: &Context) -> Response {
     }
 }
 
-/// Said about a spot that can't have a forecast.
-fn no_forecast(headers: &HeaderMap, status: StatusCode, why: &str) -> Response {
-    if !wants_html(headers) {
-        return (status, format!("{why}\n")).into_response();
-    }
+/// What every page has: the places to go to, and the spot it shows, if any.
+fn page_context(places: &Places, spot: Option<&Spot>) -> Context {
     let mut context = Context::new();
-    context.insert("no_forecast", why);
-    let mut response = render(&context);
+    context.insert("places", &places.view(spot));
+    context.insert("home", &spot.is_some_and(|s| s.home));
+    context.insert("at", &spot.map(Spot::at).unwrap_or_default());
+    context
+}
+
+fn render_with(status: StatusCode, context: &Context) -> Response {
+    let mut response = render(context);
     if response.status() == StatusCode::OK {
         *response.status_mut() = status;
     }
     response
 }
 
+/// Said about a spot that can't have a forecast. There are `places` for a page.
+fn no_forecast(places: Option<&Places>, status: StatusCode, why: &str) -> Response {
+    let Some(places) = places else {
+        return (status, format!("{why}\n")).into_response();
+    };
+    let mut context = page_context(places, None);
+    context.insert("no_forecast", why);
+    render_with(status, &context)
+}
+
+/// The places that match a search (OUT-3).
+async fn found(places: Option<&Places>, text: &str) -> Response {
+    let found = search::search_cached(&search::api_url(), text).await;
+    let status = match found {
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::BAD_GATEWAY,
+    };
+    let Some(places) = places else {
+        let said = found.map_or_else(
+            |_| "The search did not answer. Try again in a few minutes.\n".to_string(),
+            |found| search::plain_text(text, &found),
+        );
+        return (status, said).into_response();
+    };
+    let mut context = page_context(places, None);
+    context.insert("query", text);
+    context.insert("unanswered", &found.is_err());
+    context.insert("found", &found.unwrap_or_default());
+    render_with(status, &context)
+}
+
 pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
-    let Some(spot) = Spot::asked(&uri) else {
+    let html = wants_html(&headers);
+    let places = html.then(|| Places::from_jar(&CookieJar::from_headers(&headers)));
+    if let Some(text) = search::asked(&uri) {
+        return found(places.as_ref(), &text).await;
+    }
+    let Some(asked) = Spot::asked(&uri) else {
         return no_forecast(
-            &headers,
+            places.as_ref(),
             StatusCode::BAD_REQUEST,
             "A spot is a latitude and a longitude, like /?at=39.74,-104.99.",
         );
     };
+    let opened = asked.home;
+    let last = places.as_ref().and_then(Places::last);
+    let spot = last.filter(|_| opened).unwrap_or(asked);
     let api = api_url();
     let point = match get_point_cached(&api, &spot.lat, &spot.long).await {
         Err(Trouble::Uncovered) if !spot.home => {
             return no_forecast(
-                &headers,
+                places.as_ref(),
                 StatusCode::NOT_FOUND,
                 "The National Weather Service only has forecasts for land in the United States and its territories.",
             );
@@ -354,7 +402,6 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         .as_ref()
         .map(|p| p.zone.clone())
         .or_else(|| spot.zone());
-    let html = wants_html(&headers);
     let (forecast, hours, alerts) = tokio::join!(
         async { get_forecast_cached(&point.as_ref()?.forecast).await.ok() },
         async {
@@ -378,17 +425,23 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
     let alerts = alerts::view(alerts.as_ref(), now, &zone);
     let place = point.and_then(|p| p.place).unwrap_or_else(|| spot.name());
 
-    let mut response = if html {
+    let mut response = if let Some(places) = places {
+        let place = places.name(&spot).unwrap_or(place);
         let view = forecast
             .as_ref()
-            .and_then(|f| view(f, &hours, place.clone(), &zone));
-        let mut context = Context::new();
+            .and_then(|f| view(f, &hours, place, &zone));
+        let mut context = page_context(&places, Some(&spot));
         context.insert("view", &view);
         context.insert("alerts", &alerts);
         context.insert("spot", &spot);
         context.insert("link", &spot.link());
         context.insert("radar_zone", &radar_zone(&spot, &zone));
-        render(&context)
+        let page = render(&context);
+        // kept for a year from the last time the page was opened
+        match places.into_cookie().filter(|_| opened) {
+            Some(cookie) => (CookieJar::new().add(cookie), page).into_response(),
+            None => page,
+        }
     } else {
         let forecast_text = forecast.as_ref().map_or_else(
             || {
@@ -461,7 +514,7 @@ mod tests {
     /// The page for `spot`.
     fn page(view: Option<View>, spot: Spot) -> String {
         let alerts = alerts::view(None, jiff::Timestamp::now(), &eastern());
-        let mut context = Context::new();
+        let mut context = page_context(&Places::default(), Some(&spot));
         context.insert("view", &view);
         context.insert("alerts", &alerts);
         context.insert("spot", &spot);
@@ -641,8 +694,12 @@ mod tests {
         assert!(html.contains("Use my location"));
         assert!(html.contains("href=\"https://www.weather.gov/box/\""));
         assert!(html.contains("curl outside.kominick.com<"));
-        assert!(!html.contains("Back to Charlestown"));
+        // there is nowhere to go, and nothing to save
+        assert!(!html.contains(TO_CHARLESTOWN));
+        assert!(!html.contains("Save this place"));
     }
+
+    const TO_CHARLESTOWN: &str = "<button name=\"go\" value=\"home\"";
 
     #[test]
     fn test_template_renders_the_hours() {
@@ -665,8 +722,10 @@ mod tests {
     #[test]
     fn test_template_renders_another_spot() {
         let html = page(view(&evening()), denver());
-        assert!(html.contains("<a href=\"/\">Back to Charlestown</a>"));
-        assert!(!html.contains("Use my location"));
+        assert!(html.contains(TO_CHARLESTOWN));
+        assert!(html.contains("Use my location"));
+        let save = "<button name=\"save\" value=\"39.74,-104.99 Charlestown, RI\">Save this place";
+        assert!(html.contains(save));
         assert!(!html.contains("weather.gov/box/"));
         assert!(html.contains("MapClick.php?lat=39.74&amp;lon=-104.99\""));
         assert!(html.contains("curl 'outside.kominick.com/?at=39.74,-104.99'"));
@@ -691,17 +750,28 @@ mod tests {
         let html = page(None, Spot::home());
         assert!(html.contains("did not answer"));
         assert!(html.contains("check for weather alerts."));
-        assert!(!html.contains("Back to Charlestown"));
-        assert!(page(None, denver()).contains("Back to Charlestown"));
+        assert!(!html.contains(TO_CHARLESTOWN));
+        assert!(page(None, denver()).contains(TO_CHARLESTOWN));
     }
 
     #[test]
     fn test_template_renders_a_spot_without_forecasts() {
-        let mut context = Context::new();
+        let mut context = page_context(&Places::default(), None);
         context.insert("no_forecast", "Only land.");
         let html = workspace_tera().render("outside.html", &context).unwrap();
         assert!(html.contains("No forecast for this spot"));
         assert!(html.contains("Only land."));
-        assert!(html.contains("Back to Charlestown"));
+        assert!(html.contains(TO_CHARLESTOWN));
+    }
+
+    #[test]
+    fn test_template_escapes_a_search() {
+        let mut context = page_context(&Places::default(), None);
+        context.insert("query", "\"><script>alert(1)</script>");
+        context.insert("unanswered", &false);
+        context.insert("found", &Vec::<search::Match>::new());
+        let html = workspace_tera().render("outside.html", &context).unwrap();
+        assert!(html.contains("No place found"));
+        assert!(!html.contains("<script>alert"));
     }
 }

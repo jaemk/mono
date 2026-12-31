@@ -1,5 +1,5 @@
-// Post-deploy browser checks for the weather page: "Use my location", a day's
-// hours, and the radar. The browser's own location is a stand-in; the forecasts
+// Post-deploy browser checks for the weather page: "Use my location", the
+// search and the saved places, a day's hours, and the radar. The browser's own location is a stand-in; the forecasts
 // are weather.gov's, and the radar is the Iowa Environmental Mesonet's.
 //
 //   make acceptance
@@ -25,11 +25,12 @@ let base = `https://${HOST}`;
 function byName(req, res) {
   const headers = { ...req.headers, host: HOST };
   const asked = http
-    .get(new URL(req.url, LOCAL), { headers }, (answer) => {
+    .request(new URL(req.url, LOCAL), { method: req.method, headers }, (answer) => {
       res.writeHead(answer.statusCode, answer.headers);
       answer.pipe(res);
     })
     .on("error", () => res.writeHead(502).end());
+  req.pipe(asked);
   // an answer that nobody reads would keep the tests from ending
   res.on("close", () => asked.destroy());
 }
@@ -50,31 +51,42 @@ after(async () => {
 });
 
 /**
- * Open the page in a browser that says it is at `position`, that fails to with
- * an error `code`, or that can't say at all.
+ * From the next page loaded on, the browser says it is at `position`, fails to
+ * with an error `code`, or can't say at all. It says whether it is `allowed` to
+ * without asking.
  */
-async function open(t, { position, code }) {
-  const context = await browser.createBrowserContext();
-  t.after(() => context.close());
-  const page = await context.newPage();
-  await page.setViewport(PHONE);
-  await page.evaluateOnNewDocument(
-    (position, code) => {
+const locate = (page, { position, code, allowed = false }) =>
+  page.evaluateOnNewDocument(
+    (position, code, allowed) => {
       const geolocation = {
         getCurrentPosition: (found, failed) =>
           setTimeout(() => (position ? found({ coords: position }) : failed({ code })), 10),
       };
-      Object.defineProperty(navigator, "geolocation", { value: position || code ? geolocation : undefined });
+      const stand = (name, value) => Object.defineProperty(navigator, name, { value, configurable: true });
+      stand("geolocation", position || code ? geolocation : undefined);
+      stand("permissions", { query: async () => ({ state: allowed ? "granted" : "prompt" }) });
     },
     position,
     code,
+    allowed,
   );
+
+/** Open the page in a browser of its own; see `locate`. */
+async function open(t, where) {
+  const context = await browser.createBrowserContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.setViewport(PHONE);
+  await locate(page, where);
   await page.goto(`${base}/`, { waitUntil: "load" });
   return page;
 }
 
 const place = (page) => page.$eval("h1", (h) => h.textContent);
 const shown = (page) => page.$eval("#locate", (b) => b.getClientRects().length > 0);
+const press = (page, selector) => Promise.all([page.waitForNavigation(), page.click(selector)]);
+const HOME = ".saved [value=home]";
+const saved = (page) => page.$$eval(".saved [name=go]", (all) => all.map((b) => b.textContent));
 const said = (page) => page.$eval("#located", (p) => p.textContent);
 
 test("outside shows the weather where the visitor is, and goes back to Charlestown", async (t) => {
@@ -82,15 +94,73 @@ test("outside shows the weather where the visitor is, and goes back to Charlesto
   assert.match(await place(page), /, RI$/);
   assert.ok(await shown(page));
 
-  await Promise.all([page.waitForNavigation(), page.click("#locate")]);
+  await press(page, "#locate");
   const there = new URL(page.url());
   assert.equal(there.pathname + there.search, "/?at=39.74,-104.99", "only the rounded spot is sent");
   assert.match(await place(page), /, CO$/);
   assert.ok(await page.$(".week"), "the week is listed");
 
-  await Promise.all([page.waitForNavigation(), page.click(".elsewhere a")]);
+  await page.goto(`${base}/`, { waitUntil: "load" });
+  assert.match(await place(page), /, CO$/, "it is remembered");
+  await press(page, HOME);
   assert.equal(new URL(page.url()).search, "");
   assert.match(await place(page), /, RI$/);
+});
+
+test("outside finds a town, and saves and removes it", async (t) => {
+  const page = await open(t, {});
+  await page.setViewport({ ...PHONE, width: 320 });
+  const fits = async () => {
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.ok(wide <= 0, `${wide}px wider than the screen`);
+  };
+  const search = async (text) => {
+    await page.$eval(".find input", (i) => (i.value = ""));
+    await page.type(".find input", text);
+    await press(page, ".find button");
+    await fits();
+  };
+  await search("Denver, CO");
+  await press(page, ".found li:first-child button");
+  assert.match(new URL(page.url()).search, /^\?at=39\.7\d*,-10\d\.\d+$/);
+  assert.equal(await place(page), "Denver, CO");
+  await press(page, ".saved [name=save]");
+  assert.deepEqual(await saved(page), ["Charlestown, RI", "Denver, CO"]);
+  assert.equal(await page.$eval(".saved [aria-current]", (b) => b.textContent), "Denver, CO");
+  await fits();
+
+  await search("Newport RI");
+  assert.match(await page.$eval(".found li:first-child", (l) => l.textContent), /Newport, RI/);
+  await press(page, ".found li:first-child button");
+  await page.goto(`${base}/`, { waitUntil: "load" });
+  assert.equal(await place(page), "Newport, RI", "the one chosen last");
+  assert.deepEqual(await saved(page), ["Charlestown, RI", "Denver, CO"]);
+
+  await press(page, ".saved [name=go]:nth-of-type(2)");
+  assert.equal(await place(page), "Denver, CO");
+  await press(page, ".saved [name=remove]");
+  assert.deepEqual(await saved(page), ["Charlestown, RI"]);
+
+  await search("Qqqqqxz");
+  assert.match(await place(page), /^No place found/);
+});
+
+test("outside follows the browser when it may", async (t) => {
+  const page = await open(t, { position: { latitude: 39.739235, longitude: -104.99025 } });
+  await press(page, "#locate");
+  const opened = async (where) => {
+    await locate(page, where);
+    await page.goto(`${base}/`, { waitUntil: "load" });
+    // it is told where it is after 10ms, and would go from there
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await page.waitForFunction(() => document.readyState === "complete");
+    return new URL(page.url()).search;
+  };
+  const boulder = { latitude: 40.014986, longitude: -105.270546 };
+  assert.equal(await opened({ position: boulder }), "", "it would have to ask");
+  assert.equal(await opened({ position: { latitude: 39.75, longitude: -104.98 }, allowed: true }), "", "it is near");
+  assert.equal(await opened({ position: boulder, allowed: true }), "?at=40.01,-105.27");
+  assert.equal(await opened({ position: boulder, allowed: true }), "", "it is there already");
 });
 
 test("outside is ready to be asked again after coming back to it", async (t) => {
