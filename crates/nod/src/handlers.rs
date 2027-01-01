@@ -13,6 +13,7 @@ use crate::purchases::{self, Correction, Record, SmallBuy, SmallEdit};
 use crate::requests::{self, Bought, Decision, Draft, Worth};
 use crate::rules::{self, Rules};
 use crate::todos;
+use crate::uses::{self, Used};
 use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, surprise, Site, State};
 use axum::{
@@ -977,6 +978,7 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: Browser) -> Resu
         "allowance": summary::allowance(&mut conn, me.id(), &me).await?,
         "buys": summary::buys(&mut conn, me.id(), &me).await?,
         "rated": summary::rated(&mut conn, me.id()).await?,
+        "uses": uses::by_category(&mut conn, me.id()).await?,
         "earlier": summary::earlier(&mut conn, me.id()).await?,
         "often": summary::often(&mut conn, me.id()).await?,
         "no_buy": no_buy::load(&mut conn, &me, me.id()).await?,
@@ -1423,6 +1425,18 @@ pub async fn worth(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     requests::worth(&state.db, &me, id, &req).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+/// Say how often something bought a while ago is used (NOD-97).
+pub async fn say_use(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Path(id): Path<i64>,
+    Json(req): Json<Used>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    uses::say(&state.db, &me, id, &req).await?;
     request_response(&state, &me, jar, id).await
 }
 

@@ -553,7 +553,7 @@ request without opening nod and replaces the notification, silently, with what w
 ### NOD-48
 As a title is typed on the form for a new ask, the form says what became of the member's latest
 request that looks like the same thing, with a link to it: still open, bought (when, for how much,
-and its "worth it?" rating), returned, refused, let go, or not bought in time. Two titles look alike
+its "worth it?" rating, and how often it's used (NOD-97)), returned, refused, let go, or not bought in time. Two titles look alike
 when every word of one is in the other, ignoring case, words under three letters, and a plural "s".
 It is a reminder and stops nothing. The last 100 requests are looked through, the last of each chain
 (NOD-16). A card to decide on links to the earlier ask when it was asked again, and says when the
@@ -561,8 +561,8 @@ approver said no to it or it wasn't bought in time.
 
 ### NOD-49
 The ask form, an open request's page, and the decision card say how many purchases in the request's
-category the requester has rated (NOD-24) and their average rating, when there are any. Returned
-ones don't count.
+category the requester has rated (NOD-24) and their average rating, when there are any, and how many they use
+less often than they expected (NOD-97). Returned ones don't count.
 
 ## Subscriptions
 
@@ -701,6 +701,23 @@ shown after rating or skipping has an `undo`, which asks again. From the request
 be changed at any time, and a skipped one given after all. A rating changed or taken back is in the
 history; the recap (NOD-50) counts a purchase once, in the month it was first rated.
 
+### NOD-97
+90 days after something was bought, the requester is asked how often they use it: daily, weekly, monthly, rarely, or
+never. It is asked of what they said how often they would use (NOD-13), also when the partner bought it for them
+(NOD-59), and not of a subscription, which has "still using it?" (NOD-57), nor of a gift (NOD-94). The home page asks
+about one purchase at a time, the earliest bought first, with what they said when they asked, and only once no
+"worth it?" is left. It can be skipped, and the message shown after either has an `undo`, which asks again. The
+request's page asks from then on too, and there an answer can be changed at any time and a skipped one given after all.
+Each answer, and taking one back, is in the history.
+
+The request's page has the answer next to what was expected, and about what each use has cost: what was paid, over the
+uses that the answer comes to from the day it was bought to the day it was given, at least one. Daily counts as one use
+a day, weekly as one every 7 days, monthly every 30, and rarely every 90. Never has no such cost.
+
+How many of a member's purchases in a category are used less often than they expected, of those they said it of, is
+said where the next one is decided (NOD-49), and of all their purchases in the stats (NOD-36). Returned ones don't
+count. Both members see the answers, as with ratings.
+
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
 gift`, and anything the partner wants (NOD-65). The requester never sees the mark, and it changes nothing
@@ -733,7 +750,7 @@ A member is notified, unless they turned that off (NOD-88), when:
 - a parked request comes back (both members)
 - a comment is added by their partner
 - their approval ends in 2 days
-- a request of theirs is due for "worth it?"
+- a request of theirs is due for "worth it?", or for how often they use it (NOD-97)
 - their rules changed, or their categories (NOD-85)
 - a partner's request was edited after their "yes, after..." (NOD-15)
 - their partner skipped the wait on their request
@@ -781,7 +798,7 @@ A member can turn off notifications by topic in settings, for all their devices 
 requests (asked, edited, nudged, done with their to-dos, or with an offer that ends, and more time asked for), answers
 (decisions on their own requests, and what the partner bought for them), comments, purchases (the
 partner's, asked for or not, their returns and corrections, and changes to their subscriptions), reminders (a wait
-that ended, an approval or an offer about to end, a gift about to be seen, "worth it?", "still using it?", and "keeping it?"), the
+that ended, an approval or an offer about to end, a gift about to be seen, "worth it?", how often something is used, "still using it?", and "keeping it?"), the
 monthly recap, and rules (with categories and no-buys). All are on until turned off. What is turned
 off is not kept for later. What the pages show is the same. Notifications about the account, someone
 joining or leaving, and what an agent did for the member can't be turned off.
@@ -898,7 +915,7 @@ notifications on or off for a device:
 | `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo`, `set_gift_day` | the member's own requests, gifts that the partner doesn't know of yet (NOD-94) included |
 | `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
-| `mark_bought`, `record_purchase`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, asked for or not (NOD-91), or didn't after all |
+| `mark_bought`, `record_purchase`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase`, `say_use` | what the member bought, asked for or not (NOD-91), or didn't after all |
 | `add_subscription`, `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
 | `log_small_buy`, `edit_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
 | `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
@@ -941,7 +958,7 @@ its heading, which `mine`, `decide`, `ask`, and `more` have only for a screen re
 dark as the device is set.
 
 ### NOD-31
-`mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; the member's no-buy (NOD-74), if one is set, with which day of it this is, a bar, and what was bought in it so far; what was asked for but not
+`mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due, or else how often something is used (NOD-97); the member's no-buy (NOD-74), if one is set, with which day of it this is, a bar, and what was bought in it so far; what was asked for but not
 spent this year, if anything, what they are saving for (NOD-62), this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), to do first (NOD-79, with
@@ -1015,7 +1032,8 @@ notifications for this device, the household time zone, and the account (NOD-9).
 Stats show, per month for the last 12 months: bought (subscription payments included), not spent
 (NOD-23), and small buys for each member; how many requests were approved, refused, and withdrawn, and
 how much was bought without asking (NOD-91);
-spend by category; and the average "worth it?" rating by category. Once two months have spending, a
+spend by category; the average "worth it?" rating by category; and how many purchases are used less often than
+expected, of those bought in these months that it was said of (NOD-97). Once two months have spending, a
 column chart shows each month's, bought and small buys together, from the first with any (at least
 the last 6 months). Tapping a column says its amount, and the table of months is folded away under
 the chart. Each month and category leads to what it is made of (NOD-90).
@@ -1034,7 +1052,7 @@ total is always of all of them.
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
 down included (NOD-55), begins and ends no-buys (NOD-74), and sends the notifications those changes call for and the approval-ending,
-offer (NOD-93), "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. It shows gifts whose
+offer (NOD-93), "worth it?", how often something is used (NOD-97), "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. It shows gifts whose
 day has come, and says so the day before (NOD-94). About once an hour
 it also deletes expired sessions, invite and reset links, emailed codes, and lockouts, notifications more than 30
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired

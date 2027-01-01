@@ -16,6 +16,7 @@ use crate::purchases::{self, Correction, Record, SmallBuy, SmallEdit, LOG_DAYS};
 use crate::requests::{self, Bought, Decision, Draft, Worth, APPROVALS, CHECKED, PARK_DAYS, USES};
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
+use crate::uses::{self, Used, USED};
 use crate::wants::{self, Want};
 use crate::{accounts, no_buy, returns, rules, subs, summary, surprise, State};
 use axum::{
@@ -404,18 +405,18 @@ fn hidden_arg() -> Value {
     day_arg("For a gift to the partner that should be a surprise: the day from which they can see what it is, after today, so a day after it's given. Until then they see only that it's a gift, its price, and how it's going")
 }
 
-const TOOLS: [Tool; 53] = [
+const TOOLS: [Tool; 54] = [
     Tool {
         name: "overview",
         title: "See what's open",
-        about: "The member's rules and categories, their open requests, their partner's requests waiting for a decision (to_decide) or still cooling off, what was decided lately, subscriptions, any no-buy, and this month's spending against any allowance or purchase limit. Also what the member is asked: whether something bought a while ago was worth it (to_rate, for rate_purchase), and whether they keep what can't be returned for much longer (to_keep_or_return) or a subscription with check_due (keep_it answers either). saving_for is secret from the partner.",
+        about: "The member's rules and categories, their open requests, their partner's requests waiting for a decision (to_decide) or still cooling off, what was decided lately, subscriptions, any no-buy, and this month's spending against any allowance or purchase limit. Also what the member is asked: whether something bought a while ago was worth it (to_rate, for rate_purchase), how often they use something bought months ago (to_say_use, for say_use), and whether they keep what can't be returned for much longer (to_keep_or_return) or a subscription with check_due (keep_it answers either). saving_for is secret from the partner.",
         does: Does::Reads,
         takes: || (json!({}), &[]),
     },
     Tool {
         name: "get_request",
         title: "See a request",
-        about: "One request of either partner, with its history and comments. One of the member's own with hidden_until is a gift that the partner can't see the details of until that day: never write of them where the partner can see it, as in a comment.",
+        about: "One request of either partner, with its history and comments. While it's open, rated is how whoever asked rated what else they bought in its category, and uses how many of those they use less often than they expected (less, of n). One of the member's own with hidden_until is a gift that the partner can't see the details of until that day: never write of them where the partner can see it, as in a comment.",
         does: Does::Reads,
         takes: id_only,
     },
@@ -436,7 +437,7 @@ const TOOLS: [Tool; 53] = [
     Tool {
         name: "stats",
         title: "See stats",
-        about: "The last 12 months of the member or their partner: for each, what was bought, small buys, what was asked for but not spent, and how many requests were approved, refused, withdrawn, or expired, and how much was bought without asking (unasked); and for each category what was spent and the average \"worth it?\" rating.",
+        about: "The last 12 months of the member or their partner: for each, what was bought, small buys, what was asked for but not spent, and how many requests were approved, refused, withdrawn, or expired, and how much was bought without asking (unasked); and for each category what was spent and the average \"worth it?\" rating. uses is how many purchases they use less often than they expected (less), of those they said it of (n).",
         does: Does::Reads,
         takes: || (json!({ "who": who_arg() }), &[]),
     },
@@ -766,6 +767,23 @@ const TOOLS: [Tool; 53] = [
                     "note": text_arg("With a rating: why, at most 500 characters; the partner can see it"),
                     "skip": yes_or_no("True to not be asked about it"),
                     "undo": yes_or_no("True to take back the rating or the skip, and be asked again"),
+                }),
+                &["id"],
+            )
+        },
+    },
+    Tool {
+        name: "say_use",
+        title: "Say how often it's used",
+        about: "Say how often the member uses something bought for them a while ago, to compare with what they said when they asked (use), change it, skip being asked, or take back either. Give one of used, skip, and undo. How often is the member's to say, never yours to guess. The answer comes with about what each use has cost (cost_per_use).",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "id": id_arg(),
+                    "used": one_of(&USED, "How often they use it"),
+                    "skip": yes_or_no("True to not be asked about it"),
+                    "undo": yes_or_no("True to take back the answer or the skip, and be asked again"),
                 }),
                 &["id"],
             )
@@ -1386,6 +1404,15 @@ struct RateArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UseArgs {
+    id: i64,
+    used: Option<String>,
+    skip: Option<bool>,
+    undo: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GiftArgs {
     id: i64,
     from: String,
@@ -1716,6 +1743,20 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             requests::worth(db, me, a.id, &worth).await?;
             a.id
         }
+        "say_use" => {
+            let a: UseArgs = args(a)?;
+            let (skip, undo) = (a.skip == Some(true), a.undo == Some(true));
+            if u8::from(a.used.is_some()) + u8::from(skip) + u8::from(undo) != 1 {
+                return Err(ApiError::invalid("give one of used, skip, and undo"));
+            }
+            let used = Used {
+                used: a.used,
+                dismiss: skip,
+                undo,
+            };
+            uses::say(db, me, a.id, &used).await?;
+            a.id
+        }
         "ask_for" => ask_for(state, me, args(a)?).await?,
         "edit_request" => edit(state, me, args(a)?).await?,
         "decide" => decide(state, me, args(a)?).await?,
@@ -2039,7 +2080,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 /// The fields of a request worth an agent's reading. A gift mark isn't one,
 /// as the requester could hear of it from a comment (NOD-25): only
 /// `gift_ideas` has those.
-const SHOWN: [&str; 47] = [
+const SHOWN: [&str; 50] = [
     "id",
     "version",
     "requester",
@@ -2077,9 +2118,12 @@ const SHOWN: [&str; 47] = [
     "paid_cents",
     "nudge_after",
     "rated",
+    "uses",
     "prior",
     "worth_rating",
     "worth_note",
+    "used",
+    "use_cents",
     "said",
     "comments",
     "time_asked",
@@ -2101,6 +2145,7 @@ fn amount_name(name: &str) -> Option<&str> {
         "due_cents" => "subscriptions_due",
         "kept_cents" => "not_spent",
         "small_cents" => "small_buys",
+        "use_cents" => "cost_per_use",
         name => name.strip_suffix("_cents")?,
     })
 }
@@ -2299,6 +2344,7 @@ async fn overview(state: &State, me: &Me) -> Result<Value> {
     }));
     out["requests"] = of("mine");
     out["to_rate"] = of("worth_due");
+    out["to_say_use"] = of("use_due");
     out["to_keep_or_return"] = of("returns_due");
     out["bought_by_partner_for_me"] = of("bought_for");
     out["ended_lately"] = of("ended");
@@ -2440,7 +2486,7 @@ mod tests {
 
     /// What the pages can do through the api, and the tools that do the same
     /// (NOD-69).
-    const SAME: [(&str, &[&str]); 52] = [
+    const SAME: [(&str, &[&str]); 53] = [
         ("household/tz", &["set_time_zone"]),
         ("hearing", &["notification_settings"]),
         ("hearing/quiet", &["set_quiet_hours"]),
@@ -2476,6 +2522,7 @@ mod tests {
         ("requests/{id}/again", &["ask_for"]),
         ("requests/{id}/comment", &["comment"]),
         ("requests/{id}/worth", &["rate_purchase"]),
+        ("requests/{id}/use", &["say_use"]),
         ("requests/{id}/gift", &["mark_gift"]),
         ("small-buys", &["log_small_buy"]),
         ("small-buys/{id}/edit", &["edit_small_buy"]),

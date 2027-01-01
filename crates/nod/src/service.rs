@@ -156,6 +156,7 @@ where
         .route("/api/requests/{id}/again", post(handlers::again))
         .route("/api/requests/{id}/comment", post(handlers::comment))
         .route("/api/requests/{id}/worth", post(handlers::worth))
+        .route("/api/requests/{id}/use", post(handlers::say_use))
         .route("/api/requests/{id}/gift", post(handlers::gift))
         .route("/api/small-buys", post(handlers::log_small))
         .route("/api/small-buys/{id}/edit", post(handlers::edit_small))

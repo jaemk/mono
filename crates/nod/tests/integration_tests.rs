@@ -5098,6 +5098,239 @@ async fn test_a_rating_can_change_or_be_taken_back() {
     assert!(kinds.ends_with(&["bought", "worth", "worth", "unrated"]));
 }
 
+/// A request of James's, said to be used `use_freq`, that Alex approved and
+/// James bought `days` ago for what it was asked for at.
+async fn bought_ago(
+    state: &State,
+    (james, alex): (&TestServer, &TestServer),
+    title: &str,
+    use_freq: &str,
+    days: i32,
+) -> i64 {
+    let mut d = draft(title, 4_900);
+    d["use"] = json!(use_freq);
+    let r = id(&post(james, "/api/requests", d).await.json());
+    decide(alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(james, r, "bought", json!({})).await.assert_status_ok();
+    let sql =
+        format!("UPDATE requests SET bought_at = now() - interval '{days} days' WHERE id = $1");
+    exec(state, &sql, r).await;
+    r
+}
+
+#[tokio::test]
+async fn test_how_often_its_used_is_asked_three_months_after_buying() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let us = (&james, &alex);
+    let shell = bought_ago(&state, us, "rain shell", "weekly", 89).await;
+    sweep(&state).await;
+    notes(&james).await;
+    assert_eq!(home(&james).await["use_due"], json!([]));
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '95 days' WHERE id = $1",
+        shell,
+    )
+    .await;
+    assert_eq!(sweep(&state).await.uses, 1);
+    assert_eq!(sweep(&state).await.total(), 0);
+    let note = notes(&james).await[0].clone();
+    assert_eq!(
+        (&note["title"], &note["body"], &note["kind"]),
+        (
+            &json!("How often do you use rain shell?"),
+            &json!("You said weekly when you asked."),
+            &json!("use")
+        )
+    );
+    let due = async || titles(&home(&james).await["use_due"]).join(", ");
+    assert_eq!(due().await, "rain shell");
+
+    act(&alex, shell, "use", json!({ "used": "daily" }))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    for bad in [json!({}), json!({ "used": "hourly" })] {
+        act(&james, shell, "use", bad)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // what was paid over the uses in 95 days
+    for (used, cents) in [
+        ("daily", json!(52)),
+        ("weekly", json!(377)),
+        ("monthly", json!(1_633)),
+        ("rarely", json!(4_900)),
+        ("never", Value::Null),
+    ] {
+        let v: Value = act(&james, shell, "use", json!({ "used": used }))
+            .await
+            .json();
+        assert_eq!((&v["used"], &v["use_cents"]), (&json!(used), &cents));
+        assert_eq!(due().await, "", "{used}");
+    }
+    act(&james, shell, "use", json!({ "dismiss": true }))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let v: Value = act(&james, shell, "use", json!({ "undo": true }))
+        .await
+        .json();
+    assert_eq!((&v["used"], &v["used_at"]), (&Value::Null, &Value::Null));
+    assert_eq!(due().await, "rain shell");
+    for (body, left) in [
+        (json!({ "dismiss": true }), ""),
+        (json!({ "undo": true }), "rain shell"),
+        (json!({ "dismiss": true }), ""),
+        (json!({ "used": "monthly" }), ""),
+    ] {
+        act(&james, shell, "use", body).await.assert_status_ok();
+        assert_eq!(due().await, left);
+    }
+    // the partner sees the answer, and when it changed
+    let v = view(&alex, shell).await;
+    assert_eq!(v["used"], "monthly");
+    let said: Vec<(&str, &Value)> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["kind"].as_str().unwrap(), &e["data"]))
+        .collect();
+    assert_eq!(
+        said[said.len() - 3..],
+        [
+            ("used", &json!({ "used": "never", "expected": "weekly" })),
+            ("unsaid", &json!({})),
+            ("used", &json!({ "used": "monthly", "expected": "weekly" })),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_how_often_its_used_is_asked_only_of_what_was_said_to_be() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let us = (&james, &alex);
+    // recorded without asking, paid again and again, and approved right away
+    let found = json!({ "title": "chair", "price_cents": 9_000, "category": "home" });
+    let chair = id(&record(&james, found).await.json());
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    let mut small = draft("cable", 900);
+    small["use"] = json!("");
+    small["checked"] = json!("");
+    small["approval"] = json!("auto");
+    let cable = id(&post(&james, "/api/requests", small).await.json());
+    act(&james, cable, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    run_sql(
+        &state,
+        "UPDATE requests SET bought_at = bought_at - interval '95 days'",
+    )
+    .await;
+    // one answered before it's asked, and one that went back to the shop
+    let hat = bought_ago(&state, us, "hat", "daily", 95).await;
+    act(&james, hat, "use", json!({ "used": "daily" }))
+        .await
+        .assert_status_ok();
+    let lamp = bought_ago(&state, us, "lamp", "daily", 95).await;
+    act(&james, lamp, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    sweep(&state).await;
+    let asked = notes(&james).await;
+    assert!(asked.iter().all(|n| n["kind"] != "use"), "{asked:?}");
+    assert_eq!(home(&james).await["use_due"], json!([]));
+    for (r, status) in [
+        (chair, StatusCode::CONFLICT),
+        (sub, StatusCode::BAD_REQUEST),
+        (cable, StatusCode::CONFLICT),
+        (lamp, StatusCode::CONFLICT),
+    ] {
+        act(&james, r, "use", json!({ "used": "daily" }))
+            .await
+            .assert_status(status);
+    }
+
+    // what the partner bought for them is theirs to use, and not the partner's
+    let mug = id(&ask(&james, "mug", 2_000).await);
+    act(&alex, mug, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '95 days' WHERE id = $1",
+        mug,
+    )
+    .await;
+    assert_eq!(sweep(&state).await.uses, 1);
+    assert_eq!(titles(&home(&james).await["use_due"]), ["mug"]);
+    assert_eq!(home(&alex).await["use_due"], json!([]));
+    act(&alex, mug, "use", json!({ "used": "daily" }))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&james, mug, "use", json!({ "used": "daily" }))
+        .await
+        .assert_status_ok();
+    // not bought after all, there is no use of it
+    act(&alex, mug, "not-bought", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(view(&james, mug).await["used"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_what_is_used_less_than_expected_is_said_of_the_next_one() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let us = (&james, &alex);
+    let rules: Value = james.get("/api/rules").await.json();
+    assert_eq!(rules["uses"], json!({}));
+    let stats: Value = james.get("/api/stats").await.json();
+    assert_eq!(stats["mine"]["uses"], Value::Null);
+    for (title, expected, used) in [
+        ("lamp", "weekly", "daily"),
+        ("cable", "weekly", "weekly"),
+        ("drone", "weekly", "rarely"),
+        ("kite", "rarely", "never"),
+        ("rope", "daily", "never"),
+    ] {
+        let r = bought_ago(&state, us, title, expected, 95).await;
+        act(&james, r, "use", json!({ "used": used }))
+            .await
+            .assert_status_ok();
+        if title == "rope" {
+            act(&james, r, "returned", json!({}))
+                .await
+                .assert_status_ok();
+        }
+    }
+    // bought before the stats begin
+    let old = bought_ago(&state, us, "sled", "weekly", 500).await;
+    act(&james, old, "use", json!({ "used": "never" }))
+        .await
+        .assert_status_ok();
+
+    let hat = ask(&james, "hat", 2_000).await;
+    assert_eq!(hat["uses"], json!({ "n": 5, "less": 3 }));
+    let card = home(&alex).await["decide"][0].clone();
+    assert_eq!(card["uses"], json!({ "n": 5, "less": 3 }));
+    // there is nothing left to compare once it's bought
+    assert_eq!(view(&james, old).await["uses"], Value::Null);
+    let rules: Value = james.get("/api/rules").await.json();
+    assert_eq!(rules["uses"], json!({ "tech": { "n": 5, "less": 3 } }));
+    assert_eq!(rules["earlier"][0]["used"], Value::Null);
+    assert_eq!(rules["earlier"][1]["used"], "never");
+    let rules: Value = alex.get("/api/rules").await.json();
+    assert_eq!(rules["uses"], json!({}));
+    let stats: Value = alex.get("/api/stats").await.json();
+    assert_eq!(stats["mine"]["uses"], Value::Null);
+    assert_eq!(stats["partner"]["uses"], json!({ "n": 4, "less": 2 }));
+    let copy = everything(&james).await;
+    assert_eq!(copy["requests"][0]["used"], "daily");
+}
+
 #[tokio::test]
 async fn test_the_same_ask_sent_twice_is_one_request() {
     let state = get_state().await;
@@ -6672,6 +6905,7 @@ async fn test_what_a_gift_is_is_kept_from_whom_its_for() {
     );
     for (server, what, body) in [
         (&james, "worth", json!({ "rating": 5 })),
+        (&james, "use", json!({ "used": "daily" })),
         (&alex, "gift", json!({ "gift": true })),
     ] {
         act(server, r, what, body)
@@ -6705,13 +6939,13 @@ async fn test_what_a_gift_is_is_kept_from_whom_its_for() {
     // it isn't rated, before or after it's seen
     exec(
         &state,
-        "UPDATE requests SET bought_at = bought_at - interval '40 days' WHERE id = $1",
+        "UPDATE requests SET bought_at = bought_at - interval '100 days' WHERE id = $1",
         r,
     )
     .await;
     notes(&james).await;
     let swept = sweep(&state).await;
-    assert_eq!((swept.keeping, swept.worth), (0, 0));
+    assert_eq!((swept.keeping, swept.worth, swept.uses), (0, 0, 0));
     exec(
         &state,
         "UPDATE requests SET return_ask_on = return_by - 3 WHERE id = $1",
@@ -6720,7 +6954,8 @@ async fn test_what_a_gift_is_is_kept_from_whom_its_for() {
     .await;
     assert_eq!(sweep(&state).await.keeping, 1);
     assert_eq!(notes(&james).await[0]["title"], "Keeping the gift?");
-    assert_eq!(home(&james).await["worth_due"], json!([]));
+    let h = home(&james).await;
+    assert_eq!((&h["worth_due"], &h["use_due"]), (&json!([]), &json!([])));
 }
 
 #[tokio::test]
@@ -11513,6 +11748,51 @@ async fn test_an_agent_keeps_and_rates_what_was_bought() {
 }
 
 #[tokio::test]
+async fn test_an_agent_says_how_often_something_is_used() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let hat = bought_ago(&state, (&james, &alex), "hat", "daily", 95).await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(titles(&o["to_say_use"]), ["hat"]);
+    let say = async |mut args: Value| {
+        args["id"] = json!(hat);
+        gemini.does("say_use", args).await
+    };
+    let r = say(json!({ "used": "weekly" })).await;
+    assert_eq!(
+        (&r["use"], &r["used"], &r["cost_per_use"]),
+        (&json!("daily"), &json!("weekly"), &json!(3.77))
+    );
+    let mug = ask(&james, "mug", 2_000).await;
+    let r = claude.does("get_request", json!({ "id": mug["id"] })).await;
+    assert_eq!(r["uses"], json!({ "n": 1, "less": 1 }));
+    let s = gemini.does("stats", json!({})).await;
+    assert_eq!(s["uses"], json!({ "n": 1, "less": 1 }));
+    let r = say(json!({ "undo": true })).await;
+    assert_eq!(r.get("used"), None);
+    say(json!({ "skip": true })).await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o["to_say_use"], json!([]));
+    for args in [
+        json!({ "id": hat }),
+        json!({ "id": hat, "used": "never", "skip": true }),
+    ] {
+        assert_eq!(
+            gemini.cant("say_use", args).await,
+            "give one of used, skip, and undo"
+        );
+    }
+    assert_eq!(
+        claude
+            .cant("say_use", json!({ "id": hat, "used": "never" }))
+            .await,
+        "only the person who asked can do that"
+    );
+}
+
+#[tokio::test]
 async fn test_an_agent_corrects_purchases_and_sees_what_was_paid() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -12517,6 +12797,7 @@ async fn test_another_household_is_out_of_reach() {
             ("again", json!({})),
             ("comment", json!({ "text": "hello" })),
             ("worth", json!({ "rating": 1 })),
+            ("use", json!({ "used": "daily" })),
             ("gift", json!({ "gift": true })),
         ] {
             tries.push((format!("/api/requests/{r}/{what}"), body));

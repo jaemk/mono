@@ -43,6 +43,8 @@
   const UNDO_MS = 7000;
   // days after buying that "worth it?" is asked (NOD-24)
   const WORTH_DAYS = 30;
+  // and how often it's used (NOD-97)
+  const USE_DAYS = 90;
   // how long after it's marked "bought" can be taken back (NOD-46)
   const UNBUY_MS = 24 * 3600000;
   // how many days back a small buy (NOD-20) or something bought without
@@ -1815,6 +1817,59 @@
         note ? el("div", { class: "reply" }, note, send) : null);
     }
 
+    /** How often I use `r` by now (NOD-97), with the answer there is, if any,
+     *  to change; `done` runs after saving. */
+    function usePicker(r, done) {
+      const save = (body, button) => act(async () => {
+        await api("POST", `/requests/${r.id}/use`, body);
+        await done(body);
+      }, button);
+      const button = (text, attrs, body) => {
+        const b = el("button", { type: "button", ...attrs }, text);
+        b.addEventListener("click", () => save(body, b));
+        return b;
+      };
+      return el("div", { class: "pick use-pick", role: "group", "aria-label": "How often you use it" },
+        [...USES, "never"].map((used) => button(used, { class: "btn small", "aria-pressed": String(used === r.used) }, { used })),
+        r.used || r.used_dismissed ? null : button("skip", { class: "link-btn" }, { dismiss: true }));
+    }
+
+    /** How often it's used, as `who` ("You", or a name) would say it. */
+    function usedText(who, used) {
+      const uses = who === "You" ? "use" : "uses";
+      return used === "never" ? `${who} never ${uses} it` : `${who} ${uses} it ${used}`;
+    }
+
+    /** What was expected of something `used` so often, to end a sentence. */
+    function expectedText(used, expected) {
+      return used === expected ? ", as expected" : used === "never" ? "" : `, not ${expected}`;
+    }
+
+    /** How many of the purchases `where` are used less often than expected
+     *  (NOD-97), given how many it was said of; null without any. */
+    function usesText(name, uses, where = "") {
+      if (!uses) return null;
+      const use = `${name || "You"} ${name ? "uses" : "use"}`;
+      if (!uses.less) return `${use} ${uses.n === 1 ? "a buy" : `${uses.n} buys`}${where} at least as often as expected.`;
+      return `${use} ${uses.n === 1 ? "a buy" : `${uses.less} of ${uses.n} buys`}${where} less often than expected.`;
+    }
+
+    /** Asks how often I use `due`, one at a time (NOD-97). */
+    function howOften(due) {
+      return due.slice(0, 1).map((r) => el("section", { class: "worth", "aria-label": "How often you use it" },
+        el("p", {}, el("b", {}, nav(`${BASE}/r/${r.id}`, r.title)), `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. You said you'd use it ${r.use}. How often do you?`),
+        usePicker(r, (body) => {
+          clearNotes(`${BASE}/r/${r.id}`);
+          say(body.dismiss ? "Skipped." : "Saved.", () => act(async () => {
+            await api("POST", `/requests/${r.id}/use`, { undo: true });
+            say(`Back to how often you use ${r.title}.`);
+            await render();
+          }));
+          return render();
+        }),
+        due.length > 1 ? el("p", { class: "hint" }, `${due.length - 1} more to say after this.`) : null));
+    }
+
     /** Asks whether I still use `subs`, one at a time (NOD-57). */
     function stillUsing(subs) {
       const due = subs.filter((r) => r.check_due);
@@ -2041,6 +2096,8 @@
         keepingIt(d.returns_due || []),
         stillUsing(subs),
         worth,
+        // absent from a server a deploy hasn't reached yet
+        worth.length ? null : howOften(d.use_due || []),
         d.no_buy || d.kept_year_cents || d.goal || d.allowance || d.buys ? el("section", { class: "group summary" },
           noBuyLine(d.no_buy),
           d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
@@ -2100,10 +2157,10 @@
     /** What buying something at `cents` makes of the month's allowance
      *  (NOD-22) and the purchase limit (NOD-39), with what is approved but
      *  not bought yet and what subscriptions will still take, and how what was bought in its category was rated
-     *  (NOD-49); null with none of them. `asking` says that going over stops
+     *  and is used (NOD-49); null with none of them. `asking` says that going over stops
      *  nobody. Each has a bar like the home page's, with this one's part at
      *  its end, plum when it goes over. */
-    function withThis(name, a, b, cents, { category, rated, asking } = {}) {
+    function withThis(name, a, b, cents, { category, rated, uses, asking } = {}) {
       const line = (text, more, over, after, due) => el("p", { class: "line" }, text + (more ? `, ${more} more approved` : "")
         + (due ? `, ${due} to renew` : "") + ". With this: ",
         el("span", { class: over ? "over" : null }, after));
@@ -2126,6 +2183,7 @@
         asking && over ? el("p", { class: "line" }, "That's over, but you can still ask.") : null,
         rated ? el("p", { class: "line" }, rated.n === 1 ? `${name || "You"} rated a buy in ${category} ${rated.avg} of 5.`
           : `${name || "You"} rated ${rated.n} buys in ${category} ${rated.avg} of 5 on average.`) : null,
+        uses ? el("p", { class: "line" }, usesText(name, uses, ` in ${category}`)) : null,
       ].filter(Boolean);
       return lines.length ? el("div", { class: "money" }, lines) : null;
     }
@@ -2627,8 +2685,9 @@
           return `${p} already said yes to ${r.title}, once you've done what was asked.`;
         case "bought":
           if (r.every) return r.cancelled_at ? `You had ${r.title} until ${dateText(r.cancelled_at)}.` : `You already have ${r.title}, ${perText(r.renew_cents, r.every)}.`;
-          if (r.buyer_id) return `${giver} bought you ${r.title} ${dateText(r.bought_at)}${r.worth_rating ? `, and you rated it ${r.worth_rating} of 5` : ""}.`;
-          return `You bought ${r.title} ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}${r.worth_rating ? `, and rated it ${r.worth_rating} of 5` : ""}.`;
+          return [r.buyer_id ? `${giver} bought you ${r.title} ${dateText(r.bought_at)}${r.worth_rating ? `, and you rated it ${r.worth_rating} of 5` : ""}.`
+            : `You bought ${r.title} ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}${r.worth_rating ? `, and rated it ${r.worth_rating} of 5` : ""}.`,
+          r.used ? `${usedText("You", r.used)}.` : ""].filter(Boolean).join(" ");
         case "returned":
           return `${r.buyer_id ? `${giver} bought you` : "You bought"} ${r.title} and returned it ${dateText(r.ended_at)}.`;
         case "refused":
@@ -2902,9 +2961,10 @@
         whyField.querySelector("span").textContent = brief() ? "Anything to add?" : "Why now?";
         why.setAttribute("placeholder", secret ? `optional, ${p} sees it with the rest` : brief() ? "optional" : "what changed, or why it can't wait");
         const category = picked(f, "category");
-        // `rated` is absent from a server a deploy hasn't reached yet
+        // both are absent from a server a deploy hasn't reached yet
+        const before = (all) => (logs || secret ? null : (all || {})[category]);
         month.replaceChildren(...[cents === null ? null : withThis("", ...countsOn(logs && smallDay.value, rr.allowance, rr.buys), cents,
-          { category, rated: logs || secret ? null : (rr.rated || {})[category], asking: !logs && !atOnce() })].filter(Boolean));
+          { category, rated: before(rr.rated), uses: before(rr.uses), asking: !logs && !atOnce() })].filter(Boolean));
         const under = [el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`)];
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
@@ -3389,6 +3449,10 @@
           return [`${who} rated it ${d.rating} of 5`, d.note || null];
         case "unrated":
           return [`${who} took the rating back`];
+        case "used":
+          return [usedText(who, d.used) + expectedText(d.used, d.expected)];
+        case "unsaid":
+          return [`${who} took back how often ${who === "You" ? "you" : "they"} use it`];
         default:
           return [e.kind.replace(/_/g, " ")];
       }
@@ -3712,6 +3776,24 @@
         el("p", { class: "sub" }, `Worth it: ${r.worth_rating} of 5`, r.worth_note ? `. ${r.worth_note}` : ""), rateAgain("rate it again"))
         : r.mine && r.state === "bought" && r.worth_dismissed ? el("div", { class: "worth-line" }, rateAgain("rate it after all"))
           : r.mine && r.state === "bought" && now() - Date.parse(r.bought_at) >= WORTH_DAYS * DAY ? rate() : null;
+      // how often it's used, once it's been a while (NOD-97)
+      const sayUse = () => el("div", { class: "money" }, el("p", {}, `You said you'd use it ${r.use}. How often do you?`), usePicker(r, (body) => {
+        say(body.dismiss ? "Skipped." : "Saved.");
+        return reload();
+      }));
+      const canSay = r.mine && r.state === "bought" && !r.every && r.use && !r.hidden_until;
+      const sayAgain = (label) => {
+        if (!canSay) return null;
+        const b = el("button", { class: "link-btn", type: "button" }, label);
+        b.addEventListener("click", () => b.closest(".worth-line").replaceWith(sayUse()));
+        return b;
+      };
+      const used = r.used && r.state === "bought" ? el("div", { class: "worth-line" },
+        el("p", { class: "sub" }, `${r.used === "never" ? "Never used" : `Used ${r.used}`}${expectedText(r.used, r.use)}.`,
+          r.use_cents === null ? "" : ` About ${dollars(r.use_cents)} a use.`), sayAgain("change it"))
+        : canSay && r.used_dismissed ? el("div", { class: "worth-line" }, sayAgain("say how often you use it"))
+          // absent from a server a deploy hasn't reached yet
+          : canSay && r.used !== undefined && now() - Date.parse(r.bought_at) >= USE_DAYS * DAY ? sayUse() : null;
       wrap.append(el("article", { class: "card " + look(r) },
         el("span", { class: "state " + look(r) }, stateText(r)),
         bigPrice(currentCents(r), r.every),
@@ -3737,6 +3819,7 @@
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
         open && toward(r) ? el("p", { class: "sub toward" }, `Not buying it puts ${toward(r)}.`) : null,
         worth,
+        used,
         requestActions(r, wrap, reload)));
       const text = lines({ id: "comment", maxlength: "1000", placeholder: r.mine && r.hidden_until ? `add a comment, which ${partnerName()} sees now` : "add a comment", "aria-label": "Comment" });
       const send = el("button", { class: "btn small", type: "submit" }, "send");
@@ -4228,7 +4311,7 @@
           "Ask for a gift for your partner, who sees only the price until a day you pick.",
           "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
           "Mark what you had to do first as done.",
-          "Mark things bought, not bought, or returned, correct what they cost or when you bought them, say whether they were worth it, and look after your subscriptions.",
+          "Mark things bought, not bought, or returned, correct what they cost or when you bought them, say whether they were worth it and how often you use them, and look after your subscriptions.",
           "Note what you bought without asking, or a subscription you already have.",
           "Log and change small buys, and keep your list of things you want and what you're saving for.",
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
@@ -4928,7 +5011,8 @@
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "category"), el("th", { scope: "col" }, "spent"), el("th", { scope: "col" }, "worth it"))),
           el("tbody", {}, s.categories.map((c) => el("tr", {}, el("th", { scope: "row" }, c.spent_cents ? nav(spentPath(who, { category: c.category }), c.category) : c.category),
             el("td", {}, whole(c.spent_cents)),
-            el("td", {}, c.worth_n ? `${c.worth_avg} of 5` : "-"))))) : null);
+            el("td", {}, c.worth_n ? `${c.worth_avg} of 5` : "-"))))) : null,
+        s.uses ? el("p", { class: "sub" }, usesText(name === "You" ? "" : name, s.uses)) : null);
     }
 
     async function statsPage() {

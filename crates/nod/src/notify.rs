@@ -158,6 +158,7 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
          WHERE n.hold_until <= $1 AND r.id = n.request_id AND NOT CASE n.kind
              WHEN 'ending' THEN r.state = 'approved' AND r.ending_notified
              WHEN 'worth' THEN r.state = 'bought' AND r.worth_rating IS NULL AND NOT r.worth_dismissed
+             WHEN 'use' THEN r.state = 'bought' AND r.used IS NULL AND NOT r.used_dismissed
              WHEN 'still' THEN r.check_due AND r.cancelled_at IS NULL
              WHEN 'return' THEN r.state = 'bought' AND r.return_due
              WHEN 'ask_time' THEN r.state IN ('approved', 'expired') AND r.time_asked

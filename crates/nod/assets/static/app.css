@@ -301,6 +301,7 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .worth p { margin: 0 0 10px; }
 .worth .hint { margin: 10px 0 0; }
 .pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.pick .btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--stock); }
 .stars { display: flex; gap: 6px; align-items: center; }
 .stars button[aria-pressed] {
   width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--line); background: var(--paper);
