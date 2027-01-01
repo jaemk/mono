@@ -22,6 +22,10 @@ than the days that have started where the player is.
 
 ### WAY-3
 When there is no puzzle for today, the page opens the last one and says that there is no new one.
+A page that is still open when a day begins gets its puzzle without being loaded again. Whoever comes
+back to the page sees the new one, unless they had begun the last one and not finished it. That one
+stays, as it does when the day begins while the page is looked at. The page then says that there is a
+new puzzle, which is after this one.
 
 ### WAY-4
 `PUT /threeway/api/puzzles` adds puzzles, with `THREEWAY_WRITE_TOKEN` in `x-threeway-token`. Without the

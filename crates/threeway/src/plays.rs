@@ -3,6 +3,7 @@
 use axum::{extract::State as AxumState, Json};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sqlx::types::Json as Jsonb;
 use std::collections::BTreeMap;
 
 use crate::{accounts::Player, puzzles::started, service::Failed, State};
@@ -45,7 +46,7 @@ impl Play {
 
 type Plays = BTreeMap<i32, Play>;
 
-#[derive(sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow)]
 struct Row {
     number: i32,
     tries: Vec<String>,
@@ -53,6 +54,19 @@ struct Row {
     done: bool,
     on_day: Option<i32>,
     gave_up: bool,
+}
+
+impl From<(i32, Play)> for Row {
+    fn from((number, play): (i32, Play)) -> Self {
+        Row {
+            number,
+            tries: play.tries,
+            text: play.text,
+            done: play.done,
+            on_day: play.on,
+            gave_up: play.gave_up,
+        }
+    }
 }
 
 impl From<Row> for (i32, Play) {
@@ -94,37 +108,33 @@ pub async fn keep(
     }
     plays.retain(|&number, play| play.sound(number, started));
     let numbers: Vec<i32> = plays.keys().copied().collect();
-    let mut db = state.db.begin().await?;
-    for (number, play) in plays {
-        // The rule of `better` in the page's plays.js.
-        sqlx::query(
-            "INSERT INTO plays AS kept (player_id, number, tries, text, done, on_day, gave_up)
-             SELECT $1, number, $3, $4, $5, $6, $7 FROM puzzles WHERE number = $2 AND number <= $8
-             ON CONFLICT (player_id, number) DO UPDATE
-             SET tries = excluded.tries, text = excluded.text, done = excluded.done,
-                 on_day = excluded.on_day, gave_up = excluded.gave_up, updated_at = now()
-             WHERE NOT kept.done
-               AND (excluded.done OR cardinality(excluded.tries) >= cardinality(kept.tries))",
-        )
-        .bind(player.id)
-        .bind(number)
-        .bind(play.tries)
-        .bind(play.text)
-        .bind(play.done)
-        .bind(play.on)
-        .bind(play.gave_up)
-        .bind(started)
-        .execute(&mut *db)
-        .await?;
-    }
+    let sent: Vec<Row> = plays.into_iter().map(Into::into).collect();
+    // The rule of `better` in the page's plays.js.
+    sqlx::query(
+        "INSERT INTO plays AS kept (player_id, number, tries, text, done, on_day, gave_up)
+         SELECT $1, number, tries, text, done, on_day, gave_up
+         FROM jsonb_to_recordset($2) AS sent (
+             number integer, tries text[], text text, done boolean, on_day integer, gave_up boolean
+         )
+         JOIN puzzles USING (number) WHERE number <= $3
+         ON CONFLICT (player_id, number) DO UPDATE
+         SET tries = excluded.tries, text = excluded.text, done = excluded.done,
+             on_day = excluded.on_day, gave_up = excluded.gave_up, updated_at = now()
+         WHERE NOT kept.done
+           AND (excluded.done OR cardinality(excluded.tries) >= cardinality(kept.tries))",
+    )
+    .bind(player.id)
+    .bind(Jsonb(sent))
+    .bind(started)
+    .execute(&state.db)
+    .await?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT number, tries, text, done, on_day, gave_up FROM plays
          WHERE player_id = $1 AND number = ANY($2)",
     )
     .bind(player.id)
     .bind(numbers)
-    .fetch_all(&mut *db)
+    .fetch_all(&state.db)
     .await?;
-    db.commit().await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }

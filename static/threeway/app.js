@@ -21,6 +21,8 @@ const TIME_LIMIT = 2000;
 const PATIENCE = 3;
 /** How long typing pauses before what was typed is sent. */
 const PAUSE = 2000;
+/** How often a page left open looks whether a day began. */
+const LOOK = 60_000;
 const format = (options) => new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
 const dates = format({ day: "numeric", month: "long" });
 const monthNames = format({ month: "long", year: "numeric" });
@@ -30,6 +32,8 @@ let days = [];
 const opened = new Map();
 /** The last day there is a puzzle for, which is today unless they ran out. */
 let today = 1;
+/** The day it was when the page last asked for the days. */
+let asked = 1;
 /** The day on the page, and the one asked for last, which may still be loading. */
 let number = 1;
 let wanted = 1;
@@ -111,19 +115,8 @@ function show(which) {
   number = which;
   puzzle = opened.get(number);
   const play = plays.all[number];
-  const clean = conflicts(puzzle.file).length === 0;
   const late = number === today && numberOn(new Date()) > today;
-
-  $("which").textContent = `Number ${number}, ${dates.format(dayOf(number))}`;
-  $("earlier").disabled = number === 1;
-  $("later").disabled = number === today;
-  $("brief").textContent =
-    (late ? "There's no new puzzle today. This is the last one. " : "") +
-    (clean
-      ? "Git merged these two commits without a conflict, but the result is broken. Edit the file " +
-        "so it does what both commits were meant to do. Hidden tests check both."
-      : "Two commits changed the same lines, and git couldn't merge them. Edit the file so it does " +
-        "what both commits were meant to do. Hidden tests check both.");
+  place(late ? "There's no new puzzle today. This is the last one. " : "");
   $("title").textContent = `${puzzle.title} (${LEVELS[puzzle.level]})`;
   for (const side of ["ours", "theirs"]) {
     $(`${side}-says`).textContent = puzzle.says[side];
@@ -136,9 +129,60 @@ function show(which) {
   $("verdict").textContent = "";
   paint();
   finish();
+}
+
+/** Says which day is on the page, and where it is among the others. */
+function place(news) {
+  const clean = conflicts(puzzle.file).length === 0;
+  $("which").textContent = `Number ${number}, ${dates.format(dayOf(number))}`;
+  $("earlier").disabled = number === 1;
+  $("later").disabled = number === today;
+  $("brief").textContent =
+    news +
+    (clean
+      ? "Git merged these two commits without a conflict, but the result is broken. Edit the file " +
+        "so it does what both commits were meant to do. Hidden tests check both."
+      : "Two commits changed the same lines, and git couldn't merge them. Edit the file so it does " +
+        "what both commits were meant to do. Hidden tests check both.");
   history.replaceState(null, "", number === today ? location.pathname : `?n=${number}`);
   for (const link of document.querySelectorAll('a[href^="login"]'))
     link.setAttribute("href", number === today ? "login" : `login?n=${number}`);
+}
+
+/**
+ * Goes on to the new day in a page that was left open overnight. Whoever comes
+ * back to it gets the new puzzle, unless they were working on the last one.
+ * That one stays, with the new one after it.
+ */
+async function turnDay(back) {
+  const day = numberOn(new Date());
+  if (day <= asked || document.visibilityState === "hidden") return;
+  const before = asked;
+  asked = day;
+  try {
+    if (days.length < day) days = await api("days");
+  } catch (error) {
+    // It looks again in a minute.
+    asked = before;
+    console.warn(error);
+    return;
+  }
+  const last = today;
+  today = Math.min(day, days.length);
+  if (today === last) return;
+  const play = plays.all[number];
+  if (back && number === last && wanted === last && (!play || play.done)) {
+    try {
+      await open(today);
+      return;
+    } catch (error) {
+      // The button to the day after is there to try again.
+      console.warn(error);
+      wanted = number;
+    }
+  }
+  place(number === last ? "There's a new puzzle today, after this one. " : "");
+  drawGraph();
 }
 
 /** Shows how things stand: still open, merged, or given up on. */
@@ -466,7 +510,9 @@ function bind() {
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") send();
+    else turnDay(true);
   });
+  setInterval(() => turnDay(false), LOOK);
   $("answer").addEventListener("click", () => {
     save({ done: true, gaveUp: true });
     $("solution").open = true;
@@ -492,7 +538,8 @@ function bind() {
 try {
   const [me, found] = await Promise.all([api("me"), api("days")]);
   days = found;
-  today = Math.min(numberOn(new Date()), days.length);
+  asked = numberOn(new Date());
+  today = Math.min(asked, days.length);
   login = me.login;
   plays = playsOf(login, {
     storage: ownStorage(),
@@ -504,9 +551,12 @@ try {
   // On a phone the messages say enough to start, and the file is what counts.
   if (matchMedia("(max-width: 68rem)").matches)
     for (const details of document.querySelectorAll(".side details")) details.open = false;
-  $("game").hidden = false;
-  bind();
   await open(Number(new URLSearchParams(location.search).get("n")) || today);
+  // All of it at once, as a page that fills up moves what is on it.
+  $("game").hidden = false;
+  document.body.classList.add("ready");
+  bind();
+  drawGraph();
 } catch (error) {
   console.error(error);
   $("trouble").hidden = false;

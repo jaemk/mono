@@ -78,6 +78,11 @@ main {
   position: relative;
 }
 
+/* Their places are kept until the page knows what goes in them. */
+body:not(.ready) :is(#account, nav) {
+  visibility: hidden;
+}
+
 header {
   display: flex;
   flex-direction: column;
@@ -240,7 +245,7 @@ textarea {
 
 .side pre .cut {
   text-decoration: line-through;
-  opacity: 0.72;
+  opacity: 0.9;
 }
 
 .side pre .cut::before {
@@ -310,7 +315,7 @@ textarea {
 }
 
 #paint .marker {
-  color: #6b78a8;
+  color: #5f6c9d;
 }
 
 #text {
