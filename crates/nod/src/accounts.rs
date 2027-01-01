@@ -7,6 +7,7 @@ use crate::error::{ApiError, Result};
 use crate::households;
 use crate::notify::{self, Note};
 use crate::rules::{self, Rules};
+use crate::split;
 use crate::surprise;
 use crate::Resources;
 use axum::http::StatusCode;
@@ -884,6 +885,21 @@ async fn other_member(conn: &mut PgConnection, household: i64, member: i64) -> R
     .await?)
 }
 
+/// See that `me`'s partner is still here, and can't leave until this is done:
+/// leaving ends what the two of them share (NOD-98, NOD-99), so nothing more
+/// may be shared while they do. First, before any other lock, as in [`leave`].
+pub async fn both_stay(conn: &mut PgConnection, me: &Me) -> Result<()> {
+    let partner = me.partner()?;
+    sqlx::query("SELECT 1 FROM households WHERE id = $1 FOR SHARE")
+        .bind(me.household())
+        .execute(&mut *conn)
+        .await?;
+    if other_member(conn, me.household(), me.id()).await? != Some(partner.id) {
+        return Err(ApiError::conflict(format!("{} left nod", partner.name)));
+    }
+    Ok(())
+}
+
 /// Delete the member's account and what is theirs, given their password
 /// (NOD-76). `token` is the session they ask from. Their partner keeps what
 /// they asked for themselves, and so the row of who left, by name only, as it
@@ -937,6 +953,7 @@ pub async fn leave(
     .bind(partner)
     .execute(&mut *tx)
     .await?;
+    split::leave(&mut tx, me, partner).await?;
     for sql in [
         "DELETE FROM sessions WHERE member_id = $1",
         "DELETE FROM login_locks WHERE member_id = $1",

@@ -6081,7 +6081,7 @@ async fn test_a_subscription_changes_price_within_the_slack() {
         .assert_status_ok();
     assert_eq!(
         view(&alex, new).await["instead_of"],
-        json!({ "cents": 1_600, "every": "month" })
+        json!({ "cents": 1_600, "every": "month", "own_share": null })
     );
     decide(&alex, new, json!({ "decision": "yes" }))
         .await
@@ -7496,6 +7496,470 @@ async fn test_a_shared_goal_takes_two_and_ends_when_one_leaves() {
     let v: Value = james.get("/api/goal").await.json();
     assert_eq!(v["shared_goal"], Value::Null);
     assert_eq!(v["goal"]["title"], "A trip");
+}
+
+/// `server` asks for something for both, of which they pay `own` percent.
+async fn ask_split(server: &TestServer, title: &str, cents: i64, own: i32) -> i64 {
+    let d = with(draft(title, cents), json!({ "own_share": own }));
+    let resp = post(server, "/api/requests", d).await;
+    resp.assert_status_ok();
+    id(&resp.json())
+}
+
+/// A monthly subscription that James asked for and the two split in half.
+async fn split_subscription(james: &TestServer, alex: &TestServer) -> i64 {
+    let d = with(
+        draft("Netflix", 1_501),
+        json!({ "every": "month", "own_share": 50 }),
+    );
+    let sub = id(&post(james, "/api/requests", d).await.json());
+    act(alex, sub, "skip-wait", json!({}))
+        .await
+        .assert_status_ok();
+    decide(alex, sub, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(james, sub, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    notes(james).await;
+    notes(alex).await;
+    sub
+}
+
+#[tokio::test]
+async fn test_what_two_buy_together_counts_for_each_at_their_part() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let sofa = json!({ "title": "A sofa", "price_cents": 90_000 });
+    post(&james, "/api/goal/shared", sofa)
+        .await
+        .assert_status_ok();
+    let trip = json!({ "title": "A trip", "price_cents": 120_000 });
+    post(&alex, "/api/goal", trip).await.assert_status_ok();
+    notes(&alex).await;
+    notes(&james).await;
+
+    let lamp = ask_split(&james, "lamp", 4_900, 30).await;
+    // not buying it is money alex doesn't spend either
+    assert_eq!(view(&alex, lamp).await["goal"]["title"], "A trip");
+    assert_eq!(view(&james, lamp).await["goal"], Value::Null);
+    let n = notes(&alex).await;
+    assert_eq!(
+        said(&n),
+        [("James asked for lamp", "$49 ($34.30 of it yours)")]
+    );
+    for who in [&james, &alex] {
+        let v = view(who, lamp).await;
+        assert_eq!(v["price_cents"], 4_900, "all of it");
+        assert_eq!(
+            (&v["own_share"], &v["sharer"]),
+            (&json!(30), &json!("Alex"))
+        );
+        assert_eq!(v["sharer_id"], me(&alex).await);
+        assert_eq!(v["events"][0]["data"]["own_share"], 30);
+    }
+    // it's both of theirs, so neither buys it for the other
+    act(&alex, lamp, "buy-for", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    decide(&alex, lamp, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let standing = async |who: &TestServer| {
+        let h = home(who).await;
+        let (a, b) = (&h["allowance"], &h["buys"]);
+        (
+            a["open_cents"].as_i64().unwrap(),
+            a["spent_cents"].as_i64().unwrap(),
+            b["open"].as_i64().unwrap(),
+            b["bought"].as_i64().unwrap(),
+        )
+    };
+    assert_eq!(standing(&james).await, (1_470, 0, 1, 0));
+    assert_eq!(standing(&alex).await, (3_430, 0, 1, 0));
+    act(&james, lamp, "bought", json!({ "actual_cents": 5_000 }))
+        .await
+        .assert_status_ok();
+    assert_eq!(standing(&james).await, (0, 1_500, 0, 1));
+    assert_eq!(standing(&alex).await, (0, 3_500, 0, 1));
+    act(&james, lamp, "correct", json!({ "actual_cents": 6_001 }))
+        .await
+        .assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(
+        said(&n),
+        [
+            (
+                "James bought lamp",
+                "$50 ($35 of it yours), approved at $49."
+            ),
+            (
+                "James corrected what lamp cost",
+                "$60.01 ($42.01 of it yours), not $50. You approved $49."
+            ),
+        ]
+    );
+
+    // the payments behind each one's stats, which add up to all of it
+    for (who, side, part, other) in [
+        (&james, "mine", 1_800, 4_201),
+        (&alex, "partner", 1_800, 4_201),
+    ] {
+        let stats: Value = who.get("/api/stats").await.json();
+        let months = stats[side]["months"].as_array().unwrap();
+        assert_eq!(months.last().unwrap()["bought_cents"], part, "{side}");
+        assert_eq!(stats[side]["categories"][0]["spent_cents"], part);
+        let (own, theirs) = if side == "mine" {
+            (part, other)
+        } else {
+            (other, part)
+        };
+        for (query, cents) in [("who=me", own), ("who=partner", theirs)] {
+            let p: Value = who.get(&format!("/api/spent?{query}")).await.json();
+            let first = &p["payments"][0];
+            assert_eq!((&p["cents"], &p["count"]), (&json!(cents), &json!(1)));
+            assert_eq!(
+                (&first["cents"], &first["of_cents"], &first["for"]),
+                (&json!(cents), &json!(6_001), &Value::Null)
+            );
+        }
+    }
+    for (who, line) in [(&james, "18.00"), (&alex, "42.01")] {
+        assert_eq!(
+            paid(who).await,
+            [format!("{},lamp,bought together,tech,,{line}", day(0))]
+        );
+    }
+    let copy = everything(&james).await["requests"][0].clone();
+    assert_eq!(
+        (&copy["split_with"], &copy["your_percent"]),
+        (&json!("Alex"), &json!(30))
+    );
+    let copy = everything(&alex).await["partner_requests"][0].clone();
+    assert_eq!(
+        (&copy["your_percent"], &copy["actual_cents"]),
+        (&json!(70), &json!(6_001))
+    );
+
+    // returned, each has their part back, and both save all of it
+    act(&james, lamp, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(
+        said(&n),
+        [("James returned lamp", "$60.01 back ($42.01 of it yours).")]
+    );
+    for (who, cents) in [(&james, 1_800), (&alex, 4_201)] {
+        assert_eq!(standing(who).await, (0, 0, 0, 0));
+        let h = home(who).await;
+        assert_eq!(h["kept_year_cents"], cents);
+        assert_eq!(h["shared_goal"]["kept_cents"], 6_001);
+        let own = if cents == 4_201 {
+            json!(cents)
+        } else {
+            Value::Null
+        };
+        assert_eq!(h["goal"]["kept_cents"], own);
+        let p: Value = who.get("/api/spent").await.json();
+        assert_eq!(p["kept_cents"], cents);
+        assert_eq!(
+            (&p["kept"][0]["cents"], &p["kept"][0]["of_cents"]),
+            (&json!(cents), &json!(6_001))
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_a_split_is_asked_for_changed_and_taken_off() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let asking = |cents: i64, more: Value| with(draft("rug", cents), more);
+    for (more, why) in [
+        (
+            json!({ "own_share": 0 }),
+            "your part must be 1 to 100 percent",
+        ),
+        (
+            json!({ "own_share": 101 }),
+            "your part must be 1 to 100 percent",
+        ),
+        (
+            json!({ "own_share": 50, "approval": "auto" }),
+            "your partner pays a part of it, so they have to approve it",
+        ),
+    ] {
+        let resp = post(&james, "/api/requests", asking(500, more)).await;
+        assert_eq!(code(&resp), "invalid");
+        assert_eq!(resp.json::<Value>()["message"], why);
+    }
+    let secret = gift(4_000, day(9), json!({ "own_share": 50 }));
+    let resp = post(&james, "/api/requests", secret).await;
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "what your partner pays a part of can't be a surprise"
+    );
+
+    // alex's money too, so it's asked for however small it is
+    let gum = ask_split(&james, "gum", 500, 50).await;
+    assert_eq!(view(&james, gum).await["state"], "waiting");
+    // sent twice it's one, and another split is another ask
+    assert_eq!(ask_split(&james, "gum", 500, 50).await, gum);
+    assert_ne!(ask_split(&james, "gum", 500, 40).await, gum);
+
+    // $180 cools off first, and the sweep says what of it is theirs
+    notes(&alex).await;
+    let rug = ask_split(&james, "rug", 18_000, 50).await;
+    assert_eq!(view(&alex, rug).await["state"], "cooling");
+    assert!(notes(&alex).await.is_empty());
+    let over = "UPDATE requests SET decide_after = now() - interval '1 minute' WHERE id = $1";
+    exec(&state, over, rug).await;
+    sweep(&state).await;
+    let n = notes(&alex).await;
+    assert_eq!(
+        said(&n),
+        [(
+            "James asked for rug",
+            "$180 ($90 of it yours), done sleeping on it."
+        )]
+    );
+
+    // an edit that says nothing of it leaves it
+    yes_once(&alex, rug, &["measure the room"], false).await;
+    let v: Value = act(&james, rug, "edit", asking(4_000, json!({})))
+        .await
+        .json();
+    assert_eq!(v["own_share"], 50);
+    let n = notes(&alex).await;
+    assert!(
+        n[0]["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("$40 ($20 of it yours). Your yes was"),
+        "{n:?}"
+    );
+    for (own, from, to) in [
+        (json!(20), json!(50), json!(20)),
+        (json!(100), json!(20), Value::Null),
+    ] {
+        let d = asking(4_000, json!({ "own_share": own }));
+        let v: Value = act(&james, rug, "edit", d).await.json();
+        assert_eq!(v["own_share"], to);
+        assert_eq!(v["sharer_id"].is_null(), to.is_null());
+        assert_eq!(
+            v["events"].as_array().unwrap().last().unwrap()["data"]["changes"],
+            json!([{ "field": "own_share", "from": from, "to": to }])
+        );
+    }
+
+    // asked for again it's split as before, unless it says otherwise
+    let bag = ask_split(&alex, "bag", 3_000, 60).await;
+    decide(&james, bag, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let v: Value = act(&alex, bag, "again", json!({})).await.json();
+    assert_eq!(
+        (&v["own_share"], &v["sharer"]),
+        (&json!(60), &json!("James"))
+    );
+    let again = id(&v);
+    act(&alex, again, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    let d = with(draft("bag", 3_000), json!({ "own_share": 100 }));
+    let v: Value = act(&alex, again, "again", json!({ "draft": d }))
+        .await
+        .json();
+    assert_eq!(v["own_share"], Value::Null);
+
+    // alone there is nobody to split it with
+    let alone = client(&state);
+    create_household(&alone, "robin", "Robin").await;
+    post(
+        &alone,
+        "/api/requests",
+        asking(3_000, json!({ "own_share": 50 })),
+    )
+    .await
+    .assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_a_split_subscription_is_both_of_theirs() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let sub = split_subscription(&james, &alex).await;
+    exec(&state, DUE, sub).await;
+    for (who, cents) in [(&james, 751), (&alex, 750)] {
+        let h = home(who).await;
+        assert_eq!(h["subs"][0]["id"], sub);
+        assert_eq!(h["subs"][0]["mine"], json!(cents == 751));
+        assert_eq!(h["partner_subs"][0]["id"], sub);
+        assert_eq!(h["allowance"]["spent_cents"], cents);
+        assert_eq!(h["allowance"]["due_cents"], cents);
+    }
+    assert_eq!(sweep(&state).await.renewed, 1);
+    for (who, cents) in [(&james, 751), (&alex, 750)] {
+        assert_eq!(home(who).await["allowance"]["spent_cents"], 2 * cents);
+        let p: Value = who.get("/api/spent").await.json();
+        assert_eq!(p["count"], 2);
+        for payment in p["payments"].as_array().unwrap() {
+            assert_eq!(payment["cents"], cents);
+            assert_eq!(payment["of_cents"], 1_501);
+        }
+        let lines = paid(who).await;
+        assert_eq!(lines.len(), 2, "{lines:?}");
+    }
+    let copy = everything(&alex).await["partner_requests"][0].clone();
+    assert_eq!(copy["payments"][0]["cents"], 1_501);
+
+    let more = json!({ "price_cents": 1_600 });
+    act(&james, sub, "change", more).await.assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(
+        said(&n),
+        [(
+            "Netflix is $16 a month now",
+            "James's subscription was $15.01. $8 a month of it is yours now."
+        )]
+    );
+    // it's whoever asked for it who changes and cancels it
+    act(&alex, sub, "cancel", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    // another plan is split as this one is, and says what this one costs
+    let plan = with(
+        draft("Netflix", 2_000),
+        json!({ "every": "month", "own_share": 30 }),
+    );
+    let v: Value = act(&james, sub, "again", json!({ "draft": plan }))
+        .await
+        .json();
+    assert_eq!(
+        v["instead_of"],
+        json!({ "cents": 1_600, "every": "month", "own_share": 50 })
+    );
+}
+
+#[tokio::test]
+async fn test_what_was_split_with_someone_who_left_is_the_others_alone() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let sub = split_subscription(&james, &alex).await;
+    exec(&state, DUE, sub).await;
+    sweep(&state).await;
+    let waiting = ask_split(&james, "rug", 3_000, 40).await;
+    let mut ids = vec![];
+    for title in ["lamp", "chair"] {
+        let r = ask_split(&james, title, 4_000, 30).await;
+        decide(&alex, r, json!({ "decision": "yes" }))
+            .await
+            .assert_status_ok();
+        ids.push(r);
+    }
+    let [approved, bought] = ids[..] else {
+        unreachable!()
+    };
+    act(&james, bought, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    let before = home(&james).await["allowance"].clone();
+    assert_eq!(before["spent_cents"], 2 * 751 + 1_200);
+    leave(&alex, "password2").await.assert_status_ok();
+
+    // what was spent stays as it was, and what is to come is all his
+    let after = home(&james).await["allowance"].clone();
+    assert_eq!(after["spent_cents"], before["spent_cents"]);
+    assert_eq!(before["open_cents"], 1_200);
+    assert_eq!(after["open_cents"], 4_000);
+    for r in [sub, waiting, approved] {
+        let v = view(&james, r).await;
+        assert_eq!(
+            (&v["own_share"], &v["sharer_id"]),
+            (&Value::Null, &Value::Null)
+        );
+        let last = v["events"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (&last["kind"], &last["by"], &last["data"]),
+            (&json!("unsplit"), &Value::Null, &json!({ "with": "Alex" }))
+        );
+    }
+    let v = view(&james, sub).await;
+    assert_eq!(
+        (&v["paid_cents"], &v["renew_cents"]),
+        (&json!(1_502), &json!(1_501))
+    );
+    // what they bought together still says so, until it's undone
+    let v = view(&james, bought).await;
+    assert_eq!(
+        (&v["own_share"], &v["sharer"]),
+        (&json!(30), &json!("Alex"))
+    );
+    let v: Value = act(&james, bought, "not-bought", json!({})).await.json();
+    assert_eq!(
+        (&v["state"], &v["own_share"]),
+        (&json!("approved"), &Value::Null)
+    );
+    act(&james, bought, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        home(&james).await["allowance"]["spent_cents"],
+        2 * 751 + 4_000
+    );
+    // nothing more can be split until someone joins
+    let d = with(draft("rug", 3_000), json!({ "own_share": 40 }));
+    act(&james, waiting, "edit", d)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_what_was_paid_of_what_someone_who_left_asked_for_stays() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let sub = split_subscription(&james, &alex).await;
+    exec(&state, DUE, sub).await;
+    sweep(&state).await;
+    for (title, refused) in [("lamp", false), ("chair", true)] {
+        let r = ask_split(&james, title, 4_000, 30).await;
+        let answer = if refused { "no" } else { "yes" };
+        decide(&alex, r, json!({ "decision": answer }))
+            .await
+            .assert_status_ok();
+        if !refused {
+            act(&james, r, "bought", json!({})).await.assert_status_ok();
+        }
+    }
+    let before = home(&alex).await["allowance"].clone();
+    assert_eq!(before["spent_cents"], 2 * 750 + 2_800);
+    assert_eq!(home(&alex).await["buys"]["bought"], 2);
+
+    leave(&james, "password1").await.assert_status_ok();
+    let h = home(&alex).await;
+    assert_eq!(h["allowance"]["spent_cents"], before["spent_cents"]);
+    assert_eq!(h["allowance"]["due_cents"], 0);
+    assert_eq!(h["subs"], json!([]));
+    let hist: Value = alex.get("/api/history").await.json();
+    let mut small: Vec<_> = hist["small_buys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["title"].as_str().unwrap(),
+                s["price_cents"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    small.sort_unstable();
+    assert_eq!(small, [("Netflix", 750), ("Netflix", 750), ("lamp", 2_800)]);
 }
 
 /// The member's own id.
@@ -11977,6 +12441,55 @@ async fn test_an_agent_corrects_purchases_and_sees_what_was_paid() {
     assert_eq!(titles(&paid["payments"]), ["mug"]);
     assert_eq!(paid["payments"][0]["for"], "James");
     assert_eq!(paid["not_spent"], 0.0);
+}
+
+#[tokio::test]
+async fn test_an_agent_splits_what_is_for_both() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let rug = json!({ "title": "rug", "price": 45, "category": "home", "why": "a cold floor",
+                      "use": "daily", "checked": "no", "own_share": 30 });
+    let r = gemini.does("ask_for", rug.clone()).await;
+    assert_eq!(
+        r["split"],
+        json!({ "with": "Alex", "your_percent": 30, "you_pay": 13.5, "they_pay": 31.5 })
+    );
+    let one = json!({ "id": r["id"] });
+    let r = claude.does("get_request", one.clone()).await;
+    assert_eq!(
+        r["split"],
+        json!({ "with": "James", "your_percent": 70, "you_pay": 31.5, "they_pay": 13.5 })
+    );
+    let why = claude.cant("buy_for_partner", one.clone()).await;
+    assert!(why.starts_with("it's split between you"), "{why}");
+
+    let edit = json!({ "id": r["id"], "own_share": 50 });
+    let r = gemini.does("edit_request", edit).await;
+    assert_eq!(r["split"]["you_pay"], 22.5);
+    let yes = json!({ "decision": "yes", "price": 45 });
+    claude.does("decide", with(one.clone(), yes)).await;
+    let r = gemini
+        .does("mark_bought", with(one.clone(), json!({ "price": 40 })))
+        .await;
+    assert_eq!(
+        (&r["cost"], &r["split"]["they_pay"]),
+        (&json!(40.0), &json!(20.0))
+    );
+    for agent in [&gemini, &claude] {
+        let paid = agent.does("list_payments", json!({})).await;
+        assert_eq!(paid["total"], 20.0);
+        let rug = &paid["payments"][0];
+        assert_eq!(
+            (&rug["amount"], &rug["of"], &rug["for"]),
+            (&json!(20.0), &json!(40.0), &Value::Null)
+        );
+    }
+
+    let alone = with(rug, json!({ "title": "mat", "own_share": 100 }));
+    let r = gemini.does("ask_for", alone).await;
+    assert_eq!(r["split"], Value::Null);
 }
 
 #[tokio::test]

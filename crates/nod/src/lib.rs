@@ -26,6 +26,7 @@ pub mod returns;
 pub mod rules;
 pub mod service;
 pub mod site;
+pub mod split;
 pub mod subs;
 pub mod summary;
 pub mod surprise;

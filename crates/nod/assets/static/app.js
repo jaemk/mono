@@ -97,7 +97,7 @@
   // a request's fields as the edit history names them (requests.rs diff)
   const FIELDS = { title: "the title", every: "how often it's paid", category: "the category", link: "the link", why: "why now",
     replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer", items: "the items",
-    offer_ends: "the last day of the offer", gift: "what it is" };
+    offer_ends: "the last day of the offer", gift: "what it is", own_share: "the split" };
   // the ones too long to say from what to what in a line
   const LONG_FIELDS = ["link", "why", "replaces", "items"];
   // what is asked for can change until there is a yes or a no (NOD-15)
@@ -145,9 +145,12 @@
     return perText(cents, every) + (every === "month" ? ", " + perText(yearCents(cents, every), "year") : "");
   }
 
-  /** What `subs` cost together: "$540 a year". */
-  function yearText(subs) {
-    return perText(subs.reduce((t, r) => t + yearCents(r.renew_cents, r.every), 0), "year");
+  /** What of `cents` for request `r` is the part of who asked for it, or with
+   *  `asker` false of who splits it with them (NOD-99, as split.rs). Without a
+   *  split it's all theirs. */
+  function partOf(r, cents, asker = true) {
+    const own = r.own_share ? Math.floor((cents * r.own_share + 50) / 100) : cents;
+    return asker ? own : cents - own;
   }
 
   /** A typed price ("12", "12.5", "$1,200.00") in cents, or null; zero only
@@ -1671,6 +1674,34 @@
       return Boolean(r.link) || (r.items || []).some((i) => i.link);
     }
 
+    /** Whether `r` is split between me and my partner (NOD-99), rather than
+     *  between someone and a partner who left. Absent from a server a deploy
+     *  hasn't reached yet. */
+    function forBoth(r) {
+      return Boolean(r.own_share && me.partner) && [me.member.id, me.partner.id].includes(r.sharer_id);
+    }
+
+    /** That `r` is split, after the rest of a line on it; nothing when it
+     *  isn't. */
+    function splitMeta(r) {
+      return forBoth(r) ? ", for both of you" : r.own_share ? `, split with ${r.sharer}` : "";
+    }
+
+    /** What each pays of `r` at the price that counts now, with mine first;
+     *  null when it isn't split. */
+    function splitLine(r) {
+      if (!r.own_share) return null;
+      const cents = currentCents(r);
+      const parts = [[r.mine ? "you" : r.requester, partOf(r, cents)], [r.sharer_id === me.member.id ? "you" : r.sharer, partOf(r, cents, false)]];
+      if (parts[1][0] === "you") parts.reverse();
+      return el("p", { class: "sub split" }, "Split: ", parts.map(([who, part], i) => [i ? ", " : "", el("b", {}, perText(part, r.every)), ` for ${who}`]), ".");
+    }
+
+    /** What's under a field for what `r` cost, when it's split. */
+    function wholeHint(r) {
+      return r.own_share ? "all of it, not only your part" : null;
+    }
+
     /** A request in a list. The whole tag opens it; with something to press
      *  on the tag, its `actions` or a `list` to tick, its title is the link
      *  and covers the rest (app.css). */
@@ -1678,7 +1709,7 @@
       const cls = "tag " + look(r);
       const href = `${BASE}/r/${r.id}`;
       const pressed = Boolean(actions || list);
-      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r), offerMeta(r),
+      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r), splitMeta(r), offerMeta(r),
           r.mine && r.hidden_until ? `, hidden until ${dayText(r.hidden_until)}` : null),
         price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, list, actions ? el("span", { class: "actions" }, actions) : null];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
@@ -1942,10 +1973,10 @@
       if (!g) return null;
       const pct = Math.min(100, (g.kept_cents / g.price_cents) * 100);
       return el("div", { class: "allow goal" },
-        el("div", { class: "allow-row" }, el("span", {}, shared ? "Saving together for " : "Saving for ", here ? g.title : nav(BASE + "/goal", g.title)),
+        el("div", { class: "allow-row" }, el("span", {}, shared && !here ? "Saving together for " : "Saving for ", here ? g.title : nav(BASE + "/goal", g.title)),
           el("span", {}, el("b", {}, dollars(g.kept_cents)), ` of ${dollars(g.price_cents)}`)),
         el("div", { class: "allow-bar" }, el("span", { class: "more", style: `width:${pct.toFixed(1)}%` })),
-        pct === 100 ? el("p", { class: "hint" }, "That's enough for it. ", nav(`${BASE}/ask?title=${encodeURIComponent(g.title)}`, "ask for it")) : null);
+        pct === 100 ? el("p", { class: "hint" }, "That's enough for it. ", nav(`${BASE}/ask?title=${encodeURIComponent(g.title)}${shared ? "&split=50" : ""}`, "ask for it")) : null);
     }
 
     /** Whether no-buy `n` runs today; absent from a server a deploy hasn't
@@ -1983,12 +2014,14 @@
         el("p", { class: "hint" }, `Until ${n.day === n.days ? "tonight" : dayText(n.last_on)}, ${boughtText(n)} so far.`));
     }
 
-    /** What not buying a request puts toward what I'm saving for, if it's
-     *  mine, and what both of us are, as "$180 toward A trip"; null without a
-     *  goal, or when it is the goal. */
+    /** What not buying a request puts toward what I'm saving for, if I'd pay
+     *  for it, and all of it toward what both of us are, as "$180 toward A
+     *  trip"; null without a goal, or when it is the goal. */
     function toward(r) {
-      const goals = [r.goal, r.shared_goal].filter((g) => g && !sameThing([g], r.title)).map((g) => g.title);
-      return goals.length ? `${dollars(yearCents(r.price_cents, r.every))} toward ${goals.join(" and ")}` : null;
+      const cents = yearCents(r.price_cents, r.every);
+      const puts = [[r.goal, partOf(r, cents, r.mine)], [r.shared_goal, cents]].filter(([g, part]) => g && part && !sameThing([g], r.title));
+      if (puts.length === 2 && puts[0][1] === cents) return `${dollars(cents)} toward ${puts.map(([g]) => g.title).join(" and ")}`;
+      return puts.map(([g, part]) => `${dollars(part)} toward ${g.title}`).join(" and ") || null;
     }
 
     /** That, as a line on its card. */
@@ -2017,9 +2050,15 @@
       return `${r.paid_cents || r.unasked ? "next paid" : "free until"} ${dayText(r.renews_on)}`;
     }
 
-    /** Subscriptions as a group, with what they cost together (NOD-58). */
-    function subsGroup(title, subs) {
-      return group(title, subs.length ? yearText(subs) : null, subs.map((r) => tag(r, nextPaid(r))));
+    /** Subscriptions as a group, mine or with `theirs` my partner's, with what
+     *  they cost that one of us together (NOD-58): their part of one that is
+     *  split. */
+    function subsGroup(title, subs, theirs = false) {
+      const part = (r) => partOf(r, r.renew_cents, Boolean(r.mine) !== theirs);
+      const year = subs.reduce((t, r) => t + yearCents(part(r), r.every), 0);
+      // whose part it says is enough to tell that it's split
+      return group(title, subs.length ? perText(year, "year") : null, subs.map((r) => tag({ ...r, own_share: null }, nextPaid(r)
+        + (r.own_share ? `, ${dollars(part(r))} of it ${theirs ? `${partnerName()}'s` : "yours"}` : ""))));
     }
 
     /** Whether my request has waited long enough to nudge (NOD-44). */
@@ -2102,7 +2141,8 @@
         setup,
         // the one with a deadline first
         keepingIt(d.returns_due || []),
-        stillUsing(subs),
+        // one my partner asked for is theirs to look after (NOD-99)
+        stillUsing(subs.filter((r) => r.mine)),
         worth,
         // absent from a server a deploy hasn't reached yet
         worth.length ? null : howOften(d.use_due || []),
@@ -2213,7 +2253,21 @@
 
     /** The subscription that ends if this request is bought (NOD-55). */
     function insteadOf(r) {
-      return r.instead_of ? el("p", { class: "sub" }, `instead of ${perText(r.instead_of.cents, r.instead_of.every)} now, which ends when this starts`) : null;
+      const { cents, every, own_share: own } = r.instead_of || {};
+      return r.instead_of ? el("p", { class: "sub" }, `instead of ${perText(cents, every)}${own ? ` split ${shareText(own)}` : ""} now, which ends when this starts`) : null;
+    }
+
+    /** A split as the parts of who asked and of the other one: "30/70". */
+    function shareText(own) {
+      return `${own}/${100 - own}`;
+    }
+
+    /** [`withThis`] for request `r` at `cents`: where whoever asked stands, and
+     *  for one that I pay a part of, where I do, from `mine`, my own
+     *  `allowance` and `buys`. */
+    function standings(r, allowance, buys, mine) {
+      return [withThis(r.mine ? "" : r.requester, allowance, buys, partOf(r, r.price_cents), r),
+        !r.mine && r.own_share ? withThis("", mine.allowance, mine.buys, partOf(r, r.price_cents, false)) : null];
     }
 
     function sub(r, who) {
@@ -2441,11 +2495,12 @@
     }
 
     /** `buy it for X` on a partner's request and its drawer, null for a
-     *  subscription (NOD-59) and for a gift to me (NOD-94). I pay, so the
+     *  subscription (NOD-59), for a gift to me (NOD-94), and for what the two
+     *  of us split (NOD-99). I pay, so the
      *  drawer says what it makes of `mine`, my own `allowance` and
      *  `buys`. */
     function buyForControls(r, wrap, after, mine, small) {
-      if (r.every || r.hidden_until) return null;
+      if (r.every || r.hidden_until || r.own_share) return null;
       const p = r.requester;
       const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents) });
       const day = boughtDay(r);
@@ -2603,9 +2658,9 @@
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents, r.every),
         el("h2", { class: "name" }, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), giftUntil(r), offerLine(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
-        shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
-        towardLine({ ...r, shared_goal: mine.shared_goal }), decisionControls(r, wrap, () => render(), mine)));
+        sub(r), splitLine(r), giftUntil(r), offerLine(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
+        shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), standings(r, allowance, buys, mine),
+        towardLine({ ...r, goal: r.own_share ? mine.goal : null, shared_goal: mine.shared_goal }), decisionControls(r, wrap, () => render(), mine)));
       return wrap;
     }
 
@@ -2617,7 +2672,7 @@
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title, { class: "cover" })),
-          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes", howMany(r), offerMeta(r)),
+          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes", howMany(r), splitMeta(r), offerMeta(r)),
           price(r.price_cents, "price", r.every), giftLine(r, () => render()) || "", coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
@@ -2645,7 +2700,7 @@
         group(`${p} is sleeping on`, null, sleeping),
         // some by whoever was here before (NOD-76)
         group((d.decided || []).some((r) => r.decided_by && !r.decided_by.mine) ? "Decided" : "You decided", "open one to change your mind", decided),
-        subsGroup(`${p}'s subscriptions`, d.partner_subs || []));
+        subsGroup(`${p}'s subscriptions`, d.partner_subs || [], true));
     }
 
     // -----------------------------------------------------------------------
@@ -2849,6 +2904,40 @@
       };
     }
 
+    /** Who pays for it, me or both of us, and then what my part is (NOD-99),
+     *  starting from what was picked in `start`, or for `r` how it is split.
+     *  `cents` says what it costs now, or null. */
+    function splitFields(start, r, cents) {
+      const p = partnerName();
+      const was = r ? (forBoth(r) ? r.own_share : null) : start.payer === "both" ? start.own || "50" : null;
+      const payer = seg("Who pays for it?", "payer", [["me", "just me"], ["both", "both of us"]], was === null ? "me" : "both");
+      const own = input({ name: "own", inputmode: "numeric", maxlength: "3", value: String(was === null ? 50 : was) });
+      const ownField = field("Your part", el("span", { class: "pct-in" }, own), " ");
+      const node = el("div", { class: "split-fields" }, payer, ownField);
+      const on = () => picked(node, "payer") === "both";
+      // a whole percent that leaves some of it for the other one
+      const pct = () => (/^0*[1-9]\d?$/.test(own.value.trim()) ? Number(own.value) : null);
+      return {
+        node,
+        on,
+        /** My part of the price, or all of it. */
+        mine: (all) => (on() && pct() ? partOf({ own_share: pct() }, all) : all),
+        arrange: () => {
+          ownField.hidden = !on();
+          const [all, part] = [cents(), pct()];
+          ownField.querySelector("small").textContent = `${all && part ? `${dollars(partOf({ own_share: part }, all))} for you and ${dollars(partOf({ own_share: part }, all, false))} for ${p}` : `${p} pays the rest`}. Each part counts as that person's own spending.`;
+        },
+        /** Back to paying for it alone. */
+        off: () => {
+          for (const c of payer.querySelectorAll("input")) c.checked = c.value === "me";
+        },
+        kept: () => (on() ? { payer: "both", own: own.value } : {}),
+        missing: () => (on() && !pct() ? ["Type your part as a whole percent, from 1 to 99.", own] : null),
+        /** What to send: nothing on a new ask of my own. */
+        sent: () => (on() ? { own_share: pct() } : r ? { own_share: 100 } : {}),
+      };
+    }
+
     /** The form for a new ask, starting from `start`'s fields if any; for
      *  editing request `r`; or, with `again`, for asking again from it
      *  (NOD-16), at `cents` if that's known. `rr` is the answer of `/rules`: my rules, and where I stand
@@ -2871,12 +2960,16 @@
       // the one of the things I want it's for, if any (NOD-65)
       const want = r ? "" : from.want || "";
       const gift = giftFields(from, r, editing);
+      // not from a server a deploy hasn't reached yet, nor without a partner
+      const split = rr.can_split ? splitFields(from, r, () => parseDollars(priceBox.value)) : null;
+      const shared = () => Boolean(split) && !gift.on() && split.on();
       // what becomes of something that needs no approval (NOD-96), as it was
       // picked; a gift isn't logged, as the partner sees small buys
       let way = from.approval || (!again ? "log" : r.auto_approved ? "auto" : "partner");
       const wayNow = () => (gift.on() && way === "log" ? "auto" : way);
       const yearly = () => yearCents(parseDollars(priceBox.value), every());
-      const isSmall = () => !editing && parseDollars(priceBox.value) !== null && yearly() <= rules.ask_over_cents;
+      // what the partner pays a part of is theirs to approve
+      const isSmall = () => !editing && !shared() && parseDollars(priceBox.value) !== null && yearly() <= rules.ask_over_cents;
       const atOnce = () => isSmall() && wayNow() === "auto";
       // what makes one think it over isn't asked of a gift, of what was one,
       // or of what is approved right away
@@ -2953,9 +3046,14 @@
         full.hidden = logs;
         small.hidden = !logs;
         gift.arrange();
+        gift.node.hidden = shared();
+        if (split) {
+          split.arrange();
+          split.node.hidden = secret;
+        }
         pays.hidden = secret;
         // for a small one, logging it is among the ways
-        if (had) had.parentNode.hidden = items.many() || (isSmall() && !secret);
+        if (had) had.parentNode.hidden = items.many() || shared() || (isSmall() && !secret);
         if (ways) {
           ways.hidden = !isSmall();
           for (const c of ways.querySelectorAll("input")) {
@@ -2971,7 +3069,7 @@
         const category = picked(f, "category");
         // both are absent from a server a deploy hasn't reached yet
         const before = (all) => (logs || secret ? null : (all || {})[category]);
-        month.replaceChildren(...[cents === null ? null : withThis("", ...countsOn(logs && smallDay.value, rr.allowance, rr.buys), cents,
+        month.replaceChildren(...[cents === null ? null : withThis("", ...countsOn(logs && smallDay.value, rr.allowance, rr.buys), shared() ? split.mine(cents) : cents,
           { category, rated: before(rr.rated), uses: before(rr.uses), asking: !logs && !atOnce() })].filter(Boolean));
         const under = [el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`)];
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
@@ -2989,7 +3087,7 @@
               : " doesn't need asking. Log it so it counts toward your spending.");
         } else {
           const hours = waitHours(rules, yearly());
-          const comes = yearly() <= rules.ask_over_cents ? [...under, ` doesn't need asking, but ${editing ? `you asked, so ${p} decides` : "you can"}. `]
+          const comes = shared() && yearly() <= rules.ask_over_cents ? [`${p} pays a part of it, so ${p} decides. `] : yearly() <= rules.ask_over_cents ? [...under, ` doesn't need asking, but ${editing ? `you asked, so ${p} decides` : "you can"}. `]
             : every() === "month" ? [el("b", {}, perText(yearly(), "year")), ". "] : [];
           const over = holds(hours) ? Date.parse(noBuy.ends_at) : (editing ? Date.parse(r.asked_at) : now()) + hours * HOUR;
           const late = tooLate(over);
@@ -3020,7 +3118,7 @@
       const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces", "offer_ends"]), items: items.kept(),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
         // once is where it starts, so nothing to keep
-        pays: every() ? picked(f, "pays") : "", want, ...(gift.on() ? gift.kept() : {}),
+        pays: every() ? picked(f, "pays") : "", want, ...(gift.on() ? gift.kept() : {}), ...(shared() ? split.kept() : {}),
         // nor is logging it, and it says nothing of what costs more
         approval: isSmall() && way !== "log" ? way : "" });
       // small buys logged often fill the form in, until something is typed
@@ -3035,6 +3133,7 @@
             for (const c of categories.querySelectorAll("input")) c.checked = c.value === s.category;
             for (const c of pays.querySelectorAll("input")) c.checked = c.value === "once";
             way = "log";
+            if (split) split.off();
             look();
             offer();
             update();
@@ -3067,7 +3166,7 @@
       if (had) had.addEventListener("click", keep);
       f.append(editing && r.state === "todo" ? el("p", { class: "wait none", id: "edit-tell" }, `${p} said yes to it as it is, so a change asks ${p} to decide again.`) : "",
         editing && giftUntil(r) ? giftUntil(r) : "",
-        often, items.box, titleField, before, priceField, pays, wait, ways || "", month,
+        often, items.box, titleField, before, priceField, pays, split ? split.node : "", wait, ways || "", month,
         list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "",
         had ? el("p", { class: "not-yet" }, "Already bought it?", had) : "",
         // not of something the partner has seen, or sees on my list
@@ -3077,6 +3176,7 @@
       lastDay.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
+      if (split) for (const on of ["input", "change"]) split.node.addEventListener(on, update);
       if (ways) ways.addEventListener("change", () => {
         way = picked(f, "approval");
         update();
@@ -3104,6 +3204,7 @@
         offer_ends: lastDay.value || (r ? "" : undefined),
         want: Number(want) || undefined,
         approval: isSmall() ? wayNow() : undefined,
+        ...(split && !gift.on() ? split.sent() : {}),
       });
       const group = (name) => f.elements[name][0].closest("fieldset");
       // the first answer missing: what to say, and where it goes
@@ -3120,7 +3221,7 @@
         // enter on a small price, with the questions hidden
         if (full.hidden) return logIt();
         const d = draft();
-        const problem = missing(d) || gift.missing() || (d.link === null ? ["Paste a web address, or leave the link blank.", link] : brief() ? null
+        const problem = missing(d) || gift.missing() || (shared() ? split.missing() : null) || (d.link === null ? ["Paste a web address, or leave the link blank.", link] : brief() ? null
           : !d.why.trim() ? ["Say why now.", why] : !d.use ? ["Say how often you'll use it.", group("use")]
             : !d.checked ? ["Say whether it could be used or borrowed.", group("checked")] : null);
         if (problem) return wrong(...problem);
@@ -3301,6 +3402,9 @@
           askForm(rr, { start: { ...wantFields(w), why: w.note || "", want } }));
       }
       const shared = sharedAsk(route.params);
+      // what both of us saved for begins as for both (NOD-98)
+      const own = route.params.get("split");
+      if (shared && own) Object.assign(shared, { payer: "both", own });
       const draft = shared ? null : readDraft();
       const over = el("button", { class: "link-btn", type: "button" }, "start over");
       over.addEventListener("click", () => {
@@ -3349,6 +3453,7 @@
       if (field === "every") return Object.keys(PAYS).find((k) => PAYS[k] === (value || null));
       if (field === "title") return `"${value}"`;
       if (field === "offer_ends") return value ? dayText(value) : "none";
+      if (field === "own_share") return value ? shareText(value) : "none";
       return field === "checked" ? CHECKED_TEXT[value] || value : value;
     }
 
@@ -3361,7 +3466,7 @@
       const hidden = d.hidden_until ? `, hidden until ${dayText(d.hidden_until)}` : "";
       switch (e.kind) {
         case "asked":
-          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.no_buy_until ? `on a no-buy until ${dayText(d.no_buy_until)}` : d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}${hidden}`];
+          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.own_share ? `split ${shareText(d.own_share)}, ` : ""}${d.no_buy_until ? `on a no-buy until ${dayText(d.no_buy_until)}` : d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}${hidden}`];
         case "edited": {
           const changes = d.changes || [];
           const parts = changes.map((c) => {
@@ -3459,6 +3564,8 @@
           return [`${who} took the rating back`];
         case "used":
           return [usedText(who, d.used) + expectedText(d.used, d.expected)];
+        case "unsplit":
+          return [`Not split anymore, as ${d.with} left`];
         case "unsaid":
           return [`${who} took back how often ${who === "You" ? "you" : "they"} use it`];
         default:
@@ -3555,7 +3662,7 @@
         });
         onEnter(cost, fix);
         fixing = el("div", { class: "drawer", hidden: true, "data-drawer": "correct" },
-          field("What it cost", el("span", { class: "price-in" }, cost)), on ? field("Bought on", on) : null, fix);
+          field("What it cost", el("span", { class: "price-in" }, cost), wholeHint(r)), on ? field("Bought on", on) : null, fix);
         extras.append(button(on ? "correct cost or day" : "correct the cost", "small", () => swap(fixing)));
         if (now() - Date.parse(r.ended_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
       };
@@ -3607,7 +3714,7 @@
           const on = r.every ? null : boughtDay(r);
           const back = r.every ? null : input({ type: "date", name: "return_by", min: dayValue(1), max: dayValue(365) });
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
-            field(r.every ? `What it costs a ${r.every}` : "What it cost", el("span", { class: "price-in" }, amount)),
+            field(r.every ? `What it costs a ${r.every}` : "What it cost", el("span", { class: "price-in" }, amount), wholeHint(r)),
             first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null,
             on ? field("Bought on", on) : null,
             back ? field("Last day to return it", back, "optional; nod asks 3 days before whether you're keeping it") : null,
@@ -3728,7 +3835,7 @@
       });
       onEnter(amount, save);
       const change = el("div", { class: "drawer", hidden: true, "data-drawer": "change" },
-        field(`What it costs a ${r.every}`, el("span", { class: "price-in" }, amount)), field("Next payment", day), problem, askNew, save);
+        field(`What it costs a ${r.every}`, el("span", { class: "price-in" }, amount), wholeHint(r)), field("Next payment", day), problem, askNew, save);
 
       // nod counts a renewal when it's due, charged or not
       const last = r.renewed && now() - Date.parse(r.renewed.at) < UNCHARGED_MS ? r.renewed : null;
@@ -3807,6 +3914,7 @@
         bigPrice(currentCents(r), r.every),
         el("h1", { class: "name" }, r.title),
         sub(r, r.mine ? null : r.requester),
+        splitLine(r),
         giftUntil(r),
         offerLine(r),
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
@@ -3824,7 +3932,7 @@
         todosPart(r, reload),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
-        open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
+        open ? standings(r, r.allowance, r.buys, { allowance: r.my_allowance, buys: r.my_buys }) : null,
         open ? towardLine(r) : null,
         worth,
         used,
@@ -4316,6 +4424,7 @@
           "See what you and your partner ask for, buy, and want, with your rules and spending.",
           "Ask for things, change or withdraw what you asked for, and comment.",
           "Have something that costs too little to need approval approved right away, or ask your partner all the same.",
+          "Ask for something for both of you, and split what it costs.",
           "Ask for a gift for your partner, who sees only the price until a day you pick.",
           "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
           "Mark what you had to do first as done.",
@@ -4863,7 +4972,7 @@
         const section = el("section", { class: "group" },
           el("h2", {}, shared ? "Together" : "Just you", el("small", {}, shared ? `${p} sees and can change it` : `${p} doesn't see it`)),
           el("p", {}, counts + (g ? `since ${dateText(g.started)}.` : "from the day you set it.")),
-          goalLine(g, { here: true }), g ? el("div", { class: "actions" }, change, remove) : null, f);
+          goalLine(g, { here: true, shared }), g ? el("div", { class: "actions" }, change, remove) : null, f);
         return section;
       };
       // absent from a server a deploy hasn't reached yet
@@ -5063,9 +5172,11 @@
       const mine = who === "me";
       const what = [d.category ? `on ${d.category}` : "", d.month ? `in ${monthText(d.month)}` : ""].filter(Boolean).join(" ");
       const title = mine ? `Spent ${what}` : `What ${partnerName()} spent ${what}`;
+      // the part of it that is theirs, of something split (NOD-99)
+      const whole = (p) => (p.of_cents ? `${mine ? "your" : "their"} part of ${dollars(p.of_cents)}` : null);
       const payment = (p) => {
         const about = [d.category ? null : p.category, dateText(p.at), p.kind === "small" ? "small buy" : p.kind === "renewal" ? "renewed" : p.sub ? "started" : p.unasked ? "without asking" : null,
-          p.for ? `for ${mine ? p.for : "you"}` : null].filter(Boolean).join(", ");
+          p.for ? `for ${mine ? p.for : "you"}` : null, whole(p)].filter(Boolean).join(", ");
         return p.kind === "small" ? smallRow({ ...p, price_cents: p.cents }, mine, about) : requestRow(p, about);
       };
       const older = el("button", { class: "btn small quiet", type: "button" }, "show older");
@@ -5080,7 +5191,7 @@
         d.count ? [el("p", { class: "unspent" }, el("b", {}, dollars(d.cents)), ` in ${d.count === 1 ? "1 payment" : d.count + " payments"}${d.month ? "" : ", in the last year"}.`),
           el("ul", { class: "smalls" }, d.payments.map(payment))] : el("p", { class: "empty" }, "Nothing spent."),
         kept.length ? el("section", { class: "group" }, el("h2", {}, "Asked for but not spent", el("small", {}, dollars(d.kept_cents))),
-          el("ul", { class: "smalls" }, kept.map((k) => requestRow(k, endedMeta({ state: k.state, ended_at: k.at }) + (k.every === "month" ? ", counted for a year" : ""))))) : null,
+          el("ul", { class: "smalls" }, kept.map((k) => requestRow(k, [endedMeta({ state: k.state, ended_at: k.at }), k.every === "month" ? "counted for a year" : null, whole(k)].filter(Boolean).join(", "))))) : null,
         d.more ? el("p", { class: "center older" }, older) : null);
     }
 

@@ -6,7 +6,7 @@ use crate::notify::{self, Note};
 use crate::requests::day_text;
 use crate::subs::{cost, Every};
 use crate::surprise::TITLES;
-use crate::sweep::{next_after, price, zone, BATCH, PEOPLE};
+use crate::sweep::{next_after, price, price_to_partner, zone, BATCH, PEOPLE};
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Row};
@@ -120,7 +120,6 @@ pub async fn sweep(
         if ends < today {
             continue;
         }
-        let price = price(row);
         let partner: Option<String> = row.get("partner");
         let requester: String = row.get("requester");
         let to_decide = row.get::<Option<i64>, _>("partner_id");
@@ -129,14 +128,18 @@ pub async fn sweep(
                 id,
                 "offer",
                 format!(
-                    "{price}. {requester} asked for it, and it waits until {}. You can skip the wait.",
+                    "{}. {requester} asked for it, and it waits until {}. You can skip the wait.",
+                    price_to_partner(row),
                     day_text(wait, &tz)
                 ),
             ),
             ("waiting", Some(id)) => (
                 id,
                 "offer",
-                format!("{price}. {requester} is waiting for your answer."),
+                format!(
+                    "{}. {requester} is waiting for your answer.",
+                    price_to_partner(row)
+                ),
             ),
             // to be decided on by whoever joins, and there is nobody yet
             ("cooling" | "waiting", None) => continue,
@@ -144,7 +147,8 @@ pub async fn sweep(
                 row.get("requester_id"),
                 "offer_yours",
                 format!(
-                    "{price}. {} says yes once you've done what was asked.",
+                    "{}. {} says yes once you've done what was asked.",
+                    price(row),
                     partner.as_deref().unwrap_or("Your partner")
                 ),
             ),

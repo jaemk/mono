@@ -10,7 +10,7 @@ use crate::requests::{
     self, approve, event, event_as, lock, not_now, optional, own_only, partner_only, text, Req,
     MAX_NOTE_CHARS,
 };
-use crate::subs::cost;
+use crate::split;
 use common::db::DbPool;
 use serde::Deserialize;
 use serde_json::json;
@@ -174,7 +174,7 @@ pub async fn mark(db: &DbPool, me: &Me, id: i64, m: &Mark) -> Result<()> {
 /// What follows once all of it is done: the approver is asked to check, or
 /// what they said yes to is approved.
 async fn all_done(conn: &mut PgConnection, me: &Me, r: &Req) -> Result<()> {
-    let price = cost(r.price_cents, r.every);
+    let price = split::cost(r.price_cents, r.every, r.own_share);
     let (kind, title, body) = if r.todo_check {
         (
             "done",

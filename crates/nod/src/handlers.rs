@@ -984,6 +984,7 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: Browser) -> Resu
         "no_buy": no_buy::load(&mut conn, &me, me.id()).await?,
         "categories": categories::both(&mut conn, &me).await?,
         "max_items": items::MAX_ITEMS,
+        "can_split": me.partner.is_some(),
     });
     Ok((jar, Json(body)).into_response())
 }

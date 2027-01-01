@@ -120,7 +120,8 @@ pub fn near(me: &Me, until: Date) -> Result<bool> {
 }
 
 /// Refuse a gift that couldn't be one: there is nobody to give it to, it is a
-/// subscription, or the partner has seen it on the list of wants.
+/// subscription, the partner has seen it on the list of wants, or they pay a
+/// part of it (NOD-99).
 pub fn check(me: &Me, d: &Clean, want: Option<i64>) -> Result<()> {
     if d.hidden_until.is_none() {
         return Ok(());
@@ -134,6 +135,11 @@ pub fn check(me: &Me, d: &Clean, want: Option<i64>) -> Result<()> {
     if want.is_some() {
         return Err(ApiError::invalid(
             "your partner can see what's on your list, so it can't be a surprise",
+        ));
+    }
+    if d.own_share.is_some() {
+        return Err(ApiError::invalid(
+            "what your partner pays a part of can't be a surprise",
         ));
     }
     Ok(())
@@ -316,6 +322,7 @@ mod tests {
             items: vec![],
             offer_ends: "2027-01-02".parse().ok(),
             hidden_until: None,
+            own_share: None,
         }
     }
 
@@ -353,6 +360,7 @@ mod tests {
                     items: vec![],
                     offer_ends: gift.offer_ends,
                     hidden_until: gift.hidden_until,
+                    own_share: None,
                 }
             );
             // the names are those of a request's json, and blanks null as there

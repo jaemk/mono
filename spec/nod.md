@@ -1,7 +1,7 @@
 # Nod
 
 Purchase approval for two people at `/nod`, and at the root of its own host (NOD-73). Each partner asks the other before buying something
-for themselves, and each sets the rules the other asks under: the amount that needs asking, how
+for themselves, or for both, and each sets the rules the other asks under: the amount that needs asking, how
 long a request waits before it can be approved, and a monthly allowance. Requests carry a reason,
 wait out a cooling-off period, and end bought, returned, refused, withdrawn, or expired; what was asked for
 but not spent is counted.
@@ -178,7 +178,7 @@ with its username, password, email address, sessions, and devices, goes with the
 Everything of theirs is deleted at once: their username, which is free again, password, email address, sessions,
 devices, agents, notifications, rules, goal, wants, no-buys, and small buys, what the two of them were saving for
 together (NOD-98), and what they asked for with its history and comments. A purchase their partner made for them (NOD-59) becomes a small buy of the partner's, who paid
-for it. Any link they made stops working.
+for it, and so does what the partner paid of what the two of them split (NOD-99). Any link they made stops working.
 
 Their partner is told (NOD-27) and keeps what is theirs: what they asked for, with what the other said and
 decided on it, under the name the other had, and what the other bought for them. Gift marks (NOD-25) on it are
@@ -264,7 +264,8 @@ A request has a title (1-120 characters), price, how often it is paid (NOD-54), 
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
 borrowed (yes, no, didn't check). The category is one of the requester's own (NOD-85). It can be for a few
-things at once (NOD-84), say the last day of an offer (NOD-93), and be a gift that the partner doesn't know of yet (NOD-94).
+things at once (NOD-84), be for both of them, who split what it costs (NOD-99), say the last day of an offer (NOD-93),
+and be a gift that the partner doesn't know of yet (NOD-94).
 One at or under `ask over` says who approves it (NOD-96). The ask form adds the `https://` to a web address typed
 without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
 The very same ask sent again within 5 minutes, while the first is still cooling or waiting, or approved
@@ -315,6 +316,7 @@ be such a gift, as the partner would see them or be told of each payment:
 
 - a subscription (NOD-54)
 - something from the list of things they want (NOD-65)
+- something the partner pays a part of (NOD-99)
 - a small buy (NOD-20), as the partner sees what is logged. The form offers to have a gift at or under `ask over`
   approved right away (NOD-96) or to ask the partner, and the one for what was bought without asking (NOD-91) says
   to log it once it's given
@@ -383,7 +385,8 @@ whoever asks picks who approves it. The ask form has the choice once the price i
 
 - `log it as bought`: a small buy (NOD-20), which is no request. It isn't offered for a gift (NOD-94)
 - `approve it right away`: the request is approved for its price as it is asked, without a wait, also during a no-buy
-- `ask <partner>`: the request is like any other, with the wait its price gets (NOD-11)
+- `ask <partner>`: the request is like any other, with the wait its price gets (NOD-11), and the only way to ask for
+  what the partner pays a part of (NOD-99)
 
 The first one offered is picked for a new ask, and for something asked again the one it was asked with before. Asked
 again after a no or a `not now`, it can't be approved right away, as it is the partner's to decide.
@@ -400,6 +403,31 @@ approved.
 It can be bought for anything up to `ask over`, or up to what it was asked for at if the rule was lowered since. At more
 than that it can't be marked bought or sent back (NOD-18); it is asked for again at the new price, which its page offers,
 and the partner decides. When it is corrected to more than that after it was bought (NOD-89), the partner is notified.
+
+### NOD-99
+A request can be for both of them, who split what it costs. Whoever asks pays a whole percent of it, from 1 to 99,
+half unless they type another, and their partner pays the rest. The price is of all of it, and the wait (NOD-11), a yes
+(NOD-17), and the price slack (NOD-18) go by that. Some of the money is the partner's, so they approve it however little it
+costs, and it can't be approved right away (NOD-96).
+
+Each one's part is what counts for them: toward their allowance (NOD-22), in the stats (NOD-36, NOD-90), the recap
+(NOD-50), and a no-buy (NOD-74), as money not spent (NOD-23), toward what each saves for alone (NOD-62), and in what they
+download (NOD-78). It counts as one purchase for each (NOD-39). Toward the shared goal (NOD-98) all of it counts. Parts are in
+whole cents that add up to the price, with half a cent going to whoever asked.
+
+What each pays is shown where the request is, and a notification that says its price to the partner says how much
+of it is theirs. The card to decide on and an open request's page show what it would make of the allowance and
+purchase limit of both. An edit (NOD-15) can change the split or end it, and one that doesn't say leaves it, as does asking
+again (NOD-16).
+
+Whoever asked marks it bought, corrects it (NOD-89), and returns it (NOD-46), at the whole price, whoever paid at the shop, so
+the partner can't buy it for them (NOD-59). They are also who is asked about it afterwards (NOD-24, NOD-97). A
+subscription that is split is listed with those of each (NOD-58), and each of its payments counts for both, but whoever
+asked for it changes and cancels it. What was not asked for can't be split: a small buy (NOD-20), something recorded (NOD-91), or a
+subscription added (NOD-92).
+
+When one of them leaves (NOD-76), what the other had asked for and not bought is theirs alone from then on, and so are
+their subscriptions, which its history says. What was paid before goes on counting at their part.
 
 ### NOD-65
 A member keeps a list of things they want without asking for them: each has a title, and optionally a
@@ -543,7 +571,7 @@ asked "worth it?" (NOD-24). For it, unmarking and returning (NOD-46) and correct
 approver's to do and not the requester's; unmarked, the request goes back to the state it was in. It
 is in the history as bought by the approver for the requester; the requester's home page lists it
 for 7 days, and the approver's history page lists it apart from what they asked for. A subscription
-can't be bought for the partner.
+can't be bought for the partner, and neither can what the two of them split (NOD-99).
 
 ### NOD-47
 When a request's cooling off ends, or it comes back from later, the requester is asked whether they
@@ -604,8 +632,8 @@ until it is answered, one subscription at a time, with `yes, keep it` and `I can
 is in the history.
 
 ### NOD-58
-`mine` lists the member's subscriptions after their open requests, the next to be paid first, with
-what they cost a year together. `decide` lists the partner's the same way, last.
+`mine` lists the member's subscriptions, and those of their partner that they pay a part of (NOD-99), after their open
+requests, the next to be paid first, with what they, or the member's part of them, cost a year together. `decide` lists the partner's the same way, last.
 
 ### NOD-92
 A subscription the member already has is added without asking for it, with what it costs, however little,
@@ -659,7 +687,8 @@ all the comments when there is more than one.
 ## Allowance, purchase limit, and money not spent
 
 ### NOD-22
-With an allowance set, a month's spend is the actual price of requests the member paid for (NOD-59) that month plus the
+With an allowance set, a month's spend is the actual price of requests the member paid for (NOD-59), or their part of it
+(NOD-99), that month plus the
 small buys logged and the subscription payments (NOD-55) of that month, by the household's time zone.
 Going over the allowance is allowed; the ask form, an open request's page, and the decision card show
 spend against the allowance and what this request would make it, and the home page shows spend
@@ -669,7 +698,7 @@ part of its own, marked when it goes over. The ask form says that a request over
 can still be asked.
 
 ### NOD-39
-With a purchase limit set, the purchases in its period are the requests the member paid for (NOD-59) in it plus the small
+With a purchase limit set, the purchases in its period are the requests the member paid for (NOD-59), or a part of (NOD-99), in it plus the small
 buys logged in it. Periods are calendar ones in the household's time zone: the week from Monday,
 the month, or the year. The limit is a whole number from 1 to 1000. Like the allowance, going over
 it is allowed, and it shows in the same places: how many were made of how many, how many more are
@@ -680,7 +709,8 @@ Money not spent is the price of refused, withdrawn, and expired requests (for an
 approved amount), and what returned ones cost, in the period each ended. Requests linked by asking
 again (NOD-16) count once, by the last one in the chain: its price if it ended in one of those,
 nothing if it was bought or is still open. Parked requests count as nothing until they end, and what was bought
-without asking (NOD-91) counts as nothing when it is returned. The api calls it `kept`; the interface says
+without asking (NOD-91) counts as nothing when it is returned. Of what two would have split (NOD-99), each didn't spend
+their part. The api calls it `kept`; the interface says
 `asked for but not spent`.
 
 ### NOD-62
@@ -932,7 +962,8 @@ notifications on or off for a device:
 | `notification_settings`, `set_quiet_hours`, `set_notification_topic` | the member's quiet hours (NOD-51) and what they are notified of (NOD-88) |
 
 Amounts are in dollars. `ask_for` at or under `ask over` has to say who approves it (NOD-96), and the agent is told to ask
-the member which. A yes needs the price the member saw, and may have the request's `version`, and one
+the member which. It and `edit_request` take the percent that the member pays of what is for both (NOD-99), and the agent is told to
+give one only when the member said so. A yes needs the price the member saw, and may have the request's `version`, and one
 edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
 An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules or
@@ -999,7 +1030,7 @@ name. Each of them has its name at the top, under `back`. Without a partner, the
 ### NOD-32
 `decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link, items (NOD-84),
 category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the to-dos done for it with a `not done yet` (NOD-79), the last thing said (NOD-45), the partner's allowance and
-purchase limit with this request added, what not buying it puts toward the shared goal (NOD-98), the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them are what the partner bought without asking in the last 7 days (NOD-91), and their cooling requests,
+purchase limit with this request added, and the member's own too when they pay a part of it (NOD-99), what not buying it puts toward the shared goal (NOD-98), the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them are what the partner bought without asking in the last 7 days (NOD-91), and their cooling requests,
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
 one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
 partner's approved, todo (NOD-79, with how much is done), and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
@@ -1007,7 +1038,8 @@ that more time was asked for first and marked, with a button to give it (NOD-52)
 
 ### NOD-33
 The ask form shows, as the price is typed, the wait it will get, which may be for a no-buy to end (NOD-74), and, at or
-under `ask over`, that it doesn't need asking, with the choice of NOD-96. The button to send it says what it does: log
+under `ask over`, that it doesn't need asking, with the choice of NOD-96. It asks who pays, and for something for both it
+shows what each does as the price and the percent are typed (NOD-99). The button to send it says what it does: log
 it, approve it, or ask. Sent with an answer missing, it says
 which, marks it, and goes to it; the rules form (NOD-35) does the same with a value it can't read.
 
@@ -1052,7 +1084,7 @@ the chart. Each month and category leads to what it is made of (NOD-90).
 `/nod/spent` lists the payments that a number in the stats (NOD-36) is made of, for either member:
 those of a month (`month=2027-01`), of a category over the last 12 months (`category=tech`), or of
 both. It has each purchase, subscription payment, and small buy, newest first, with its category,
-day, and price, and what they come to. A request leads to its page. A month lists what was asked for
+day, and price, and what they come to. What was split (NOD-99) is there at the member's part of it, with the whole price. A request leads to its page. A month lists what was asked for
 in it but not spent (NOD-23) too. They are 100 at a time, with `show older` up to 2,000, while the
 total is always of all of them.
 

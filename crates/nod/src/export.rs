@@ -8,6 +8,7 @@ use crate::categories;
 use crate::error::{ApiError, Result};
 use crate::hearing::Hearing;
 use crate::rules;
+use crate::split::{other_part, own_part};
 use axum::body::Body;
 use axum::http::StatusCode;
 use common::auth::Limiter;
@@ -65,6 +66,8 @@ const LISTS: [List; 9] = [
                   'without_asking', CASE WHEN r.unasked THEN true END,
                   'auto_approved', CASE WHEN r.auto_approved THEN true END,
                   'bought_by', (SELECT name FROM members WHERE id = r.buyer_id),
+                  'split_with', (SELECT name FROM members WHERE id = r.sharer_id),
+                  'your_percent', r.own_share,
                   'return_by', r.return_by, 'renews_on', r.renews_on, 'renew_cents', r.renew_cents,
                   'cancelled_at', r.cancelled_at, 'worth_rating', r.worth_rating,
                   'worth_note', r.worth_note, 'used', r.used, 'used_at', r.used_at,
@@ -86,16 +89,20 @@ const LISTS: [List; 9] = [
         name: "partner_requests",
         sql: "SELECT r.id, json_strip_nulls(json_build_object(
                   'id', r.id, 'title', r.title, 'state', r.state,
-                  'bought_at', CASE WHEN r.buyer_id = $1 THEN r.bought_at END,
-                  'actual_cents', CASE WHEN r.buyer_id = $1 THEN r.actual_cents END,
+                  'bought_at', CASE WHEN $1 IN (r.buyer_id, r.sharer_id) THEN r.bought_at END,
+                  'actual_cents', CASE WHEN $1 IN (r.buyer_id, r.sharer_id) THEN r.actual_cents END,
+                  'your_percent', CASE WHEN r.sharer_id = $1 THEN 100 - r.own_share END,
+                  'payments', CASE WHEN r.sharer_id = $1 THEN (
+                      SELECT json_agg(json_build_object('cents', p.cents, 'at', p.at) ORDER BY p.at, p.id)
+                      FROM renewals p WHERE p.request_id = r.id AND NOT p.voided) END,
                   'you', (SELECT json_agg(json_build_object('at', e.at, 'agent', e.agent,
                           'what', e.kind, 'data', nullif(e.data, '{}')) ORDER BY e.id)
                       FROM request_events e WHERE e.request_id = r.id AND e.member_id = $1)))::text
               FROM requests r
               WHERE r.household_id = (SELECT household_id FROM members WHERE id = $1)
                   AND r.requester_id <> $1 AND r.id > $2
-                  AND EXISTS (SELECT 1 FROM request_events e
-                      WHERE e.request_id = r.id AND e.member_id = $1)
+                  AND (r.sharer_id = $1 OR EXISTS (SELECT 1 FROM request_events e
+                      WHERE e.request_id = r.id AND e.member_id = $1))
               ORDER BY r.id LIMIT $3",
         rows: 10,
     },
@@ -267,26 +274,44 @@ const CSV_ROWS: i64 = 500;
 /// What `$1` paid, the same payments that the stats count (NOD-36), after the
 /// one at `$2` that is `$4` of kind `$3`. A subscription they already had
 /// (NOD-92) has only the payments since. What a gift is (NOD-94) is there, as
-/// only who asked for one pays for it.
-const PAID: &str = "SELECT x.at, x.kind, x.id, x.title, x.category, x.cents, x.who FROM (
-        SELECT r.bought_at AS at,
-            CASE WHEN r.unasked THEN 'bought without asking' ELSE 'bought' END AS kind, r.id,
+/// only who asked for one pays for it. What is split is there at their part of
+/// it (NOD-99).
+const PAID: &str = concat!(
+    "SELECT x.at, x.kind, x.id, x.title, x.category, x.cents, x.who FROM (
+        SELECT r.bought_at AS at, CASE WHEN r.unasked THEN 'bought without asking'
+                WHEN r.own_share IS NOT NULL THEN 'bought together' ELSE 'bought' END AS kind, r.id,
             coalesce(r.hidden->>'title', r.title) AS title,
-            coalesce(r.hidden->>'category', r.category) AS category, r.actual_cents AS cents,
+            coalesce(r.hidden->>'category', r.category) AS category, ",
+    own_part!("r", "r.actual_cents"),
+    " AS cents,
             CASE WHEN r.requester_id <> $1 THEN (SELECT name FROM members WHERE id = r.requester_id) END AS who
         FROM requests r
         WHERE r.household_id = $5 AND coalesce(r.buyer_id, r.requester_id) = $1 AND r.state = 'bought'
             AND NOT (r.unasked AND r.every IS NOT NULL)
         UNION ALL
-        SELECT p.at, 'subscription payment', p.id, r.title, r.category, p.cents, NULL
+        SELECT r.bought_at, 'bought together', r.id, r.title, r.category, ",
+    other_part!("r", "r.actual_cents"),
+    ", NULL
+        FROM requests r WHERE r.sharer_id = $1 AND r.state = 'bought'
+        UNION ALL
+        SELECT p.at, 'subscription payment', p.id, r.title, r.category, ",
+    own_part!("r", "p.cents"),
+    ", NULL
         FROM renewals p JOIN requests r ON r.id = p.request_id
         WHERE r.requester_id = $1 AND r.state = 'bought' AND NOT p.voided
+        UNION ALL
+        SELECT p.at, 'subscription payment', p.id, r.title, r.category, ",
+    other_part!("r", "p.cents"),
+    ", NULL
+        FROM renewals p JOIN requests r ON r.id = p.request_id
+        WHERE r.sharer_id = $1 AND r.state = 'bought' AND NOT p.voided
         UNION ALL
         SELECT s.at, 'small buy', s.id, s.title, s.category, s.price_cents, NULL
         FROM small_buys s WHERE s.member_id = $1
     ) x
     WHERE $2::timestamptz IS NULL OR (x.at, x.kind, x.id) > ($2, $3, $4)
-    ORDER BY x.at, x.kind, x.id LIMIT $6";
+    ORDER BY x.at, x.kind, x.id LIMIT $6"
+);
 
 /// The payment a csv got to.
 #[derive(Clone)]
