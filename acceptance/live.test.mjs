@@ -893,6 +893,9 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");
   await c.json("GET", "/nod/api/wants", {}, 401);
   await c.json("POST", "/nod/api/requests", { json: { title: "Acceptance", price_cents: 100, category: "other", why: "", use: "", checked: "", approval: "auto" } }, 401);
+  // something for both, whose cost they split
+  await nodPage(c, "/nod/ask?title=a%20couch&split=50", "nod ask page for both");
+  await c.json("POST", "/nod/api/requests", { json: { title: "Acceptance", price_cents: 100, category: "other", why: "", use: "", checked: "", own_share: 50 } }, 401);
   await nodPage(c, "/nod/no-buy", "nod no-buy page");
   await c.json("GET", "/nod/api/no-buy", {}, 401);
   // what a number in the stats is made of, and putting right what was paid

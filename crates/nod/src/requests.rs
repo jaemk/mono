@@ -15,6 +15,7 @@ use crate::offers;
 use crate::purchases;
 use crate::returns;
 use crate::rules::{self, Rules};
+use crate::split;
 use crate::subs::{self, cost, per, year_cents, Every};
 use crate::surprise;
 use crate::todos;
@@ -88,6 +89,11 @@ pub struct Draft {
     /// costs more is the partner's to approve.
     #[serde(default)]
     pub approval: Option<String>,
+    /// The percent of it that whoever asks pays when it's for both of them,
+    /// who split what it costs (NOD-99): 1 to 99, or 100 for what is theirs
+    /// alone. Without it an edit leaves that as it is.
+    #[serde(default)]
+    pub own_share: Option<i32>,
 }
 
 /// Who approves something that needs no approval (NOD-96).
@@ -114,6 +120,8 @@ pub struct Clean {
     pub items: Vec<Item>,
     pub offer_ends: Option<Date>,
     pub hidden_until: Option<Date>,
+    /// The percent of it they pay, when it's split with their partner.
+    pub own_share: Option<i32>,
 }
 
 impl Clean {
@@ -234,12 +242,14 @@ impl Draft {
             items: items::clean(self.items.as_deref().unwrap_or_default())?,
             offer_ends: offers::read(self.offer_ends.as_deref())?,
             hidden_until: None,
+            own_share: split::read(self.own_share)?,
         })
     }
 
     /// [`Draft::clean`] for a change to `me`'s request `r`, whose category will
-    /// do, and whose items and offer it keeps when it doesn't say. A gift the
-    /// partner doesn't know of stays one, until another day if it says so.
+    /// do, and whose items, offer, and split it keeps when it doesn't say. A
+    /// gift the partner doesn't know of stays one, until another day if it says
+    /// so.
     async fn clean_from(&self, conn: &mut PgConnection, me: &Me, r: &Req) -> Result<Clean> {
         // one whose day came has no answers to what gifts aren't asked, but the
         // partner has them when asked for what was approved without them
@@ -258,6 +268,9 @@ impl Draft {
         }
         if self.offer_ends.is_none() {
             d.offer_ends = r.offer_ends;
+        }
+        if self.own_share.is_none() {
+            d.own_share = r.own_share;
         }
         offers::check(d.offer_ends, r.offer_ends, subs::today(me))?;
         surprise::check(me, &d, None)?;
@@ -328,7 +341,9 @@ pub(crate) use parked_until;
 /// `decided_by` is who said yes or no last. `todos` is what had to be done
 /// first, or null, and `todo_check` whether the approver checks it (NOD-79).
 /// `version` is another one after each edit, for a yes to say what it is to
-/// (NOD-17).
+/// (NOD-17). `own_share` is the percent of it that the requester pays when it's
+/// for both, and `sharer` who pays the rest (NOD-99); every amount is of all of
+/// it.
 pub const REQUEST_JSON: &str = concat!(
     "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
@@ -398,6 +413,8 @@ pub const REQUEST_JSON: &str = concat!(
     'auto_approved', CASE WHEN r.auto_approved THEN true END,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
+    'own_share', r.own_share, 'sharer_id', r.sharer_id,
+    'sharer', (SELECT name FROM members WHERE id = r.sharer_id),
     'todos', (SELECT jsonb_agg(jsonb_build_object('id', t.id, 'what', t.what,
         'done', t.done_at IS NOT NULL) ORDER BY t.id) FROM todos t WHERE t.request_id = r.id),
     'todo_check', r.todo_check,
@@ -412,7 +429,8 @@ pub const REQUEST_JSON: &str = concat!(
     ")
         FROM requests p WHERE p.id = r.prior_id),
     'instead_of', (
-        SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every) FROM requests o
+        SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every,
+            'own_share', o.own_share) FROM requests o
         WHERE o.id = r.prior_id AND o.state = 'bought' AND o.every IS NOT NULL
             AND o.cancelled_at IS NULL))
     || CASE WHEN r.hidden IS NULL THEN '{}'::jsonb
@@ -467,6 +485,9 @@ pub struct Req {
     /// Approved as it was asked for, at a price that needs no approval
     /// (NOD-96).
     pub auto_approved: bool,
+    /// The percent of it that the requester pays when it's split with who is
+    /// their partner now (NOD-99).
+    pub own_share: Option<i32>,
 }
 
 impl Req {
@@ -484,6 +505,7 @@ impl Req {
             items: self.items.clone(),
             offer_ends: self.offer_ends,
             hidden_until: self.hidden_until,
+            own_share: self.own_share,
         }
     }
 
@@ -546,6 +568,8 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         row.get::<Option<jiff_sqlx::Date>, _>(column)
             .map(|d| d.to_jiff())
     };
+    let sharer: Option<i64> = row.get("sharer_id");
+    let partner = me.partner.as_ref().map(|p| p.id);
     let shown = Clean {
         title: row.get("title"),
         price_cents: row.get("price_cents"),
@@ -561,6 +585,9 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         items: items::from_stored(row.get("items"))?,
         offer_ends: day("offer_ends"),
         hidden_until: day("hidden_until"),
+        own_share: row
+            .get::<Option<i32>, _>("own_share")
+            .filter(|_| sharer == Some(me.id()) || (sharer.is_some() && sharer == partner)),
     };
     let d = surprise::whole(shown, row.get("hidden"))?;
     Ok(Req {
@@ -591,6 +618,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         todo_check: row.get("todo_check"),
         unasked: row.get("unasked"),
         auto_approved: row.get("auto_approved"),
+        own_share: d.own_share,
     })
 }
 
@@ -643,8 +671,17 @@ pub fn buyer_only(r: &Req, me: &Me) -> Result<()> {
 
 /// Whether `d` is approved right away, which whoever asks for it picks if it
 /// costs no more than needs approval (NOD-96): `400 small` if they don't say, and
-/// `400 over` for what their partner has to approve.
+/// `400 over` for what their partner has to approve. What the partner pays a
+/// part of is theirs to approve whatever it costs (NOD-99).
 fn approved_at_once(d: &Clean, rules: &Rules, approval: Option<Approval>) -> Result<bool> {
+    if d.own_share.is_some() {
+        if approval == Some(Approval::Auto) {
+            return Err(ApiError::invalid(
+                "your partner pays a part of it, so they have to approve it",
+            ));
+        }
+        return Ok(false);
+    }
     let over = dollars(rules.ask_over_cents);
     let refuse = |code, message| Err(ApiError::new(StatusCode::BAD_REQUEST, code, message));
     match (d.year_cents() <= rules.ask_over_cents, approval) {
@@ -818,6 +855,11 @@ pub async fn room_today(conn: &mut PgConnection, me: &Me) -> Result<()> {
     Ok(())
 }
 
+/// The id of who pays the rest of `d`, which `me` asks for.
+fn sharer(me: &Me, d: &Clean) -> Option<i64> {
+    d.own_share.and(me.partner.as_ref()).map(|p| p.id)
+}
+
 /// Insert a request from `me` with the cooling off that `rules` have for it, or
 /// until the no-buy that holds it is over (NOD-74), returning its id. One
 /// that is approved `at_once` has neither (NOD-96). A gift mark on `prior`
@@ -859,12 +901,13 @@ async fn insert(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
              prior_id, every, items, offer_ends, hidden, hidden_until, hidden_told,
-             worth_dismissed, worth_notified, used_dismissed, used_notified, auto_approved, gift)
+             worth_dismissed, worth_notified, used_dismissed, used_notified, auto_approved, gift,
+             own_share, sharer_id)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
              greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15, $16,
              $17, $18, $19, $17 IS NOT NULL, $17 IS NOT NULL, $17 IS NOT NULL, $17 IS NOT NULL, $20,
-             coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
+             coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false), $21, $22
          FROM (SELECT now() + make_interval(hours => $11) AS own) w
          RETURNING id, state, own_decide_after IS NOT NULL AS held",
     )
@@ -888,6 +931,8 @@ async fn insert(
     .bind(d.hidden_until.map(|d| d.to_sqlx()))
     .bind(told)
     .bind(at_once)
+    .bind(d.own_share)
+    .bind(sharer(me, d))
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -905,7 +950,7 @@ async fn insert(
         "asked",
         json!({ "price_cents": d.price_cents, "every": d.every, "wait_hours": wait_hours,
                 "no_buy_until": hold.filter(|_| held).map(|h| h.last_on), "again_from": prior,
-                "hidden_until": d.hidden_until }),
+                "hidden_until": d.hidden_until, "own_share": d.own_share }),
     )
     .await?;
     if at_once {
@@ -916,7 +961,7 @@ async fn insert(
         event(conn, id, Some(me), "auto_approved", data).await?;
     } else if row.get::<String, _>("state") == "waiting" {
         let partner = me.partner()?;
-        let price = cost(d.price_cents, d.every);
+        let price = split::cost(d.price_cents, d.every, d.own_share);
         let body = offers::with_end(conn, id, &me.time_zone(), price).await?;
         let note = waiting_note(partner.id, &me.member.name, id, d.said(), body);
         notify::add(conn, note).await?;
@@ -948,6 +993,7 @@ async fn just_asked(
              AND every IS NOT DISTINCT FROM $11 AND items IS NOT DISTINCT FROM $12
              AND offer_ends IS NOT DISTINCT FROM $13
              AND hidden IS NOT DISTINCT FROM $14 AND hidden_until IS NOT DISTINCT FROM $15
+             AND own_share IS NOT DISTINCT FROM $17
          ORDER BY id DESC LIMIT 1",
     )
     .bind(me.id())
@@ -966,6 +1012,7 @@ async fn just_asked(
     .bind(hidden)
     .bind(d.hidden_until.map(|d| d.to_sqlx()))
     .bind(at_once)
+    .bind(d.own_share)
     .fetch_optional(&mut *conn)
     .await?)
 }
@@ -983,6 +1030,7 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> R
     surprise::check(me, &d, want)?;
     offers::check(d.offer_ends, None, subs::today(me))?;
     let mut tx = db.begin().await?;
+    accounts::both_stay(&mut tx, me).await?;
     // one at a time, so a second try waits to see the first
     accounts::take_turn(&mut tx, me).await?;
     d.category = categories::pick(&mut tx, me.id(), &d.category, None).await?;
@@ -1030,6 +1078,7 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
     field("use", json!(old.use_freq), json!(new.use_freq));
     field("checked", json!(old.checked), json!(new.checked));
     field("offer_ends", json!(old.offer_ends), json!(new.offer_ends));
+    field("own_share", json!(old.own_share), json!(new.own_share));
     if old.items != new.items {
         // the request has what they are now
         out.push(json!({ "field": "items", "from": items::were(&old.items) }));
@@ -1053,6 +1102,9 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
 /// what it was, so it goes back to be decided (NOD-79).
 pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let mut tx = db.begin().await?;
+    if split::read(draft.own_share)?.is_some() {
+        accounts::both_stay(&mut tx, me).await?;
+    }
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
@@ -1087,7 +1139,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
              replaces = $7, use_freq = $8, checked_used = $9, every = $11, items = $13,
-             offer_ends = $14, hidden = $15,
+             offer_ends = $14, hidden = $15, own_share = $16, sharer_id = $17,
              offer_told = offer_told AND offer_ends IS NOT DISTINCT FROM $14,
              decide_after = CASE WHEN $10::int IS NULL THEN decide_after
                  ELSE greatest(w.own, $12) END,
@@ -1119,6 +1171,8 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .bind(items::stored(&shown.items))
     .bind(d.offer_ends.map(|d| d.to_sqlx()))
     .bind(hidden)
+    .bind(d.own_share)
+    .bind(sharer(me, &d))
     .fetch_one(&mut *tx)
     .await?;
     if r.is(&["todo"]) {
@@ -1134,7 +1188,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .await?;
     // it waits all the same for whoever joins after a partner left (NOD-76)
     if let Some(partner) = &me.partner {
-        let price = cost(d.price_cents, d.every);
+        let price = split::cost(d.price_cents, d.every, d.own_share);
         let name = &me.member.name;
         let tz = me.time_zone();
         let note = match (r.state.as_str(), state.as_str()) {
@@ -1535,6 +1589,7 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         json!({ "from": r.state }),
     )
     .await?;
+    split::end_if_left(&mut tx, id).await?;
     let took_back = || format!("{} took back the yes to {}", me.member.name, r.own_title());
     let (title, body) = match r.state.as_str() {
         "approved" => (took_back(), "Hold off on buying it for now."),
@@ -1675,7 +1730,7 @@ pub async fn bought(db: &DbPool, me: &Me, id: i64, b: &Bought) -> Result<()> {
     )
     .await?;
     if let Some(partner) = r.told(me) {
-        let price = cost(actual, r.every);
+        let price = split::cost(actual, r.every, r.own_share);
         let mut body = if actual == approved {
             price
         } else {
@@ -1740,6 +1795,11 @@ pub async fn buy_for(
     }
     if r.hidden_until.is_some() {
         return Err(ApiError::conflict("it's a gift for you, so they buy it"));
+    }
+    if r.own_share.is_some() {
+        return Err(ApiError::conflict(
+            "it's split between you, so they mark it bought whoever pays at the shop",
+        ));
     }
     let actual = check_price(actual_cents.unwrap_or(r.price_cents), "actual price")?;
     let at = purchases::bought_at(me, &r, bought_on)?;
@@ -1828,6 +1888,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<bool> {
         return Err(too_late(&r));
     }
     event(&mut tx, id, Some(me), "not_bought", json!({})).await?;
+    split::end_if_left(&mut tx, id).await?;
     if let Some(partner) = r.told(me) {
         notify::add(
             &mut tx,
@@ -1892,7 +1953,11 @@ pub async fn ask_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .await?;
     event(&mut tx, id, Some(me), "ask_time", json!({})).await?;
     let partner = me.partner()?;
-    let price = cost(r.approved_cents.unwrap_or(r.price_cents), r.every);
+    let price = split::cost(
+        r.approved_cents.unwrap_or(r.price_cents),
+        r.every,
+        r.own_share,
+    );
     notify::add(
         &mut tx,
         Note {
@@ -1946,6 +2011,7 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     event(&mut tx, id, Some(me), "give_time", json!({ "days": days })).await?;
+    split::end_if_left(&mut tx, id).await?;
     let tz = me.time_zone();
     let body = match no_buy::stretch(&mut tx, r.requester_id, &tz, Some(id)).await? {
         Some(ends) => format!("Until {}.", day_text(ends, &tz)),
@@ -2008,7 +2074,11 @@ pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
                 kind: "returned",
                 request: Some(id),
                 title: format!("{} returned {}", me.member.name, r.title),
-                body: format!("{} back.", dollars(actual)),
+                body: format!(
+                    "{} back{}.",
+                    dollars(actual),
+                    split::yours(actual, None, r.own_share)
+                ),
             },
         )
         .await?;
@@ -2045,7 +2115,7 @@ pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     }
     event(&mut tx, id, Some(me), "nudged", json!({})).await?;
     let partner = me.partner()?;
-    let price = cost(r.price_cents, r.every);
+    let price = split::cost(r.price_cents, r.every, r.own_share);
     let body = offers::with_end(&mut tx, id, &me.time_zone(), price).await?;
     notify::add(
         &mut tx,
@@ -2096,7 +2166,7 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     )
     .await?;
     let partner = me.partner()?;
-    let body = format!("Sent back at {}.", cost(price, r.every));
+    let body = format!("Sent back at {}.", split::cost(price, r.every, r.own_share));
     let body = offers::with_end(&mut tx, id, &me.time_zone(), body).await?;
     let note = waiting_note(partner.id, &me.member.name, id, &r.title, body);
     notify::add(&mut tx, note).await?;
@@ -2112,8 +2182,8 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 /// subscription goes on until the new one is bought (NOD-55). Returns the new
 /// request's id.
 pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
-    me.partner()?;
     let mut tx = db.begin().await?;
+    accounts::both_stay(&mut tx, me).await?;
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
@@ -2314,8 +2384,9 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     if requester != me.id() {
         v["my_allowance"] = crate::summary::allowance(&mut conn, me.id(), me).await?;
         v["my_buys"] = crate::summary::buys(&mut conn, me.id(), me).await?;
-    } else {
-        // what letting it go would count toward (NOD-62)
+    }
+    // what letting it go would count toward (NOD-62), for whoever pays for it
+    if requester == me.id() || v["sharer_id"] == json!(me.id()) {
         v["goal"] = crate::goals::load(&mut conn, me).await?;
     }
     v["shared_goal"] = crate::goals::load_shared(&mut conn, me).await?;
@@ -2363,6 +2434,7 @@ mod tests {
             offer_ends: None,
             hidden_until: None,
             approval: None,
+            own_share: None,
         }
     }
 
@@ -2394,6 +2466,7 @@ mod tests {
             |d| d.use_freq = "hourly".into(),
             |d| d.checked = "maybe".into(),
             |d| d.offer_ends = Some("friday".into()),
+            |d| d.own_share = Some(0),
         ];
         for (i, f) in bad.iter().enumerate() {
             let mut d = draft();
@@ -2451,6 +2524,24 @@ mod tests {
     }
 
     #[test]
+    fn what_is_split_is_the_partners_to_approve_whatever_it_costs() {
+        let split = |cents: i64, approval: Option<Approval>| {
+            let d = Draft {
+                price_cents: cents,
+                own_share: Some(50),
+                ..draft()
+            };
+            approved_at_once(&d.clean(false).unwrap(), &Rules::default(), approval)
+                .map_err(|e| e.code)
+        };
+        for cents in [500, 5_000] {
+            assert_eq!(split(cents, None), Ok(false));
+            assert_eq!(split(cents, Some(Approval::Partner)), Ok(false));
+            assert_eq!(split(cents, Some(Approval::Auto)), Err("invalid"));
+        }
+    }
+
+    #[test]
     fn a_gift_is_sent_under_a_name_that_older_servers_refuse() {
         let sent = |name: &str| {
             serde_json::from_value::<Draft>(json!({ name: "Shears", "price_cents": 6000,
@@ -2470,6 +2561,7 @@ mod tests {
         d.every = Some("month".into());
         d.replaces = Some("old one".into());
         d.offer_ends = Some("2027-01-02".into());
+        d.own_share = Some(30);
         let changes = diff(&a, &d.clean(false).unwrap());
         assert_eq!(
             changes,
@@ -2478,6 +2570,7 @@ mod tests {
                 json!({ "field": "every", "from": null, "to": "month" }),
                 json!({ "field": "replaces", "from": null, "to": "old one" }),
                 json!({ "field": "offer_ends", "from": null, "to": "2027-01-02" }),
+                json!({ "field": "own_share", "from": null, "to": 30 }),
             ]
         );
         assert!(diff(&a, &a).is_empty());

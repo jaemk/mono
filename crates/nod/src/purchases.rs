@@ -13,6 +13,7 @@ use crate::requests::{
     UNBUY_HOURS,
 };
 use crate::rules;
+use crate::split;
 use crate::subs::{self, cost, Every};
 use crate::surprise;
 use crate::wants;
@@ -136,7 +137,8 @@ pub async fn correct(db: &DbPool, me: &Me, id: i64, c: &Correction) -> Result<()
     if cents != was {
         data.insert("from_cents".into(), was.into());
         data.insert("actual_cents".into(), cents.into());
-        said.push(format!("{}, not {}.", dollars(cents), dollars(was)));
+        let part = split::yours(cents, None, r.own_share);
+        said.push(format!("{}{part}, not {}.", dollars(cents), dollars(was)));
     }
     if on != was_on {
         data.insert("from_day".into(), was_on.to_string().into());
@@ -245,6 +247,7 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
         items: vec![],
         offer_ends: None,
         hidden_until: surprise::day(me, p.hidden_until.as_deref())?,
+        own_share: None,
     };
     surprise::check(me, &d, want)?;
     let (price, every) = (d.price_cents, d.every);

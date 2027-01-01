@@ -9,6 +9,7 @@ use crate::notify::{self, Note};
 use crate::offers;
 use crate::requests::{self, day_text};
 use crate::returns;
+use crate::split;
 use crate::subs::{self, cost, Every};
 use crate::summary::{self, WORTH_DAYS};
 use crate::surprise::{self, TITLES};
@@ -75,13 +76,16 @@ impl Swept {
 }
 
 /// The household's time zone of a returned row, and the partner of the
-/// requester, if they have one now (NOD-76), with both names.
+/// requester, if they have one now (NOD-76), with both names, and the percent
+/// that the requester pays of what they split with them (NOD-99).
 pub const PEOPLE: &str = "(SELECT tz FROM households h WHERE h.id = r.household_id) AS tz,
      (SELECT name FROM members WHERE id = r.requester_id) AS requester,
      (SELECT p.name FROM members p WHERE p.household_id = r.household_id
           AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner,
      (SELECT p.id FROM members p WHERE p.household_id = r.household_id
-          AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner_id";
+          AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner_id,
+     (SELECT r.own_share FROM members p
+          WHERE p.id = r.sharer_id AND p.left_at IS NULL) AS own_share";
 
 /// The time zone of a returned row's household.
 pub fn zone(row: &PgRow) -> TimeZone {
@@ -94,10 +98,19 @@ fn said_from(now: Timestamp, row: &PgRow) -> Result<Timestamp> {
     notify::once_due(now, due, &zone(row))
 }
 
+fn every(row: &PgRow) -> Option<Every> {
+    let every = row.get::<Option<String>, _>("every");
+    every.as_deref().map(Every::stored)
+}
+
 /// What a returned row's request costs, for people.
 pub fn price(row: &PgRow) -> String {
-    let every = row.get::<Option<String>, _>("every");
-    cost(row.get("price_cents"), every.as_deref().map(Every::stored))
+    cost(row.get("price_cents"), every(row))
+}
+
+/// [`price`] to the partner, with their part of it.
+pub fn price_to_partner(row: &PgRow) -> String {
+    split::cost(row.get("price_cents"), every(row), row.get("own_share"))
 }
 
 /// Make every change that is due by the database's clock, up to [`BATCH`] of
@@ -191,7 +204,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         requests::event(conn, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let from = said_from(now, row)?;
-            let body = format!("{price}, done sleeping on it.");
+            let body = format!("{}, done sleeping on it.", price_to_partner(row));
             let body = offers::with_end(conn, id, &zone(row), body).await?;
             let requester: String = row.get("requester");
             let note = requests::waiting_note(partner, &requester, id, &title, body);
@@ -237,7 +250,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let name: String = row.get("partner");
             let from = said_from(now, row)?;
-            let to_decide = offers::with_end(conn, id, &zone(row), price.clone()).await?;
+            let to_decide = price_to_partner(row);
+            let to_decide = offers::with_end(conn, id, &zone(row), to_decide).await?;
             for (member, kind, title, body) in [
                 (
                     row.get::<i64, _>("requester_id"),

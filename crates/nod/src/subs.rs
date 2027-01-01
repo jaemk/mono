@@ -8,6 +8,7 @@ use crate::money::{check_price, dollars};
 use crate::notify::{self, Note};
 use crate::requests::{self, Req};
 use crate::rules;
+use crate::split;
 use crate::sweep::{next_after, BATCH};
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
@@ -395,6 +396,13 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
     )
     .await?;
     if let (Some(partner), true) = (r.told(me), price != old_price) {
+        let part = match r.own_share {
+            Some(own) => {
+                let (_, theirs) = split::parts(price, own);
+                format!(" {} of it is yours now.", per(theirs, Some(every)))
+            }
+            None => String::new(),
+        };
         notify::add(
             &mut tx,
             Note {
@@ -403,7 +411,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
                 request: Some(id),
                 title: format!("{} is {} now", r.title, per(price, Some(every))),
                 body: format!(
-                    "{}'s subscription was {}.",
+                    "{}'s subscription was {}.{part}",
                     me.member.name,
                     dollars(old_price)
                 ),
@@ -502,6 +510,7 @@ pub async fn resume(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     requests::event(&mut tx, id, Some(me), "resumed", json!({})).await?;
+    split::end_if_left(&mut tx, id).await?;
     tell(
         &mut tx,
         me,

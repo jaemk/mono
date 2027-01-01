@@ -1,8 +1,8 @@
 //! What a member is saving for (NOD-62), and what both of them are (NOD-98):
 //! money not spent (NOD-23) since it was set counts toward its price.
 
-use crate::accounts::Me;
-use crate::error::{ApiError, Result};
+use crate::accounts::{self, Me};
+use crate::error::Result;
 use crate::money::{check_price, dollars};
 use crate::notify::{self, Note};
 use crate::requests::{text, MAX_TITLE_CHARS};
@@ -56,18 +56,9 @@ pub async fn remove(db: &DbPool, me: &Me) -> Result<()> {
 /// Set what `me` and their partner save for together, or change it, as
 /// [`set`] does, and tell the partner.
 pub async fn set_shared(db: &DbPool, me: &Me, goal: &Goal) -> Result<()> {
-    let partner = me.partner()?;
     let (title, price) = goal.check()?;
     let mut tx = db.begin().await?;
-    // they can't leave, which ends it, until this is done
-    let here: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM members WHERE id = $1 AND left_at IS NULL FOR SHARE")
-            .bind(partner.id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if here.is_none() {
-        return Err(ApiError::conflict(format!("{} left nod", partner.name)));
-    }
+    accounts::both_stay(&mut tx, me).await?;
     let was: Option<(String, i64)> = sqlx::query_as(
         "SELECT title, price_cents FROM shared_goals WHERE household_id = $1 FOR UPDATE",
     )

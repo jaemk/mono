@@ -18,7 +18,7 @@ use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
 use crate::uses::{self, Used, USED};
 use crate::wants::{self, Want};
-use crate::{accounts, no_buy, returns, rules, subs, summary, surprise, State};
+use crate::{accounts, no_buy, returns, rules, split, subs, summary, surprise, State};
 use axum::{
     body::Bytes,
     extract::State as AxumState,
@@ -381,6 +381,10 @@ fn asking_args() -> Value {
         "link": text_arg("The shop's page for it, starting with https://"),
         "replaces": text_arg("What it replaces, if anything, at most 200 characters"),
         "offer_ends": text_arg("The last day of a sale or offer that the price depends on, as YYYY-MM-DD, if the shop says one. Both are reminded of it the day before. Blank when there is none after all"),
+        "own_share": {
+            "type": "integer",
+            "description": "For something for both of them, who split what it costs: the percent of it that the member pays, 1 to 99, and their partner pays the rest. price stays all of it. Each one's part counts toward their own allowance, purchase limit, and stats, and the partner approves it whatever it costs. Only when the member says it's for both. 100 when it's the member's alone after all",
+        },
     })
 }
 
@@ -417,7 +421,7 @@ const TOOLS: [Tool; 54] = [
     Tool {
         name: "get_request",
         title: "See a request",
-        about: "One request of either partner, with its history and comments. While it's open, rated is how whoever asked rated what else they bought in its category, and uses how many of those they use less often than they expected (less, of n). One of the member's own with hidden_until is a gift that the partner can't see the details of until that day: never write of them where the partner can see it, as in a comment.",
+        about: "One request of either partner, with its history and comments. split is there on something for both of them whose cost they split: what of its price each pays. While it's open, rated is how whoever asked rated what else they bought in its category, and uses how many of those they use less often than they expected (less, of n). One of the member's own with hidden_until is a gift that the partner can't see the details of until that day: never write of them where the partner can see it, as in a comment.",
         does: Does::Reads,
         takes: id_only,
     },
@@ -445,7 +449,7 @@ const TOOLS: [Tool; 54] = [
     Tool {
         name: "list_payments",
         title: "See what was paid",
-        about: "The payments behind the stats of the member or their partner, newest first, with their total: purchases, subscription payments, and small buys. Those of a month, of a category over the last 12 months, or of a category in a month; of this month without either. A month in every category also has what was asked for and not spent.",
+        about: "The payments behind the stats of the member or their partner, newest first, with their total: purchases, subscription payments, and small buys. Those of a month, of a category over the last 12 months, or of a category in a month; of this month without either. What the two split is there at their part of it, with the whole price in of. A month in every category also has what was asked for and not spent.",
         does: Does::Reads,
         takes: || {
             (
@@ -596,7 +600,7 @@ const TOOLS: [Tool; 54] = [
     Tool {
         name: "mark_bought",
         title: "Mark as bought",
-        about: "Say that the member bought their own approved request, or started the subscription. This doesn't buy anything. mark_not_bought takes it back for 24 hours.",
+        about: "Say that the member bought their own approved request, or started the subscription. The price is all of it, also of something the two split. This doesn't buy anything. mark_not_bought takes it back for 24 hours.",
         does: Does::Changes,
         takes: || {
             (
@@ -793,7 +797,7 @@ const TOOLS: [Tool; 54] = [
     Tool {
         name: "buy_for_partner",
         title: "Mark as bought for the partner",
-        about: "Say that the member bought their partner's open request for them. It counts as the member's own spending. This doesn't buy anything. mark_not_bought takes it back for 24 hours.",
+        about: "Say that the member bought their partner's open request for them. It counts as the member's own spending. What the two split is marked bought by the partner, who asked for it. This doesn't buy anything. mark_not_bought takes it back for 24 hours.",
         does: Does::Settles,
         takes: || {
             (
@@ -1207,6 +1211,7 @@ struct AskArgs {
     link: Option<String>,
     replaces: Option<String>,
     offer_ends: Option<String>,
+    own_share: Option<i32>,
     want_id: Option<i64>,
     again_from: Option<i64>,
     hidden_until: Option<String>,
@@ -1229,6 +1234,7 @@ struct EditArgs {
     link: Option<String>,
     replaces: Option<String>,
     offer_ends: Option<String>,
+    own_share: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -1961,6 +1967,7 @@ async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
         offer_ends: a.offer_ends,
         hidden_until: a.hidden_until,
         approval: a.approval,
+        own_share: a.own_share,
     };
     let asked = match (a.again_from, a.want_id) {
         (Some(_), Some(_)) => Err(ApiError::invalid("give want_id or again_from, not both")),
@@ -2003,6 +2010,7 @@ async fn edit(state: &State, me: &Me, a: EditArgs) -> Result<i64> {
         offer_ends: a.offer_ends,
         hidden_until: None,
         approval: None,
+        own_share: a.own_share,
     };
     requests::edit(&state.db, me, a.id, &draft).await?;
     Ok(a.id)
@@ -2216,8 +2224,33 @@ fn request_out(state: &State, r: &Value) -> Value {
         .map(|k| (k.to_string(), r[*k].clone()))
         .collect();
     let mut out = plain(Value::Object(picked));
+    if let Some(parts) = split_out(r) {
+        out["split"] = plain(parts);
+    }
     out["page"] = json!(state.site.url(&format!("/r/{}", r["id"])));
     out
+}
+
+/// What each pays of a request that the two split (NOD-99), at the price that
+/// counts now.
+fn split_out(r: &Value) -> Option<Value> {
+    let percent = i32::try_from(r["own_share"].as_i64()?).ok()?;
+    let cents = [
+        "renew_cents",
+        "actual_cents",
+        "approved_cents",
+        "price_cents",
+    ]
+    .iter()
+    .find_map(|k| r[*k].as_i64())?;
+    let (own, other) = split::parts(cents, percent);
+    Some(if r["mine"] == json!(true) {
+        json!({ "with": r["sharer"], "your_percent": percent, "you_pay_cents": own,
+                "they_pay_cents": other })
+    } else {
+        json!({ "with": r["requester"], "your_percent": 100 - percent, "you_pay_cents": other,
+                "they_pay_cents": own })
+    })
 }
 
 fn requests_out(state: &State, list: &Value) -> Value {
@@ -2401,7 +2434,8 @@ fn payments_out(p: &Value) -> Value {
                 _ => "purchase",
             };
             json!({ "what": kind, "id": x["id"], "title": x["title"], "category": x["category"],
-                    "amount_cents": x["cents"], "at": x["at"], "for": x["for"],
+                    "amount_cents": x["cents"], "of_cents": x["of_cents"], "at": x["at"],
+                    "for": x["for"],
                     "without_asking": x["unasked"] })
         })
         .collect();
@@ -2469,6 +2503,31 @@ mod tests {
                 "changes": [{ "field": "price", "from": 180.0, "to": 150.0 },
                             { "field": "title", "from": "a", "to": "b" }],
             })
+        );
+    }
+
+    #[test]
+    fn a_split_says_what_each_pays_at_the_price_there_is_now() {
+        let of = |v: Value| split_out(&v).map(plain);
+        let asked = json!({ "own_share": 30, "mine": true, "requester": "Sam", "sharer": "Alex",
+                            "price_cents": 90_000, "approved_cents": null });
+        assert_eq!(
+            of(asked.clone()),
+            Some(
+                json!({ "with": "Alex", "your_percent": 30, "you_pay": 270.0, "they_pay": 630.0 })
+            )
+        );
+        let mut bought = asked.clone();
+        bought["mine"] = json!(false);
+        bought["approved_cents"] = json!(90_000);
+        bought["actual_cents"] = json!(80_000);
+        assert_eq!(
+            of(bought),
+            Some(json!({ "with": "Sam", "your_percent": 70, "you_pay": 560.0, "they_pay": 240.0 }))
+        );
+        assert_eq!(
+            of(json!({ "own_share": null, "price_cents": 90_000 })),
+            None
         );
     }
 

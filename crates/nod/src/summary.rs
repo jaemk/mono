@@ -9,6 +9,7 @@ use crate::money::dollars;
 use crate::no_buy;
 use crate::requests::{decided_by, parked_until, REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
+use crate::split::{other_part, own_part, part_of};
 use crate::subs;
 use crate::uses;
 use crate::wants;
@@ -89,7 +90,8 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
     };
     let bought = bought(conn, member, start, end).await?.count;
     let open: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM requests WHERE requester_id = $1 AND state = 'approved'",
+        "SELECT count(*) FROM requests r
+         WHERE (r.requester_id = $1 OR r.sharer_id = $1) AND r.state = 'approved'",
     )
     .bind(member)
     .fetch_one(&mut *conn)
@@ -104,26 +106,47 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
 /// `asker` whose request it is. `unasked` is what was recorded without asking
 /// for it (NOD-91), and a subscription they already had is in a row that cost
 /// nothing too (NOD-92). `own_title` is what `asker` calls it, which for a gift
-/// isn't what their partner sees (NOD-94).
-const PAID_SQL: &str = "(
-    SELECT coalesce(buyer_id, requester_id) AS member_id, 'bought' AS kind, actual_cents AS cents,
-        bought_at AS at, category, every IS NOT NULL AS sub,
-        CASE WHEN buyer_id IS NULL THEN worth_rating END AS rating,
-        id, title, requester_id AS asker, unasked, coalesce(hidden->>'title', title) AS own_title
-    FROM requests WHERE state = 'bought'
+/// isn't what their partner sees (NOD-94). What two split is in a row for each
+/// with their part of it, and there `whole` is all that was paid (NOD-99).
+const PAID_SQL: &str = concat!(
+    "(
+    SELECT coalesce(r.buyer_id, r.requester_id) AS member_id, 'bought' AS kind, ",
+    own_part!("r", "r.actual_cents"),
+    " AS cents, r.bought_at AS at, r.category, r.every IS NOT NULL AS sub,
+        CASE WHEN r.buyer_id IS NULL THEN r.worth_rating END AS rating,
+        r.id, r.title, r.requester_id AS asker, r.unasked,
+        coalesce(r.hidden->>'title', r.title) AS own_title,
+        CASE WHEN r.own_share IS NOT NULL THEN r.actual_cents END AS whole
+    FROM requests r WHERE r.state = 'bought'
+    UNION ALL
+    SELECT r.sharer_id, 'bought', ",
+    other_part!("r", "r.actual_cents"),
+    ", r.bought_at, r.category, r.every IS NOT NULL, NULL, r.id, r.title, r.requester_id,
+        false, r.title, r.actual_cents
+    FROM requests r WHERE r.state = 'bought' AND r.sharer_id IS NOT NULL
     UNION ALL
     SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating, id, title, requester_id,
-        false, title
+        false, title, NULL
     FROM requests WHERE state = 'bought' AND buyer_id IS NOT NULL AND worth_rating IS NOT NULL
     UNION ALL
-    SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL, r.id, r.title, r.requester_id,
-        false, r.title
+    SELECT r.requester_id, 'renewal', ",
+    own_part!("r", "p.cents"),
+    ", p.at, r.category, true, NULL, r.id, r.title, r.requester_id,
+        false, r.title, CASE WHEN r.own_share IS NOT NULL THEN p.cents END
     FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
     WHERE NOT p.voided
     UNION ALL
-    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id, false, title
+    SELECT r.sharer_id, 'renewal', ",
+    other_part!("r", "p.cents"),
+    ", p.at, r.category, true, NULL, r.id, r.title, r.requester_id, false, r.title, p.cents
+    FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
+    WHERE NOT p.voided AND r.sharer_id IS NOT NULL
+    UNION ALL
+    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id, false,
+        title, NULL
     FROM small_buys
-)";
+)"
+);
 
 /// What `member` paid from `start` to `end` (NOD-22), and how much of it was
 /// for subscriptions.
@@ -183,18 +206,25 @@ pub async fn bought(
 /// requests that are the last of their chain, an expired one at its
 /// approved amount, and returned ones at what they cost, but for what was
 /// never asked for (NOD-91). A subscription counts as a year of it (NOD-54).
-/// `$1` is the member, `$2` and `$3` the span of ending.
-const KEPT_SQL: &str = "(
+/// What was split counts for each at their part of it, and `whole` is all of it
+/// (NOD-99). `$1` is the member, `$2` and `$3` the span of ending.
+const KEPT_SQL: &str = concat!(
+    "(
     SELECT r.id, r.title, coalesce(r.hidden->>'title', r.title) AS own_title, r.category,
-        r.state, r.every, r.ended_at AS at, CASE r.state
-            WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
-            WHEN 'returned' THEN coalesce(r.actual_cents, r.price_cents)
-            ELSE r.price_cents END * CASE r.every WHEN 'month' THEN 12 ELSE 1 END AS cents
-    FROM requests r
-    WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired', 'returned')
-        AND r.ended_at >= $2 AND r.ended_at < $3 AND NOT r.unasked
-        AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)
-)";
+        r.state, r.every, r.ended_at AS at, r.requester_id AS asker, ",
+    part_of!("$1", "r", "r.a_year"),
+    " AS cents, CASE WHEN r.own_share IS NOT NULL THEN r.a_year END AS whole
+    FROM (SELECT q.*, CASE q.state
+                WHEN 'expired' THEN coalesce(q.approved_cents, q.price_cents)
+                WHEN 'returned' THEN coalesce(q.actual_cents, q.price_cents)
+                ELSE q.price_cents END * CASE q.every WHEN 'month' THEN 12 ELSE 1 END AS a_year
+          FROM requests q
+          WHERE (q.requester_id = $1 OR q.sharer_id = $1)
+              AND q.state IN ('refused', 'withdrawn', 'expired', 'returned')
+              AND q.ended_at >= $2 AND q.ended_at < $3 AND NOT q.unasked
+              AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)) r
+)"
+);
 
 pub async fn kept(
     conn: &mut PgConnection,
@@ -315,9 +345,11 @@ pub async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<
     let (spent, _) = spent(conn, member, start, end).await?;
     let next_month = end.to_zoned_datetime(tz.clone()).date();
     let (open, due): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT coalesce(sum(r.approved_cents) FILTER (WHERE r.state = 'approved'), 0)::bigint,
-             coalesce(sum(r.renew_cents) FILTER (WHERE {} AND r.renews_on < $2), 0)::bigint
-         FROM requests r WHERE r.requester_id = $1",
+        "SELECT coalesce(sum({}) FILTER (WHERE r.state = 'approved'), 0)::bigint,
+             coalesce(sum({}) FILTER (WHERE {} AND r.renews_on < $2), 0)::bigint
+         FROM requests r WHERE r.requester_id = $1 OR r.sharer_id = $1",
+        part_of!("$1", "r", "r.approved_cents"),
+        part_of!("$1", "r", "r.renew_cents"),
         subs::ACTIVE
     )))
     .bind(member)
@@ -404,9 +436,21 @@ async fn list(
     order: &str,
     member: i64,
 ) -> Result<Value> {
+    list_of(conn, me, "r.requester_id = $3", cond, order, member).await
+}
+
+/// [`list`] with the requests that are `member`'s by `whose`, of `$3`.
+async fn list_of(
+    conn: &mut PgConnection,
+    me: &Me,
+    whose: &str,
+    cond: &str,
+    order: &str,
+    member: i64,
+) -> Result<Value> {
     let sql = format!(
         "SELECT coalesce(jsonb_agg({REQUEST_JSON} ORDER BY {order}), '[]')
-         FROM requests r WHERE r.household_id = $2 AND r.requester_id = $3 AND {cond}"
+         FROM requests r WHERE r.household_id = $2 AND {whose} AND {cond}"
     );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(me.id())
@@ -622,9 +666,11 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     Ok(body)
 }
 
-/// `member`'s subscriptions still going, the next to be paid first (NOD-58).
+/// The subscriptions still going that `member` pays for, or a part of (NOD-99),
+/// the next to be paid first (NOD-58).
 async fn subscriptions(conn: &mut PgConnection, me: &Me, member: i64) -> Result<Value> {
-    list(conn, me, subs::ACTIVE, "r.renews_on, r.id", member).await
+    let whose = "(r.requester_id = $3 OR r.sharer_id = $3)";
+    list_of(conn, me, whose, subs::ACTIVE, "r.renews_on, r.id", member).await
 }
 
 /// What of a member's history to show (NOD-63).
@@ -969,8 +1015,9 @@ pub async fn payments(db: &DbPool, viewer: i64, member: i64, of: &Payments) -> R
                  'kind', q.kind, 'id', q.id, 'category', q.category,
                  'title', CASE WHEN q.asker = $6 THEN q.own_title ELSE q.title END,
                  'cents', q.cents, 'at', q.at, 'sub', q.sub,
-                 'unasked', CASE WHEN q.unasked THEN true END,
-                 'for', (SELECT m.name FROM members m WHERE m.id = q.asker AND m.id <> $1))
+                 'unasked', CASE WHEN q.unasked THEN true END, 'of_cents', q.whole,
+                 'for', (SELECT m.name FROM members m
+                     WHERE q.whole IS NULL AND m.id = q.asker AND m.id <> $1))
                  ORDER BY q.at DESC, q.kind, q.id DESC), '[]')
                  FROM (SELECT * FROM p ORDER BY at DESC, kind, id DESC LIMIT $5) q))"
     )))
@@ -988,7 +1035,7 @@ pub async fn payments(db: &DbPool, viewer: i64, member: i64, of: &Payments) -> R
             "SELECT coalesce(jsonb_agg(jsonb_build_object(
                  'id', x.id, 'category', x.category, 'state', x.state,
                  'title', CASE WHEN $1 = $5 THEN x.own_title ELSE x.title END,
-                 'every', x.every, 'cents', x.cents, 'at', x.at)
+                 'every', x.every, 'cents', x.cents, 'at', x.at, 'of_cents', x.whole)
                  ORDER BY x.at DESC, x.id DESC), '[]')
              FROM (SELECT * FROM {KEPT_SQL} k ORDER BY k.at DESC, k.id DESC LIMIT $4) x"
         )))
