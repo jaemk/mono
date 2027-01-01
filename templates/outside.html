@@ -10,15 +10,35 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='4 4 24 24'%3E%3Crect x='4' y='4' width='24' height='24' rx='5' fill='%230f1d27'/%3E%3Cpath d='M11.5 18a4.5 4.5 0 0 1 9 0z' fill='%23e3c15c'/%3E%3Cpath d='M16 11.2V8.6M20.14 12.61l1.58-2.06M11.86 12.61l-1.58-2.06M22.57 16.24l2.51-.67M9.43 16.24l-2.51-.67' stroke='%23e3c15c' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M7 20.8h18M11 24.4h10' stroke='%2369b9f0' stroke-width='1.9' stroke-linecap='round'/%3E%3C/svg%3E">
     <link rel="manifest" href="/static/outside/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/static/outside/icon-192.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="preload" href="/static/outside/barlow.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/static/outside/barlow-condensed-500.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/static/outside/barlow-condensed-600.woff2" as="font" type="font/woff2" crossorigin>
+    <script>document.documentElement.classList.add("scripts");</script>
     <style>
+        /* under the SIL OFL, see /static/outside/OFL.txt */
+        @font-face {
+            font-family: "Barlow";
+            font-weight: 400;
+            font-display: swap;
+            src: url("/static/outside/barlow.woff2") format("woff2");
+        }
+        @font-face {
+            font-family: "Barlow Condensed";
+            font-weight: 500;
+            font-display: swap;
+            src: url("/static/outside/barlow-condensed-500.woff2") format("woff2");
+        }
+        @font-face {
+            font-family: "Barlow Condensed";
+            font-weight: 600;
+            font-display: swap;
+            src: url("/static/outside/barlow-condensed-600.woff2") format("woff2");
+        }
         :root {
             --sky: #dfe7eb;
             --sky-deep: #cfdbe1;
             --ink: #15293a;
-            --muted: #566b7a;
+            --muted: #4b6070;
             --rule: #b7c6ce;
             --track: #c6d3da;
             --focus: #15293a;
@@ -63,6 +83,8 @@
             }
         }
         * { box-sizing: border-box; }
+        /* what only works with scripts has its place from the start when they run */
+        html:not(.scripts) :is(#locate, #radar) { display: none; }
         body {
             margin: 0;
             background: var(--sky);
@@ -197,7 +219,6 @@
             border-left-color: var(--ink);
         }
         .suggestions [aria-selected="true"] b { text-decoration: underline; text-underline-offset: 0.15em; }
-        /* muted is 3.9:1 on these backgrounds in light mode */
         .suggestions li:hover span, .suggestions [aria-selected="true"] span { color: var(--ink); }
         /* the bars are drawn in forced colors, so the others are made to match the box */
         @media (forced-colors: active) {
@@ -548,6 +569,7 @@
         }
         .span .what {
             display: block;
+            position: relative;
             font-family: var(--text);
             font-size: 0.85rem;
             font-weight: 400;
@@ -625,6 +647,8 @@
 
         @media (max-width: 34rem) {
             .alert summary { grid-template-columns: 1fr; }
+            /* under the title also while that is short */
+            .radar .key { flex-basis: 100%; }
             .radar .times { grid-template-columns: 2.5rem 1fr; gap: 0 0.75rem; }
             .radar .play span { position: absolute; clip-path: inset(50%); }
             .now { column-gap: 1rem; }
@@ -681,7 +705,7 @@
         <form id="here" method="post" action="/outside/places" {% if places.follow %}data-follow="{{ at }}"{% endif %}>
             <input type="hidden" name="go">
             <input type="hidden" name="located" value="1">
-            <button type="button" id="locate" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/><path d="M8 0.5v5M8 10.5v5M0.5 8h5M10.5 8h5"/></svg>Use my location</button>
+            <button type="button" id="locate"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/><path d="M8 0.5v5M8 10.5v5M0.5 8h5M10.5 8h5"/></svg>Use my location</button>
         </form>
         <p id="located" role="status"></p>
         {% if places.saved or not home %}
@@ -714,7 +738,7 @@
     </section>
 
     {% if radar_zone %}
-    <section class="radar" id="radar" aria-label="Radar" data-lat="{{ spot.lat }}" data-long="{{ spot.long }}" data-zone="{{ radar_zone }}" hidden>
+    <section class="radar" id="radar" aria-label="Radar" data-lat="{{ spot.lat }}" data-long="{{ spot.long }}" data-zone="{{ radar_zone }}">
         <div class="title">
             <h2>Radar</h2>
             <p class="key">Light <span></span> Heavy</p>
@@ -742,15 +766,15 @@
     {% for d in view.days %}
         <li>
             <details>
-                <summary aria-label="{{ d.name }}: {% if d.low is number %}low {{ d.low }}{% endif %}{% if d.low is number and d.high is number %}, {% endif %}{% if d.high is number %}high {{ d.high }}{% endif %}. {{ d.short }}{% if d.precip %}. {{ d.precip }}% chance of precipitation{% endif %}">
-                    <span class="name">{{ d.name }}</span>
-                    <span class="lo b{{ d.lo_band }}">{% if d.low is number %}{{ d.low }}&deg;{% endif %}</span>
+                <summary>
+                    <span class="name">{{ d.name }}<span class="sr">:</span></span>
+                    <span class="lo b{{ d.lo_band }}">{% if d.low is number %}<span class="sr">low </span>{{ d.low }}&deg;<span class="sr">,</span>{% endif %}</span>
                     <span class="span">
                         <span class="track"><span class="bar" style="left: {{ d.bar_from }}%; right: {{ 100 - d.bar_to }}%; --lo: var(--b{{ d.lo_band }}); --hi: var(--b{{ d.hi_band }})"></span></span>
-                        <span class="what">{{ d.short }}</span>
+                        <span class="what">{{ d.short }}<span class="sr">,</span></span>
                     </span>
-                    <span class="hi b{{ d.hi_band }}">{% if d.high is number %}{{ d.high }}&deg;{% endif %}</span>
-                    <span class="rain">{% if d.precip %}<svg viewBox="0 0 6 8" aria-hidden="true"><path d="M3 0C3 0 0 3.6 0 5.1A3 3 0 0 0 6 5.1C6 3.6 3 0 3 0Z"/></svg>{{ d.precip }}%{% endif %}</span>
+                    <span class="hi b{{ d.hi_band }}">{% if d.high is number %}<span class="sr">high </span>{{ d.high }}&deg;{% endif %}</span>
+                    <span class="rain">{% if d.precip %}<svg viewBox="0 0 6 8" aria-hidden="true"><path d="M3 0C3 0 0 3.6 0 5.1A3 3 0 0 0 6 5.1C6 3.6 3 0 3 0Z"/></svg><span class="sr">, </span>{{ d.precip }}%<span class="sr"> chance of precipitation</span>{% endif %}</span>
                 </summary>
                 <div class="more">
                     {% for p in d.parts %}
@@ -836,7 +860,10 @@
         const here = document.getElementById("here");
         const button = document.getElementById("locate");
         const said = document.getElementById("located");
-        if (!navigator.geolocation) return;
+        if (!navigator.geolocation) {
+            button.hidden = true;
+            return;
+        }
         const settings = { timeout: 15000, maximumAge: 600000 };
         const go = ({ coords }) => {
             // two decimals are within about half a mile
@@ -848,7 +875,6 @@
             asking = false;
             said.textContent = message;
         };
-        button.hidden = false;
         button.addEventListener("click", () => {
             if (asking) return;
             asking = true;

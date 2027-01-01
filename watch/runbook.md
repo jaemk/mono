@@ -79,7 +79,9 @@ which requests were slow, then what else was at that time.
 - The radar: the slow requests are `/outside/radar/*`, and there is `slow radar tile: ` with the steps of the
   slowest one.
   - `first try` of 2000 ms, then `second try after a timeout`: its source was slow or lost the first request.
-    `slow call to mesonet.agron.iastate.edu` comes with it, and counts each try.
+    `slow call to iem.weather.im` comes with it, and counts each try.
+  - `second try after an error`: its source couldn't make the tile at first, which it does for a few in a hundred
+    (`spec/outside.md`, OUT-12).
   - `waiting for a turn`: only 8 tiles are fetched at a time for everybody, and these waited for others. When
     the source is slow too, that is why.
   - `waiting for another visitor's fetch`: someone else had asked for the same tile, or rarely for one that
@@ -118,7 +120,7 @@ Reading only, and not with `--json` for the first, which prints the password of 
     fly mpg status kyzl60x3ekl0pj9g
     fly mpg backup list kyzl60x3ekl0pj9g --all
     fly mpg queries active kyzl60x3ekl0pj9g --database DATABASE
-    fly mpg queries slow kyzl60x3ekl0pj9g --database DATABASE
+    fly mpg queries slow kyzl60x3ekl0pj9g --range 7d
     fly checks list -a kom-mono
     fly logs -a kom-mono --no-tail
     fly releases -a kom-mono

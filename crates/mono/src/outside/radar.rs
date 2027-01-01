@@ -38,7 +38,7 @@ static TILES: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(2000.0, 1.0));
 
 /// Read per request so a test can point it at its own server.
 fn api_url() -> String {
-    common::utils::env_or("RADAR_API_URL", "https://mesonet.agron.iastate.edu")
+    common::utils::env_or("RADAR_API_URL", "https://iem.weather.im")
 }
 
 fn minutes(n: i64) -> SignedDuration {
@@ -248,19 +248,27 @@ async fn get_tile(url: &str, laps: &Laps) -> anyhow::Result<Bytes> {
     laps.next("waiting for a turn");
     let _turn = FETCHES.acquire().await?;
     let host = &trace::host(url);
-    let ask = |patience| {
+    let ask = |url: String, patience| {
         trace::upstream(host, async move {
             let response = CLIENT.get(url).timeout(patience).send().await?;
             response.error_for_status()?.bytes().await
         })
     };
+    let patient = Duration::from_secs(10);
     laps.next("first try");
     // most take a tenth of a second. One in hundreds takes many, and a second
     // request for it doesn't.
-    let tile = match ask(Duration::from_secs(2)).await {
+    let tile = match ask(url.to_string(), Duration::from_secs(2)).await {
         Err(e) if e.is_timeout() => {
             laps.next("second try after a timeout");
-            ask(Duration::from_secs(10)).await
+            ask(url.to_string(), patient).await
+        }
+        // a few in a hundred are errors, which its cache then answers for five
+        // minutes. It makes the tile anew for an address it doesn't know (OUT-12).
+        Err(e) if (e.status()).is_some_and(|s| s != StatusCode::TOO_MANY_REQUESTS) => {
+            laps.next("second try after an error");
+            let now = Timestamp::now().as_millisecond();
+            ask(format!("{url}?again={now}"), patient).await
         }
         answer => answer,
     };

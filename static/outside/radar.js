@@ -16,6 +16,10 @@
   const BEHIND = 3;
   const AHEAD = 8;
   const STALE = 5 * 60 * 1000;
+  // how long a frame with missing tiles is kept, so that they are asked for again
+  const PATCHY = 10 * 1000;
+  // how faded the map is where nothing is known of the rain
+  const FADED = 0.65;
 
   const section = document.getElementById("radar");
   const find = (selector) => section.querySelector(selector);
@@ -140,7 +144,7 @@
       const beyond = new Path2D();
       beyond.rect(0, 0, view.width, view.height);
       beyond.rect(left, top, right - left, bottom - top);
-      c.globalAlpha = 0.65;
+      c.globalAlpha = FADED;
       c.fillStyle = color("sky");
       c.fill(beyond, "evenodd");
     });
@@ -194,7 +198,14 @@
     const edge = (n, from) => Math.round((n * TILE - from) * view.scale);
     for (const { image, x, y } of shown) {
       const [left, top] = [edge(x, view.left), edge(y, view.top)];
-      c.drawImage(image, left, top, edge(x + 1, view.left) - left, edge(y + 1, view.top) - top);
+      const [width, height] = [edge(x + 1, view.left) - left, edge(y + 1, view.top) - top];
+      if (image) c.drawImage(image, left, top, width, height);
+      else {
+        c.globalAlpha = FADED;
+        c.fillStyle = getComputedStyle(section).getPropertyValue("--sky");
+        c.fillRect(left, top, width, height);
+        c.globalAlpha = 1;
+      }
     }
     c.drawImage(marks, 0, 0);
   }
@@ -217,27 +228,35 @@
     return answer.json();
   }
 
-  /** The tiles of a frame, or null when they aren't all there. */
+  /** The tiles of a frame. One that couldn't be loaded has no image. */
   function load({ tiles }) {
     if (!kept.has(tiles)) {
       const level = zoom;
       const all = view.tiles.map(async ([x, y]) => {
         const image = new Image();
         image.src = `${tiles}/${level}/${x}/${y}.png`;
-        await image.decode();
-        return { image, x, y };
+        return image.decode().then(() => ({ image, x, y }), () => ({ x, y }));
       });
-      const loading = Promise.all(all).catch(() => {
-        // so that it is asked for again
-        if (kept.get(tiles) === loading) kept.delete(tiles);
-        return null;
-      });
+      const loading = Promise.all(all);
       kept.set(tiles, loading);
+      loading.then(async (found) => {
+        if (found.every((tile) => tile.image)) return;
+        await pause(PATCHY);
+        if (kept.get(tiles) === loading) kept.delete(tiles);
+      });
     }
     return kept.get(tiles);
   }
 
-  /** Show a frame and get those around it. False when it couldn't be shown. */
+  /** Say what is missing of the frame that shows, but not of each while they play. */
+  function tell() {
+    const there = shown.filter((tile) => tile.image).length;
+    if (there === shown.length || (there && playing)) trouble.textContent = "";
+    else if (there) trouble.textContent = "Part of this picture is missing. Try another time, or this one again in a minute.";
+    else trouble.textContent = "This one couldn't be loaded. Try another time, or this one again in a minute.";
+  }
+
+  /** Show a frame and get those around it. False when nothing of it came. */
   async function show(index) {
     const mine = ++turn;
     at = index;
@@ -254,10 +273,10 @@
     const tiles = await load(frame);
     if (mine !== turn) return true;
     map.classList.remove("busy");
-    shown = tiles ?? [];
-    trouble.textContent = tiles ? "" : "This one couldn't be loaded. Try another time, or this one again in a minute.";
+    shown = tiles;
+    tell();
     draw();
-    if (!tiles) return false;
+    if (!tiles.some((tile) => tile.image)) return false;
     const near = frames.slice(Math.max(0, at - BEHIND), at + AHEAD + 1);
     for (const known of kept.keys()) {
       if (!near.some((f) => f.tiles === known)) kept.delete(known);
@@ -270,6 +289,7 @@
     playing = 0;
     play.classList.remove("on");
     play.lastElementChild.textContent = "Play";
+    tell();
   }
 
   async function start() {
@@ -377,7 +397,6 @@
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => view && redraw());
   document.fonts?.load('500 15px "Barlow Condensed"').then(() => view && redraw(), () => {});
 
-  section.hidden = false;
   new ResizeObserver(() => {
     if (!view || (view.width === map.clientWidth && view.height === map.clientHeight)) return;
     drawTicks();

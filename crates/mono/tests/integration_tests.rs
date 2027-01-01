@@ -2214,15 +2214,21 @@ async fn fake_radar() -> (Arc<AtomicUsize>, jiff::Timestamp) {
                     u32,
                     u32,
                     String,
-                )>| async move {
+                )>,
+                      axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
                     let stamp = seen.strftime("%Y%m%d%H%M");
                     assert_eq!(layer, format!("ridge::USCOMP-N0Q-{stamp}"));
                     let before = count.fetch_add(1, Ordering::SeqCst);
                     // long enough for a second request to come in
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     match y.as_str() {
-                        "24.png" if before == 0 => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                        // it gives the same error again for the same address
+                        "24.png" if query.is_none() => {
+                            return Err(StatusCode::UNPROCESSABLE_ENTITY)
+                        }
                         "25.png" if before == 0 => std::future::pending().await,
+                        "26.png" => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                        "27.png" => return Err(StatusCode::TOO_MANY_REQUESTS),
                         _ => {}
                     }
                     Ok(([(header::CONTENT_TYPE, "image/png")], tile))
@@ -2272,17 +2278,10 @@ async fn test_radar_tiles_are_fetched_once() {
         async move { request.await }
     };
 
-    // an error is told as one, and isn't kept
-    let failed = get("6/19/24.png").await;
-    failed.assert_status(StatusCode::BAD_GATEWAY);
-    failed.assert_header(header::CACHE_CONTROL, "no-store");
-    get("6/19/24.png").await.assert_status_ok();
-    assert_eq!(asked.load(Ordering::SeqCst), 2);
-
     // two at once, then a third
     let (one, two) = tokio::join!(get("6/19/23.png"), get("6/19/23.png"));
     let three = get("6/19/23.png").await;
-    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
     for tile in [&one, &two, &three] {
         tile.assert_status_ok();
         tile.assert_header(header::CONTENT_TYPE, "image/png");
@@ -2299,7 +2298,40 @@ async fn test_radar_tiles_are_fetched_once() {
         .get("/outside/radar/seen-202001010000/6/19/23.png")
         .await;
     old.assert_status(StatusCode::NOT_FOUND);
-    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// OUT-12
+#[tokio::test]
+async fn test_radar_tiles_that_fail_are_asked_for_again_at_another_address() {
+    let server = get_server().await;
+    let (asked, seen) = fake_radar().await;
+    let frame = format!("/outside/radar/seen-{}", seen.strftime("%Y%m%d%H%M"));
+    let get = |at: &str| {
+        let request = server.get(&format!("{frame}/{at}"));
+        async move { request.await }
+    };
+
+    for _ in 0..2 {
+        get("6/19/24.png").await.assert_status_ok();
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "the second answer is kept");
+    }
+
+    // an error that stays is told as one, and isn't kept
+    for requests in [4, 6] {
+        let failed = get("6/19/26.png").await;
+        failed.assert_status(StatusCode::BAD_GATEWAY);
+        failed.assert_header(header::CACHE_CONTROL, "no-store");
+        assert_eq!(asked.load(Ordering::SeqCst), requests);
+    }
+
+    let refused = get("6/19/27.png").await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        7,
+        "a source that is asked too much isn't asked again"
+    );
 }
 
 #[tokio::test]

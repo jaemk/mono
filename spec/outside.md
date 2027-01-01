@@ -97,3 +97,18 @@ has forecasts there. Quonnie never counts.
   `Retry-After`. A place that is chosen then is remembered without knowing whether it has forecasts.
 - An address can have 2000 radar tiles fetched at once, all that four places can play, and gets another every second. Tiles
   that are kept don't count. One too many is a 429. Over all visitors, 8 are fetched at a time.
+
+### OUT-12
+The radar's source fails to make a few of every hundred tiles, and then gives the same error for that address for
+minutes. A tile that comes back as an error is asked for once more, at an address with a query that the source hasn't
+answered yet, unless the error is that there were too many requests.
+
+A frame shows also when some of its tiles are still missing. Their places are faded, as where the radar doesn't reach, or
+they would look dry. Below the map it says that a part is missing, but not while the radar plays, which goes on. It only
+stops at a frame of which nothing came. What was missing is asked for again when its frame is shown 10 seconds or more
+after that.
+
+### OUT-13
+What is on the page stays where it is while the page loads. What only works with scripts (`Use my location`, the radar) has
+its place from the start when they run, and the fonts are the site's own (`static/outside`, SIL OFL), so no other
+service is asked for anything by the browser.

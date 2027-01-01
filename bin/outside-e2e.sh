@@ -3,8 +3,8 @@
 #
 # Run the weather page's browser checks (acceptance/outside.test.mjs) against the real server,
 # with throwaway databases (bin/test-db.sh) and stand-ins for weather.gov and the radar's source
-# (bin/outside-e2e.mjs). The browser's requests to other hosts, such as the fonts', are blocked, so
-# nothing reaches the internet.
+# (bin/outside-e2e.mjs). The browser's requests to other hosts are blocked, so nothing reaches the
+# internet.
 #
 # Usage:
 #   bash bin/outside-e2e.sh [command...]
