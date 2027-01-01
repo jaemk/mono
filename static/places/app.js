@@ -26,6 +26,8 @@ const ground = document.createElement("canvas");
 
 function drawGround() {
   const width = canvas.clientWidth;
+  // it isn't laid out: there is nothing to draw on until it has a size
+  if (!width) return;
   const sharp = devicePixelRatio || 1;
   map = layOut(width);
   canvas.style.height = `${map.height}px`;

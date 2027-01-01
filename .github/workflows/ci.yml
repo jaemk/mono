@@ -122,6 +122,7 @@ jobs:
       # the weather page's script, against the server with stand-ins for its data
       - if: matrix.part == 'others'
         run: ./bin/outside-e2e.sh
+        timeout-minutes: 10
         env:
           CHROME: /usr/bin/google-chrome
 
