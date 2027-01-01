@@ -156,7 +156,9 @@ try {
     if (exited || i > 150) throw new Error("the server did not start");
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  const [command, ...args] = process.argv.length > 2 ? process.argv.slice(2) : ["node", "--test", "acceptance/outside.test.mjs"];
+  // it ends with the last check, whatever is still open: once in CI it didn't until it was canceled
+  const checks = ["node", "--test", "--test-force-exit", "acceptance/outside.test.mjs"];
+  const [command, ...args] = process.argv.length > 2 ? process.argv.slice(2) : checks;
   const env = { ...process.env, ACCEPTANCE_BASE: LOCAL };
   if (process.env.CHROME && !process.env.ACCEPTANCE_BROWSER) env.ACCEPTANCE_BROWSER = process.env.CHROME;
   failed = await new Promise((resolve) => spawn(command, args, { cwd: ROOT, stdio: "inherit", env }).on("exit", (code) => resolve(code ?? 1)));

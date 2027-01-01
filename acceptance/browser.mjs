@@ -31,7 +31,8 @@ export async function launch() {
   });
   const close = async () => {
     await browser.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    // its helpers end a moment after it, and may still write there
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
   return { browser, close };
 }

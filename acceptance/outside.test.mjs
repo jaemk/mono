@@ -46,9 +46,10 @@ before(async () => {
 });
 
 after(async () => {
-  await close?.();
+  // first, as a server that is left open when closing the browser fails keeps the tests from ending
   server?.close();
   server?.closeAllConnections();
+  await close?.();
 });
 
 /**
