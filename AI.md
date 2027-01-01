@@ -71,7 +71,7 @@ run it after changing one.
 `bin/fireflies-e2e.sh` does the same for the fireflies page (`crates/mono/tests/fireflies/page.cjs`), with the world stepped by hand and a fixed seed, and writes screenshots to `local/shots/`.
 `bin/places-e2e.sh` does the same for the page of the places API (`crates/mono/tests/places/page.cjs`), and writes screenshots to `local/places-e2e/`.
 `bin/herring-e2e.sh` does the same for herring's page (`crates/herring/e2e`); it needs `CHROME` and runs with `TZ=UTC` as well.
-`bin/outside-e2e.sh` runs `acceptance/outside.test.mjs` (the weather page) against the real server, on a throwaway database and
+`bin/outside-e2e.sh` runs `acceptance/outside.test.mjs` (the weather page) and `acceptance/flip.test.mjs` (the coin flip) against the real server, on a throwaway database and
 with stand-ins for weather.gov and the radar (`bin/outside-e2e.mjs`); it needs `CHROME`. Those checks must not depend on the stand-ins' numbers, as `make acceptance` runs them against the live site.
 
 ## CI

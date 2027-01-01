@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # bin/outside-e2e.sh
 #
-# Run the weather page's browser checks (acceptance/outside.test.mjs) against the real server,
-# with throwaway databases (bin/test-db.sh) and stand-ins for weather.gov and the radar's source
-# (bin/outside-e2e.mjs). The browser's requests to other hosts are blocked, so nothing reaches the
-# internet.
+# Run the browser checks of the weather page (acceptance/outside.test.mjs) and of the coin flip
+# (acceptance/flip.test.mjs) against the real server, with throwaway databases (bin/test-db.sh) and
+# stand-ins for weather.gov and the radar's source (bin/outside-e2e.mjs). The weather page's requests
+# to other hosts are blocked, so nothing reaches the internet.
 #
 # Usage:
 #   bash bin/outside-e2e.sh [command...]

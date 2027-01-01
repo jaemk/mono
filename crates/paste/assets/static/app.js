@@ -156,6 +156,8 @@
         } else if (resp.status === 404) {
           complain("That key doesn't open this paste.");
           $("decryption-key").select();
+        } else if (resp.status === 429) {
+          complain("Too many keys were tried. Wait a minute and try again.");
         } else {
           complain("The paste didn't load. Try again in a minute.");
         }
