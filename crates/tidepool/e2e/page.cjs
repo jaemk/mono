@@ -145,7 +145,7 @@ const buried = (page, within) =>
     within,
   );
 
-const BUTTONS = "header button, header a, #zoom button, #clock button, #card .tour button";
+const BUTTONS = "header button, header a, #zoom button, footer button, #card .tour button";
 
 for (const [place, sizes] of [
   ["", [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]]],
@@ -252,7 +252,7 @@ const crossed = (page) =>
     );
   });
 
-for (const size of [[1280, 720], [390, 844], [360, 640], [667, 375]])
+for (const size of [[1280, 720], [390, 844], [390, 805], [390, 740], [360, 640], [667, 375]])
   test(`what the owners of the buoys ask for is in sight at ${size.join("x")}`, () =>
     visit(size, async (page) => {
       const words =
@@ -279,6 +279,64 @@ for (const size of [[1280, 720], [390, 844], [360, 640], [667, 375]])
       assert.deepEqual(await covered(page), [], "in a replay");
       assert.deepEqual(await crossed(page), [], "in a replay");
     }, "porthleven/"));
+
+for (const [place, title, ...sizes] of [
+  ["", "Quonnie tide pool", [1280, 720], [375, 600]],
+  ["porthleven/", "Porthleven tide pool", [1024, 768], [360, 640], [568, 320]],
+])
+for (const size of sizes)
+  test(`the title and the timeline of /${place} can be collapsed at ${size.join("x")}`, () =>
+    visit(size, async (page) => {
+      const [top, bottom] = ["header", "footer"].map((box) => page.locator(`${box} .fold`));
+      // The words that can be seen, a line for each box.
+      const shown = (box) => page.locator(box).innerText().then((words) => words.replace(/\s+/g, " ").trim());
+      const credit = place && " Real time data displayed on this page are from";
+      const tall = (box) => page.locator(box).evaluate((node) => node.offsetHeight);
+      const [whole, timeline] = [await tall("header"), await tall("footer")];
+
+      await top.click();
+      assert.equal(await shown("header"), title);
+      assert.ok((await tall("header")) < whole);
+      assert.ok(await page.locator("#play").isVisible(), "the timeline stays");
+      await bottom.click();
+      assert.match(await shown("footer"), new RegExp(`^(December|Dec) 27, \\d+:\\d\\d.[AP]M(.GMT)?${credit}`));
+      if (!place) assert.match(await shown("footer"), /M$/);
+      assert.ok((await tall("footer")) < timeline);
+      assert.deepEqual(await buried(page, BUTTONS), []);
+      if (place) assert.deepEqual(await covered(page), []);
+      await page.screenshot({ path: join(process.env.OUT, `${place.replace("/", "-")}${size.join("x")}-collapsed.png`) });
+
+      // The browser remembers it.
+      await page.reload();
+      await page.locator("header .fold[aria-expanded=false]").waitFor();
+      assert.equal(await shown("header"), title);
+      // All is there by then, though not in sight.
+      await page.locator("#meet:not([hidden])").waitFor({ state: "attached" });
+      // In a replay there is a way back.
+      await bottom.click();
+      await page.locator("#play").click();
+      await page.locator("#pause").waitFor();
+      await bottom.click();
+      assert.deepEqual(await buried(page, BUTTONS), [], "in a replay");
+      await page.locator("#now").click();
+      await page.locator("#now").waitFor({ state: "hidden" });
+
+      // The keyboard is not lost when a panel's own button is not there to go back to.
+      await top.focus();
+      await page.keyboard.press("Enter");
+      assert.ok(await page.locator("#weather").isVisible());
+      await page.locator("#open-log").click();
+      // On a small screen the panel is over the button.
+      await top.evaluate((button) => button.click());
+      await page.locator("#log .close").focus();
+      await page.keyboard.press("Enter");
+      assert.ok(await top.evaluate((button) => button === document.activeElement));
+      await page.keyboard.press("Enter");
+      await bottom.click();
+      for (const id of ["weather", "open-log", "meet", "play", "tide", "dates"])
+        assert.ok(await page.locator(`#${id}`).isVisible(), id);
+      assert.equal(await page.locator(".fold[aria-expanded=true]").count(), 2);
+    }, place));
 
 /** Waits until the chosen animal is in the open, not under a box. */
 const marked = (page) =>

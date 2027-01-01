@@ -803,7 +803,7 @@ function showPlace() {
 }
 
 function choose(id) {
-  if (!id && $("card").contains(document.activeElement)) $("meet").focus();
+  if (!id && $("card").contains(document.activeElement)) focusOn($("meet"));
   if (id && small()) closePanels();
   chosen = id;
   follow = Boolean(id);
@@ -959,7 +959,37 @@ function toggle(name, open) {
     panel.querySelector(".close").focus();
     panel.scrollTop = 0;
     if (name === "conditions") showConditions();
-  } else if (inside) opener.focus();
+  } else if (inside) focusOn(opener);
+}
+
+/** Gives a button the focus, or when its box is collapsed, the one that brings it back. */
+function focusOn(button) {
+  const shown = button.getClientRects().length > 0;
+  (shown ? button : button.closest("header, footer").querySelector(".fold")).focus();
+}
+
+/** The boxes that can be collapsed, and what the button of each says. */
+const FOLDS = { header: ["Weather and news", "M5,15L12,8L19,15"], footer: ["Timeline", "M5,9L12,16L19,9"] };
+
+/** Gives a box the button that collapses it, and leaves it the way it was on the last visit. */
+function foldable(name, [label, arrow]) {
+  const box = document.querySelector(name);
+  const button = document.createElement("button");
+  button.className = "fold";
+  button.setAttribute("aria-label", label);
+  button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${arrow}" /></svg>`;
+  const fold = (folded) => {
+    box.classList.toggle("folded", folded);
+    button.setAttribute("aria-expanded", String(!folded));
+    button.title = folded ? "Expand" : "Collapse";
+  };
+  fold(remembered(name) === "folded");
+  button.addEventListener("click", () => {
+    const folded = !box.classList.contains("folded");
+    fold(folded);
+    remembered(name, folded ? "folded" : "whole");
+  });
+  box.append(button);
 }
 
 function closePanels() {
@@ -1355,6 +1385,7 @@ function bind() {
     $(opener).addEventListener("click", () => toggle(name, $(name).hidden));
     $(name).querySelector(".close").addEventListener("click", () => toggle(name, false));
   }
+  for (const [name, its] of Object.entries(FOLDS)) foldable(name, its);
   // Timers sleep with the page.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && ready) ask();
