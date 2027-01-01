@@ -214,7 +214,7 @@ rules but can't change them. The rules are:
 
 | Rule | Default | Meaning |
 |------|---------|---------|
-| ask over | $10.00 | a purchase over this needs a request; at or under it, none |
+| ask over | $10.00 | a purchase over this needs the partner's approval; one at or under it doesn't (NOD-20, NOD-96) |
 | cooling off | see NOD-11 | how long a request waits before it can be approved |
 | allowance | off | a monthly amount, or off (NOD-22) |
 | purchase limit | off | how many purchases a week, month, or year may have, or off (NOD-39) |
@@ -242,8 +242,8 @@ While it runs, what the member asks for (asking again included) waits until the 
 its cooling off (NOD-11) if that is longer. A price edit (NOD-15) keeps that wait if the request was asked
 during it. The partner can skip the wait (NOD-17) for something they need. What was asked before it began
 goes on as usual, and both `decide` and the request's page say that the requester is on a no-buy. A
-purchase at or under `ask over` can still be logged, and the ask form says that it counts as bought during
-the no-buy, as does the form for what was bought without asking (NOD-91). An approval that would end during it, or within 7 days after, lasts until 7 days after it, so it
+purchase at or under `ask over` can still be logged or approved right away (NOD-96), and the ask form says that it
+counts as bought during the no-buy, as does the form for what was bought without asking (NOD-91). An approval that would end during it, or within 7 days after, lasts until 7 days after it, so it
 hurries nobody. Subscriptions renew as usual.
 
 Only the partner can end one early. A member can call off one they set for themselves until it begins, and
@@ -264,10 +264,11 @@ A request has a title (1-120 characters), price, how often it is paid (NOD-54), 
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
 borrowed (yes, no, didn't check). The category is one of the requester's own (NOD-85). It can be for a few
-things at once (NOD-84), say the last day of an offer (NOD-93), and be a gift that the partner doesn't know of yet (NOD-94). The ask form adds the `https://` to a web address typed
+things at once (NOD-84), say the last day of an offer (NOD-93), and be a gift that the partner doesn't know of yet (NOD-94).
+One at or under `ask over` says who approves it (NOD-96). The ask form adds the `https://` to a web address typed
 without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
-The very same ask sent again within 5 minutes, while the first is still cooling or waiting, is the
-same request and not a second one.
+The very same ask sent again within 5 minutes, while the first is still cooling or waiting, or approved
+right away and not bought, is the same request and not a second one.
 
 ### NOD-84
 A request can be for 2 to 20 items, each with a title (1-120 characters) and optionally a price and a link,
@@ -314,7 +315,9 @@ be such a gift, as the partner would see them or be told of each payment:
 
 - a subscription (NOD-54)
 - something from the list of things they want (NOD-65)
-- a purchase at or under `ask over` (NOD-20), which the form says to log once it's given
+- a small buy (NOD-20), as the partner sees what is logged. The form offers to have a gift at or under `ask over`
+  approved right away (NOD-96) or to ask the partner, and the one for what was bought without asking (NOD-91) says
+  to log it once it's given
 
 On its day the request gets back what it is, says so in its history, and is like any other. Nobody is notified. The
 day before, the requester is, to pick a later one if the gift isn't given yet. They can move the day on the request's
@@ -353,8 +356,8 @@ A request moves through these states:
 
 `decide_after` is the asked time plus the wait (NOD-11), or the end of a no-buy if that is later (NOD-74);
 a request whose `decide_after` has passed moves from cooling to waiting within a minute, and one with no
-wait starts in waiting. What was bought without asking (NOD-91) and a subscription they already had (NOD-92)
-are in bought from the start.
+wait starts in waiting. What needs no approval can be approved from the start (NOD-96). What was bought without
+asking (NOD-91) and a subscription they already had (NOD-92) are in bought from the start.
 
 ### NOD-15
 Until it is approved or refused (while cooling, waiting, todo, or parked) the requester can edit every
@@ -362,7 +365,8 @@ field, from its page and from an `edit` on `mine`. A price edit sets `decide_aft
 from the original asked time and the new price's wait; any other edit leaves the wait as
 it is. A parked request stays parked, until the new wait is over if that is later. The yes of one in todo (NOD-79) was
 to what it was, so an edit takes it back: the approver is notified and decides again, and the form says so first. Saving
-without a change does nothing. Edits are listed in the request's history
+without a change does nothing. An edit doesn't change who approves it: at a price at or under `ask over` it is still
+the partner's to decide, and the form says so. Edits are listed in the request's history
 with the old and new values; of a link, why now, what it replaces, and the items (NOD-84) only the old one, as the card
 has the new. Withdrawing is allowed from any state before bought and can't be
 undone.
@@ -370,7 +374,32 @@ undone.
 ### NOD-16
 A request may be asked again from a refused, withdrawn, expired, or parked one. The ask form opens
 with its fields, to change or not; the new request links to the earlier one and gets a fresh wait.
-Asking again from a parked request withdraws the parked one.
+Asking again from a parked request withdraws the parked one, as does asking again from one that was approved
+right away (NOD-96) and isn't bought yet.
+
+### NOD-96
+Something at or under `ask over`, or a subscription that costs no more than that a year, can be asked for too, and
+whoever asks picks who approves it. The ask form has the choice once the price is that low:
+
+- `log it as bought`: a small buy (NOD-20), which is no request. It isn't offered for a gift (NOD-94)
+- `approve it right away`: the request is approved for its price as it is asked, without a wait, also during a no-buy
+- `ask <partner>`: the request is like any other, with the wait its price gets (NOD-11)
+
+The first one offered is picked for a new ask, and for something asked again the one it was asked with before. Asked
+again after a no or a `not now`, it can't be approved right away, as it is the partner's to decide.
+Without the choice the server refuses such a request (400 `small`), and it refuses to approve one over `ask over` right
+away (400 `over`).
+
+Approved right away, it needs only a title, price, and category. It lasts, counts, and ends like any approval, and is
+shown where approved requests are, and to the partner in the history and on its page, as having needed no approval.
+The partner isn't asked, and isn't notified of it, its purchase or return, or a change to its price, as with a small
+buy. They can comment on it, but there is no yes of theirs to take back (NOD-40), and neither more time to ask for nor
+to give (NOD-52). Once it ends it can be asked for again. It counts in the stats as bought, and not among the requests
+approved.
+
+It can be bought for anything up to `ask over`, or up to what it was asked for at if the rule was lowered since. At more
+than that it can't be marked bought or sent back (NOD-18); it is asked for again at the new price, which its page offers,
+and the partner decides. When it is corrected to more than that after it was bought (NOD-89), the partner is notified.
 
 ### NOD-65
 A member keeps a list of things they want without asking for them: each has a title, and optionally a
@@ -589,7 +618,7 @@ yearly. The subscriptions on `mine` and "getting started" (NOD-71) lead to it.
 ## Small buys
 
 ### NOD-20
-A purchase at or under the `ask over` rule needs no request. The requester can log one (title,
+A purchase at or under the `ask over` rule needs no approval, though one can be asked for (NOD-96). The requester can log one (title,
 price, category, and the day, up to 31 days ago) so it counts toward the allowance; logging is
 optional, and the partner sees logged small buys in the history. The message shown after logging one
 has an `undo`. One can be changed or removed where it is listed, in the history and in the stats
@@ -875,7 +904,8 @@ notifications on or off for a device:
 | `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
 | `notification_settings`, `set_quiet_hours`, `set_notification_topic` | the member's quiet hours (NOD-51) and what they are notified of (NOD-88) |
 
-Amounts are in dollars. A yes needs the price the member saw, and may have the request's `version`, and one
+Amounts are in dollars. `ask_for` at or under `ask over` has to say who approves it (NOD-96), and the agent is told to ask
+the member which. A yes needs the price the member saw, and may have the request's `version`, and one
 edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
 An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules or
@@ -949,8 +979,9 @@ partner's approved, todo (NOD-79, with how much is done), and parked requests, o
 that more time was asked for first and marked, with a button to give it (NOD-52), and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
 
 ### NOD-33
-The ask form shows, as the price is typed, the wait it will get, which may be for a no-buy to end (NOD-74), and, under `ask over`, that it
-needs no request with a `log as a small buy` button instead. Sent with an answer missing, it says
+The ask form shows, as the price is typed, the wait it will get, which may be for a no-buy to end (NOD-74), and, at or
+under `ask over`, that it doesn't need asking, with the choice of NOD-96. The button to send it says what it does: log
+it, approve it, or ask. Sent with an answer missing, it says
 which, marks it, and goes to it; the rules form (NOD-35) does the same with a value it can't read.
 
 ### NOD-42

@@ -1419,7 +1419,7 @@
           el("li", {}, `ask for things, and decide on what ${p} asks for`),
           el("li", {}, `change ${p}'s rules, and set no-buys`),
           el("li", {}, "do the rest that you can in nod, and see what you marked as a gift")),
-        el("p", {}, "It can't approve what you ask for, change your own rules, or touch your account."),
+        el("p", {}, "It can't approve what needs your partner's yes, change your own rules, or touch your account."),
         el("p", {}, "Only allow this if you just added nod to it yourself. ",
           app.here ? "You go back to an app on this computer." : ["You go back to ", el("b", {}, host), "."]),
         form);
@@ -2085,8 +2085,8 @@
     /** The answers (NOD-13): why now as it was written, then the rest as
      *  short sentences with what was answered standing out. */
     function answers(r) {
-      // nothing was answered of what was never asked for (NOD-91), or of a
-      // gift (NOD-94)
+      // nothing was answered of what was never asked for (NOD-91), of a gift
+      // (NOD-94), or of what was approved right away (NOD-96)
       if (r.unasked || !r.use) return r.why ? el("div", { class: "answers" }, el("p", { class: "why" }, r.why)) : null;
       const fact = (before, answer, after) => [before, el("b", {}, answer), after];
       return el("div", { class: "answers" }, el("p", { class: "why" }, r.why),
@@ -2622,7 +2622,7 @@
         case "parked":
           return `${r.title} is already coming back ${dateText(r.parked_until)}.`;
         case "approved":
-          return `${p} already said yes to ${r.title}.`;
+          return r.auto_approved ? `${r.title} is already approved.` : `${p} already said yes to ${r.title}.`;
         case "todo":
           return `${p} already said yes to ${r.title}, once you've done what was asked.`;
         case "bought":
@@ -2636,7 +2636,7 @@
         case "withdrawn":
           return `You asked for ${r.title}, and let it go ${dateText(r.ended_at)}.`;
         default:
-          return `${p} said yes to ${r.title}, and you didn't buy it.`;
+          return r.auto_approved ? `You had ${r.title} approved, and didn't buy it.` : `${p} said yes to ${r.title}, and you didn't buy it.`;
       }
     }
 
@@ -2771,9 +2771,8 @@
         box,
         node,
         on,
-        /** Show the day, unless it's a small buy, which can't be one. */
-        arrange: (small) => {
-          dayField.hidden = !on() || editing || small;
+        arrange: () => {
+          dayField.hidden = !on() || editing;
         },
         kept: () => ({ gift: on() ? "yes" : "", hidden_until: day.value }),
         missing: () => (on() && !editing && !day.value ? [`Pick the day ${p} sees what it is.`, day] : null),
@@ -2805,8 +2804,16 @@
       // the one of the things I want it's for, if any (NOD-65)
       const want = r ? "" : from.want || "";
       const gift = giftFields(from, r, editing);
-      // what makes one think it over isn't asked of a gift, or of what was one
-      const brief = () => gift.on() || Boolean(r && !r.use && !r.unasked);
+      // what becomes of something that needs no approval (NOD-96), as it was
+      // picked; a gift isn't logged, as the partner sees small buys
+      let way = from.approval || (!again ? "log" : r.auto_approved ? "auto" : "partner");
+      const wayNow = () => (gift.on() && way === "log" ? "auto" : way);
+      const yearly = () => yearCents(parseDollars(priceBox.value), every());
+      const isSmall = () => !editing && parseDollars(priceBox.value) !== null && yearly() <= rules.ask_over_cents;
+      const atOnce = () => isSmall() && wayNow() === "auto";
+      // what makes one think it over isn't asked of a gift, of what was one,
+      // or of what is approved right away
+      const brief = () => gift.on() || atOnce() || Boolean(r && !r.use && !r.unasked && !r.auto_approved);
       const items = itemRows(title, priceBox, link, things, most, () => {
         arrange();
         update();
@@ -2825,7 +2832,6 @@
         linkField.hidden = many && !link.value.trim();
         // on that list it would be seen
         if (list) list.parentNode.hidden = many || gift.on();
-        if (had) had.parentNode.hidden = many;
         const above = many ? items.box : priceField;
         if (most && above.nextSibling !== items.add) above.after(items.add);
         offer();
@@ -2846,16 +2852,17 @@
       const tooLate = (ms) => lastDay.value >= today && dayAt(ms) > lastDay.value;
       const why = el("textarea", { name: "why", maxlength: "500" });
       const whyField = field("Why now?", why);
+      const offerField = field("Last day of the offer", lastDay, " ");
       const thought = [field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: from.replaces })),
         seg("How often will you use it?", "use", USES, from.use),
         seg("Could it be used or borrowed?", "checked", CHECKED, from.checked)];
       const full = el("div", { class: "form", id: "full-form" },
         linkField,
         whyField,
-        field("Last day of the offer", lastDay, `optional, for a price that ends. ${p} sees it too.`),
+        offerField,
         thought,
         el("div", { class: "form-actions" }, cancel(),
-          el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : again ? "ask again" : `ask ${p}`)));
+          el("button", { class: "btn yes", type: "submit", id: "ask-send" })));
       why.value = from.why || "";
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
       const smallDay = input({ type: "date", name: "on", value: dayValue(0), min: dayValue(-LOG_DAYS), max: dayValue(0) });
@@ -2869,26 +2876,36 @@
       // a no-buy holds what is asked for in it, and an edit of that (NOD-74)
       const noBuy = onNoBuy(rr.no_buy) && (!editing || Date.parse(r.asked_at) >= Date.parse(rr.no_buy.starts_at)) ? rr.no_buy : null;
       const holds = (hours) => Boolean(noBuy) && Date.parse(noBuy.ends_at) > (editing ? Date.parse(r.asked_at) : now()) + hours * HOUR;
+      const ways = editing ? null : seg("What do you want to do?", "approval", [["log", "log it as bought"],
+        // after a no or a not now it's theirs to approve
+        again && ["refused", "parked"].includes(r.state) ? null : ["auto", "approve it right away"], ["partner", `ask ${p}`]].filter(Boolean), way);
       const update = () => {
         const cents = parseDollars(priceBox.value);
-        // the rules go by a year of it (NOD-54)
-        const yearly = cents === null ? null : yearCents(cents, every());
-        const isSmall = cents !== null && yearly <= rules.ask_over_cents && !editing;
-        full.hidden = isSmall;
-        small.hidden = !isSmall;
         const secret = gift.on();
-        gift.arrange(isSmall);
+        const logs = isSmall() && wayNow() === "log";
+        full.hidden = logs;
+        small.hidden = !logs;
+        gift.arrange();
         pays.hidden = secret;
+        // for a small one, logging it is among the ways
+        if (had) had.parentNode.hidden = items.many() || (isSmall() && !secret);
+        if (ways) {
+          ways.hidden = !isSmall();
+          for (const c of ways.querySelectorAll("input")) {
+            c.checked = c.value === wayNow();
+            if (c.value === "log") c.parentNode.hidden = secret;
+          }
+        }
+        offerField.querySelector("small").textContent = `optional, for a price that ends${atOnce() ? "" : `. ${p} sees it too.`}`;
+        full.querySelector("#ask-send").textContent = editing ? "save" : atOnce() ? "approve it" : again ? "ask again" : `ask ${p}`;
         for (const n of thought) n.hidden = brief();
         whyField.querySelector("span").textContent = brief() ? "Anything to add?" : "Why now?";
         why.setAttribute("placeholder", secret ? `optional, ${p} sees it with the rest` : brief() ? "optional" : "what changed, or why it can't wait");
-        // where it would be seen at once
-        smallField.hidden = secret;
-        logSmall.hidden = secret;
         const category = picked(f, "category");
         // `rated` is absent from a server a deploy hasn't reached yet
-        month.replaceChildren(...[cents === null || (isSmall && secret) ? null : withThis("", ...countsOn(isSmall && smallDay.value, rr.allowance, rr.buys), cents,
-          { category, rated: isSmall || secret ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
+        month.replaceChildren(...[cents === null ? null : withThis("", ...countsOn(logs && smallDay.value, rr.allowance, rr.buys), cents,
+          { category, rated: logs || secret ? null : (rr.rated || {})[category], asking: !logs && !atOnce() })].filter(Boolean));
+        const under = [el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`)];
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
           wait.textContent = r.state === "parked" ? `It still comes back ${dateText(r.parked_until)}${tooLate(Date.parse(r.parked_until)) ? ", after the offer ends" : ""}.`
@@ -2896,16 +2913,16 @@
         } else if (cents === null) {
           wait.className = "wait none";
           wait.textContent = "Type a price to see how long it waits.";
-        } else if (yearly <= rules.ask_over_cents) {
+        } else if (logs || atOnce()) {
+          const until = noBuy ? dayText(noBuy.last_on) : "";
           wait.className = "wait small";
-          wait.replaceChildren(el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`),
-            secret ? ` doesn't need asking, and ${p} sees small buys. ${editing ? "Withdraw this, and log it" : "Log it"} once you've given it.`
-              : editing ? " doesn't need asking. Withdraw this and log it as a small buy."
-              : noBuy ? ` doesn't need asking, but you're on a no-buy until ${dayText(noBuy.last_on)}, and it counts as bought in it.`
-                : " doesn't need asking. Log it so it counts toward your spending.");
+          wait.replaceChildren(...under, atOnce() ? ` doesn't need asking. It's approved right away, and you have ${daysText(rules.approval_days)} to ${every() ? "start" : "buy"} it.${noBuy ? ` You're on a no-buy until ${until}, and it counts as bought in it if you ${every() ? "start" : "buy"} it by then.` : ""}`
+            : noBuy ? ` doesn't need asking, but you're on a no-buy until ${until}, and it counts as bought in it.`
+              : " doesn't need asking. Log it so it counts toward your spending.");
         } else {
-          const hours = waitHours(rules, yearly);
-          const comes = every() === "month" ? [el("b", {}, perText(yearly, "year")), ". "] : [];
+          const hours = waitHours(rules, yearly());
+          const comes = yearly() <= rules.ask_over_cents ? [...under, ` doesn't need asking, but ${editing ? `you asked, so ${p} decides` : "you can"}. `]
+            : every() === "month" ? [el("b", {}, perText(yearly(), "year")), ". "] : [];
           const over = holds(hours) ? Date.parse(noBuy.ends_at) : (editing ? Date.parse(r.asked_at) : now()) + hours * HOUR;
           const late = tooLate(over);
           if (holds(hours)) {
@@ -2935,7 +2952,9 @@
       const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces", "offer_ends"]), items: items.kept(),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
         // once is where it starts, so nothing to keep
-        pays: every() ? picked(f, "pays") : "", want, ...(gift.on() ? gift.kept() : {}) });
+        pays: every() ? picked(f, "pays") : "", want, ...(gift.on() ? gift.kept() : {}),
+        // nor is logging it, and it says nothing of what costs more
+        approval: isSmall() && way !== "log" ? way : "" });
       // small buys logged often fill the form in, until something is typed
       // (NOD-53); absent from a server a deploy hasn't reached yet
       const usual = r ? [] : rr.often || [];
@@ -2947,6 +2966,7 @@
             priceBox.value = priceInput(s.price_cents);
             for (const c of categories.querySelectorAll("input")) c.checked = c.value === s.category;
             for (const c of pays.querySelectorAll("input")) c.checked = c.value === "once";
+            way = "log";
             look();
             offer();
             update();
@@ -2979,7 +2999,7 @@
       if (had) had.addEventListener("click", keep);
       f.append(editing && r.state === "todo" ? el("p", { class: "wait none", id: "edit-tell" }, `${p} said yes to it as it is, so a change asks ${p} to decide again.`) : "",
         editing && giftUntil(r) ? giftUntil(r) : "",
-        often, items.box, titleField, before, priceField, pays, wait, month,
+        often, items.box, titleField, before, priceField, pays, wait, ways || "", month,
         list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "",
         had ? el("p", { class: "not-yet" }, "Already bought it?", had) : "",
         // not of something the partner has seen, or sees on my list
@@ -2989,6 +3009,10 @@
       lastDay.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
+      if (ways) ways.addEventListener("change", () => {
+        way = picked(f, "approval");
+        update();
+      });
       gift.box.addEventListener("change", () => {
         arrange();
         update();
@@ -3011,6 +3035,7 @@
         // a blank one takes off the day it had
         offer_ends: lastDay.value || (r ? "" : undefined),
         want: Number(want) || undefined,
+        approval: isSmall() ? wayNow() : undefined,
       });
       const group = (name) => f.elements[name][0].closest("fieldset");
       // the first answer missing: what to say, and where it goes
@@ -3036,14 +3061,15 @@
           const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: gift.sent(d) })
             : await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", gift.sent(d));
           if (!r) keepDraft(null);
-          say(editing ? (r.state === "todo" && v.state !== "todo" ? `Saved. ${p} decides again.` : "Saved.") : v.state === "waiting" ? `Asked. ${p} can decide now.`
+          say(editing ? (r.state === "todo" && v.state !== "todo" ? `Saved. ${p} decides again.` : "Saved.")
+            : v.state === "approved" ? `Approved. You have until ${dateText(v.approval_ends)} to ${v.every ? "start" : "buy"} it.` : v.state === "waiting" ? `Asked. ${p} can decide now.`
             : v.waits_for_no_buy ? "Asked. It waits until your no-buy is over." : "Asked. You'll sleep on it first.");
           await go(`${BASE}/r/${v.id}`, true);
         }, send);
       });
       const logIt = () => {
         const d = draft();
-        const problem = gift.on() ? [`${p} sees small buys. Log it once you've given it.`, priceBox] : missing(d);
+        const problem = missing(d);
         if (problem) return wrong(...problem);
         return act(async () => {
           await logSmallBuy({ title: d.title, price_cents: d.price_cents, category: d.category, on: earlier(smallDay), want: d.want });
@@ -3281,6 +3307,8 @@
             : `${FIELDS[c.field]} was: ${c.from}`));
           return [`${who} changed ${parts.join(", ") || "it"}`, was.join("\n") || null];
         }
+        case "auto_approved":
+          return [`Approved right away, as ${dollars(d.ask_over_cents)}${r.every ? " a year" : ""} or under needs no approval`];
         case "approved":
           // the yes of whoever wrote the list, which came by itself (NOD-79)
           if (d.todos_done) return [`${who === "You" ? "Your" : `${who}'s`} yes counts, now that it's done`];
@@ -3469,7 +3497,8 @@
           const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents) });
           const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
           const costHint = "Type what it cost, like 32 or 31.99.";
-          const sendBack = button("send it back", "dusk", (b) => {
+          // without a yes of theirs to go back to, it's asked for instead (NOD-96)
+          const sendBack = r.auto_approved ? nav("", `ask ${partnerName()} at the new price`, { class: "btn dusk" }) : button("send it back", "dusk", (b) => {
             const cents = parseDollars(amount.value);
             if (cents === null) return wrong(costHint, amount);
             return post("send-back", { price_cents: cents }, b, `Sent back at ${dollars(cents)}.`);
@@ -3492,6 +3521,7 @@
                 problem.textContent = e.message;
                 problem.hidden = false;
                 sendBack.hidden = false;
+                if (r.auto_approved) sendBack.setAttribute("href", `${BASE}/ask?again=${r.id}&cents=${cents}`);
                 return undefined;
               }
               say(r.every ? "Started." : "Bought.", () => notBought());
@@ -3559,7 +3589,8 @@
         const label = { approved: "take back your yes", todo: "take back your yes", parked: "decide now", refused: "take back your no" }[r.state];
         // what taking it back does to the one who asked
         const told = { approved: "is told to hold off on buying it", todo: "is told there's nothing to do for it for now" }[r.state];
-        extras.append(button(label, "small", (b) => {
+        // what needed no approval has no yes to take back (NOD-96)
+        if (!r.auto_approved) extras.append(button(label, "small", (b) => {
           if (told && win.confirm && !win.confirm(`Take back your yes? ${r.requester} ${told}.`)) return undefined;
           return reopen(r.id, b);
         }));
@@ -4193,6 +4224,7 @@
         part("What it can do", list("ul", [
           "See what you and your partner ask for, buy, and want, with your rules and spending.",
           "Ask for things, change or withdraw what you asked for, and comment.",
+          "Have something that costs too little to need approval approved right away, or ask your partner all the same.",
           "Ask for a gift for your partner, who sees only the price until a day you pick.",
           "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
           "Mark what you had to do first as done.",
@@ -4202,7 +4234,7 @@
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
           "Look through your history, your stats, and each payment behind them, and find and mark gift ideas.",
           "Set your quiet hours, and what you're notified of.",
-        ]), el("p", {}, "It can't approve what you ask for, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
+        ]), el("p", {}, "It can't approve what needs your partner's yes, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
         el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you."),
         el("p", {}, "If you're in more than one household, it acts in the one you pick when you allow it, and sees nothing of the others.")),
         part("Keeping an eye on it", list("ul", [
@@ -4509,7 +4541,7 @@
       switch (r.state) {
         case "bought":
           if (r.every) return r.cancelled_at ? `cancelled ${dateText(r.cancelled_at)}` : `${r.unasked ? "added" : "started"} ${day}`;
-          return `bought ${r.buyer_id ? `by ${boughtByMe(r) ? "you" : r.buyer} ` : ""}${day}${r.unasked ? ", without asking" : ""}`;
+          return `bought ${r.buyer_id ? `by ${boughtByMe(r) ? "you" : r.buyer} ` : ""}${day}${r.unasked ? ", without asking" : r.auto_approved ? ", needed no approval" : ""}`;
         case "returned":
           return `returned ${day}`;
         case "refused":

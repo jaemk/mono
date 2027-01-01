@@ -63,6 +63,7 @@ const LISTS: [List; 9] = [
                   'approved_cents', r.approved_cents, 'approval_ends', r.approval_ends,
                   'bought_at', r.bought_at, 'actual_cents', r.actual_cents,
                   'without_asking', CASE WHEN r.unasked THEN true END,
+                  'auto_approved', CASE WHEN r.auto_approved THEN true END,
                   'bought_by', (SELECT name FROM members WHERE id = r.buyer_id),
                   'return_by', r.return_by, 'renews_on', r.renews_on, 'renew_cents', r.renew_cents,
                   'cancelled_at', r.cancelled_at, 'worth_rating', r.worth_rating,

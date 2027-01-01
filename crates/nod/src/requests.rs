@@ -4,7 +4,7 @@
 //! be done before a yes counts in `todos.rs`, and what is put right after
 //! buying in `purchases.rs`.
 
-use crate::accounts::{self, Me};
+use crate::accounts::{self, Me, Member};
 use crate::categories;
 use crate::error::{ApiError, Result};
 use crate::items::{self, Item};
@@ -14,7 +14,7 @@ use crate::notify::{self, Note};
 use crate::offers;
 use crate::purchases;
 use crate::returns;
-use crate::rules;
+use crate::rules::{self, Rules};
 use crate::subs::{self, cost, per, year_cents, Every};
 use crate::surprise;
 use crate::todos;
@@ -82,7 +82,21 @@ pub struct Draft {
     /// gift to them (NOD-94). One asked again stays one without it.
     #[serde(default)]
     pub hidden_until: Option<String>,
+    /// Who approves it if it costs no more than needs approval (NOD-96), which
+    /// has to be said then: `auto`, which is right away, or `partner`. What
+    /// costs more is the partner's to approve.
+    #[serde(default)]
+    pub approval: Option<String>,
 }
+
+/// Who approves something that needs no approval (NOD-96).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Approval {
+    Auto,
+    Partner,
+}
+
+pub const APPROVALS: [&str; 2] = ["auto", "partner"];
 
 /// A [`Draft`] that passed its checks.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,13 +180,25 @@ pub fn check_link(raw: Option<&str>) -> Result<Option<String>> {
 }
 
 impl Draft {
+    fn approval(&self) -> Result<Option<Approval>> {
+        let Some(raw) = self.approval.as_deref().filter(|a| !a.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let auto = one_of(raw, &APPROVALS, "approval")? == APPROVALS[0];
+        Ok(Some(if auto {
+            Approval::Auto
+        } else {
+            Approval::Partner
+        }))
+    }
+
     /// Its checks, but for whether the category is one of theirs, which
     /// [`categories::pick`] knows, and whether its days are near enough, for
     /// [`offers::check`] and [`surprise::day`]. What is asked to think it over
-    /// can be left blank for a `gift`.
-    fn clean(&self, gift: bool) -> Result<Clean> {
+    /// can be left blank if it's `brief`: a gift, or approved right away.
+    fn clean(&self, brief: bool) -> Result<Clean> {
         let picked = |raw: &str, options: &[&str], what: &str| {
-            if gift && raw.trim().is_empty() {
+            if brief && raw.trim().is_empty() {
                 return Ok(String::new());
             }
             one_of(raw, options, what)
@@ -192,7 +218,7 @@ impl Draft {
             why: text(
                 &self.why,
                 "why now",
-                usize::from(!gift),
+                usize::from(!brief),
                 MAX_WHY_CHARS,
                 true,
             )?,
@@ -214,9 +240,12 @@ impl Draft {
     /// do, and whose items and offer it keeps when it doesn't say. A gift the
     /// partner doesn't know of stays one, until another day if it says so.
     async fn clean_from(&self, conn: &mut PgConnection, me: &Me, r: &Req) -> Result<Clean> {
-        // one whose day came has no answers to what gifts aren't asked
-        let gift = r.hidden_until.is_some() || r.use_freq.is_empty();
-        let mut d = self.clean(gift)?;
+        // one whose day came has no answers to what gifts aren't asked, but the
+        // partner has them when asked for what was approved without them
+        let brief = self.approval()? == Some(Approval::Auto)
+            || r.hidden_until.is_some()
+            || (r.use_freq.is_empty() && !r.auto_approved);
+        let mut d = self.clean(brief)?;
         d.hidden_until = surprise::day(me, self.hidden_until.as_deref())?;
         if d.hidden_until.is_some() && r.hidden_until.is_none() {
             return Err(ApiError::conflict("your partner has seen what it is"));
@@ -287,7 +316,8 @@ pub(crate) use parked_until;
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
 /// `items` is what it's for when that's more than one thing, or null (NOD-84).
 /// `unasked` is true of what was bought without asking (NOD-91), and of a
-/// subscription they already had (NOD-92). `offer_ends` is the last day of the
+/// subscription they already had (NOD-92), and `auto_approved` of what was
+/// approved as it was asked for (NOD-96). `offer_ends` is the last day of the
 /// offer on it (NOD-93). `hidden_until` is the day from which the requester's
 /// partner sees what a gift is (NOD-94): until then the row says only that it's
 /// one, and what it is is laid over that for the requester.
@@ -329,11 +359,11 @@ pub const REQUEST_JSON: &str = concat!(
         FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
             AND o.state = 'bought' AND o.worth_rating IS NOT NULL) END,
     'time_asked', r.time_asked,
-    'can_ask_time', r.requester_id = $1 AND NOT r.time_asked AND (
+    'can_ask_time', r.requester_id = $1 AND NOT r.time_asked AND NOT r.auto_approved AND (
         (r.state = 'approved' AND r.approval_ends <= now() + interval '2 days')
         OR (r.state = 'expired' AND r.ended_at > now() - interval '7 days'
             AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id))),
-    'can_give_time', r.requester_id <> $1 AND (r.state = 'approved'
+    'can_give_time', r.requester_id <> $1 AND NOT r.auto_approved AND (r.state = 'approved'
         OR (r.state = 'expired' AND r.ended_at > now() - interval '7 days'
             AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id))),
     'nudge_after', CASE WHEN r.requester_id = $1 AND r.state = 'waiting' THEN (
@@ -354,6 +384,7 @@ pub const REQUEST_JSON: &str = concat!(
     || jsonb_build_object('buyer_id', r.buyer_id, 'items', r.items,
     'return_by', r.return_by, 'return_due', r.return_due,
     'unasked', CASE WHEN r.unasked THEN true END, 'offer_ends', r.offer_ends,
+    'auto_approved', CASE WHEN r.auto_approved THEN true END,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
     'todos', (SELECT jsonb_agg(jsonb_build_object('id', t.id, 'what', t.what,
@@ -417,6 +448,9 @@ pub struct Req {
     pub todo_check: bool,
     /// Recorded without asking for it (NOD-91, NOD-92).
     pub unasked: bool,
+    /// Approved as it was asked for, at a price that needs no approval
+    /// (NOD-96).
+    pub auto_approved: bool,
 }
 
 impl Req {
@@ -455,6 +489,26 @@ impl Req {
             "start"
         } else {
             "buy"
+        }
+    }
+
+    /// `me`'s partner, if they hear what `me` does with it: not of what they
+    /// weren't asked to approve (NOD-96), as with a small buy.
+    pub fn told<'a>(&self, me: &'a Me) -> Option<&'a Member> {
+        let quiet = self.auto_approved && self.requester_id == me.id();
+        me.partner.as_ref().filter(|_| !quiet)
+    }
+
+    /// Whether `cents`, what it or one payment of it costs, is more than it may
+    /// be bought for: over what the partner approved by more than the price
+    /// slack (NOD-18). What was approved without them can cost whatever needs
+    /// no approval, or what it was asked for at (NOD-96).
+    pub fn costs_too_much(&self, rules: &Rules, cents: i64) -> bool {
+        let approved = self.approved_cents.unwrap_or(self.price_cents);
+        if self.auto_approved {
+            cents > approved && year_cents(cents, self.every) > rules.ask_over_cents
+        } else {
+            !rules.within_slack(approved, cents)
         }
     }
 }
@@ -519,6 +573,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         has_next: row.get("has_next"),
         todo_check: row.get("todo_check"),
         unasked: row.get("unasked"),
+        auto_approved: row.get("auto_approved"),
     })
 }
 
@@ -569,29 +624,27 @@ pub fn buyer_only(r: &Req, me: &Me) -> Result<()> {
     Ok(())
 }
 
-/// `400 small` for a price that needs no request (NOD-20).
-pub fn too_small(ask_over: i64) -> ApiError {
-    ApiError::new(
-        StatusCode::BAD_REQUEST,
-        "small",
-        format!(
-            "{} or under needs no request; log it as a small buy",
-            dollars(ask_over)
+/// Whether `d` is approved right away, which whoever asks for it picks if it
+/// costs no more than needs approval (NOD-96): `400 small` if they don't say, and
+/// `400 over` for what their partner has to approve.
+fn approved_at_once(d: &Clean, rules: &Rules, approval: Option<Approval>) -> Result<bool> {
+    let over = dollars(rules.ask_over_cents);
+    let refuse = |code, message| Err(ApiError::new(StatusCode::BAD_REQUEST, code, message));
+    match (d.year_cents() <= rules.ask_over_cents, approval) {
+        (true, None) => {
+            // what is logged can be seen (NOD-94)
+            let log = match d.hidden_until {
+                Some(_) => "",
+                None => ", or log it as a small buy once it's bought",
+            };
+            refuse("small", format!("{over} or under needs no approval: have it approved right away or ask your partner all the same{log}"))
+        }
+        (false, Some(Approval::Auto)) => refuse(
+            "over",
+            format!("over {over}, so your partner has to approve it"),
         ),
-    )
-}
-
-/// [`too_small`] for `d`, which if it's a gift says that what is logged can be
-/// seen (NOD-94).
-pub fn too_small_for(d: &Clean, ask_over: i64) -> ApiError {
-    let mut e = too_small(ask_over);
-    if d.hidden_until.is_some() {
-        e.message = format!(
-            "{} or under needs no request; log it as a small buy once you've given it, as your partner can see those",
-            dollars(ask_over)
-        );
+        (_, approval) => Ok(approval == Some(Approval::Auto)),
     }
-    e
 }
 
 /// What tells `me` that their agent acted on what their partner asked for, in
@@ -748,17 +801,24 @@ pub async fn room_today(conn: &mut PgConnection, me: &Me) -> Result<()> {
     Ok(())
 }
 
-/// Insert a request from `me` with `wait_hours` of cooling off, or until the
-/// no-buy that holds it is over (NOD-74), returning its id. A gift mark on
-/// `prior` carries over (NOD-25).
+/// Insert a request from `me` with the cooling off that `rules` have for it, or
+/// until the no-buy that holds it is over (NOD-74), returning its id. One
+/// that is approved `at_once` has neither (NOD-96). A gift mark on `prior`
+/// carries over (NOD-25).
 async fn insert(
     conn: &mut PgConnection,
     me: &Me,
     d: &Clean,
-    wait_hours: i32,
+    rules: &Rules,
     hold: Option<Hold>,
+    at_once: bool,
     prior: Option<i64>,
 ) -> Result<i64> {
+    let (wait_hours, hold) = if at_once {
+        (0, None)
+    } else {
+        (rules.wait_hours(d.year_cents()), hold)
+    };
     let open: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM requests
          WHERE requester_id = $1 AND state IN ('cooling', 'waiting', 'todo', 'parked', 'approved')",
@@ -782,11 +842,11 @@ async fn insert(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
              prior_id, every, items, offer_ends, hidden, hidden_until, hidden_told,
-             worth_dismissed, worth_notified, gift)
+             worth_dismissed, worth_notified, auto_approved, gift)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
              greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15, $16,
-             $17, $18, $19, $17 IS NOT NULL, $17 IS NOT NULL,
+             $17, $18, $19, $17 IS NOT NULL, $17 IS NOT NULL, $20,
              coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
          FROM (SELECT now() + make_interval(hours => $11) AS own) w
          RETURNING id, state, own_decide_after IS NOT NULL AS held",
@@ -810,6 +870,7 @@ async fn insert(
     .bind(hidden)
     .bind(d.hidden_until.map(|d| d.to_sqlx()))
     .bind(told)
+    .bind(at_once)
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -830,7 +891,13 @@ async fn insert(
                 "hidden_until": d.hidden_until }),
     )
     .await?;
-    if row.get::<String, _>("state") == "waiting" {
+    if at_once {
+        let r = lock(conn, me, id).await?;
+        let (days, _) = approve(conn, me, &r, d.price_cents).await?;
+        let data = json!({ "amount_cents": d.price_cents, "days": days,
+                           "ask_over_cents": rules.ask_over_cents });
+        event(conn, id, Some(me), "auto_approved", data).await?;
+    } else if row.get::<String, _>("state") == "waiting" {
         let partner = me.partner()?;
         let price = cost(d.price_cents, d.every);
         let body = offers::with_end(conn, id, &me.time_zone(), price).await?;
@@ -844,12 +911,19 @@ async fn insert(
 /// that never heard the first was saved.
 pub const SAME_ASK_MINUTES: i32 = 5;
 
-/// The open request `me` just made with exactly `d`'s answers, if any.
-async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Option<i64>> {
+/// The open request `me` just made with exactly `d`'s answers, if any, approved
+/// `at_once` or not.
+async fn just_asked(
+    conn: &mut PgConnection,
+    me: &Me,
+    d: &Clean,
+    at_once: bool,
+) -> Result<Option<i64>> {
     let (shown, hidden) = surprise::split(d);
     Ok(sqlx::query_scalar(
         "SELECT id FROM requests
-         WHERE requester_id = $1 AND state IN ('cooling', 'waiting') AND prior_id IS NULL
+         WHERE requester_id = $1 AND prior_id IS NULL AND auto_approved = $16
+             AND (state IN ('cooling', 'waiting') OR (auto_approved AND state = 'approved'))
              AND asked_at > now() - make_interval(mins => $2)
              AND title = $3 AND price_cents = $4 AND category = $5
              AND link IS NOT DISTINCT FROM $6 AND why = $7
@@ -874,6 +948,7 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
     .bind(d.offer_ends.map(|d| d.to_sqlx()))
     .bind(hidden)
     .bind(d.hidden_until.map(|d| d.to_sqlx()))
+    .bind(at_once)
     .fetch_optional(&mut *conn)
     .await?)
 }
@@ -883,8 +958,10 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
 /// request's id, or that of the same one asked moments ago.
 pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> Result<i64> {
     me.partner()?;
+    let approval = draft.approval()?;
+    let auto = approval == Some(Approval::Auto);
     let hidden_until = surprise::day(me, draft.hidden_until.as_deref())?;
-    let mut d = draft.clean(hidden_until.is_some())?;
+    let mut d = draft.clean(hidden_until.is_some() || auto)?;
     d.hidden_until = hidden_until;
     surprise::check(me, &d, want)?;
     offers::check(d.offer_ends, None, subs::today(me))?;
@@ -892,16 +969,13 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> R
     // one at a time, so a second try waits to see the first
     accounts::take_turn(&mut tx, me).await?;
     d.category = categories::pick(&mut tx, me.id(), &d.category, None).await?;
-    if let Some(id) = just_asked(&mut tx, me, &d).await? {
+    if let Some(id) = just_asked(&mut tx, me, &d, auto).await? {
         return Ok(id);
     }
     let rules = rules::load(&mut tx, me.id()).await?;
-    if d.year_cents() <= rules.ask_over_cents {
-        return Err(too_small_for(&d, rules.ask_over_cents));
-    }
+    let at_once = approved_at_once(&d, &rules, approval)?;
     let hold = no_buy::hold(&mut tx, me).await?;
-    let wait = rules.wait_hours(d.year_cents());
-    let id = insert(&mut tx, me, &d, wait, hold, None).await?;
+    let id = insert(&mut tx, me, &d, &rules, hold, at_once, None).await?;
     if let Some(want) = want {
         // already got as a gift, which the partner sees on the request too
         // (NOD-25)
@@ -965,10 +1039,15 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
-    let d = draft.clean_from(&mut tx, me, &r).await?;
     if !r.is(&["cooling", "waiting", "todo", "parked"]) {
         return Err(not_now(&r));
     }
+    if draft.approval()?.is_some() {
+        return Err(ApiError::invalid(
+            "who approves it can't be changed in an edit; withdraw it and ask again",
+        ));
+    }
+    let d = draft.clean_from(&mut tx, me, &r).await?;
     if d.hidden_until != r.hidden_until {
         return Err(ApiError::invalid(
             "the day your partner sees what it is can't be changed in an edit",
@@ -982,10 +1061,8 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let wait = if d.price_cents == r.price_cents && d.every == r.every {
         None
     } else {
+        // one that needs no approval now was asked for, so the partner decides
         let rules = rules::load(&mut tx, me.id()).await?;
-        if d.year_cents() <= rules.ask_over_cents {
-            return Err(too_small_for(&d, rules.ask_over_cents));
-        }
         Some(rules.wait_hours(d.year_cents()))
     };
     let hold = hold.filter(|h| r.asked_at >= h.from);
@@ -1416,6 +1493,9 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     if !r.is(&["approved", "todo", "parked", "refused"]) {
         return Err(not_now(&r));
     }
+    if r.auto_approved {
+        return Err(no_yes());
+    }
     if r.has_next {
         return Err(ApiError::conflict("that request was already asked again"));
     }
@@ -1531,16 +1611,24 @@ pub async fn bought(db: &DbPool, me: &Me, id: i64, b: &Bought) -> Result<()> {
     let actual = check_price(b.actual_cents.unwrap_or(approved), "actual price")?;
     let at = purchases::bought_at(me, &r, b.bought_on.as_deref())?;
     let rules = rules::load(&mut tx, me.id()).await?;
-    if !rules.within_slack(approved, actual) {
+    if r.costs_too_much(&rules, actual) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "over_slack",
-            format!(
-                "{} is more than {}% over the approved {}; send it back with the new price",
-                dollars(actual),
-                rules.slack_pct,
-                dollars(approved)
-            ),
+            if r.auto_approved {
+                format!(
+                    "{} is over {}, so your partner has to approve it; ask for it at that price",
+                    cost(actual, r.every),
+                    dollars(rules.ask_over_cents)
+                )
+            } else {
+                format!(
+                    "{} is more than {}% over the approved {}; send it back with the new price",
+                    dollars(actual),
+                    rules.slack_pct,
+                    dollars(approved)
+                )
+            },
         ));
     }
     sqlx::query(
@@ -1569,7 +1657,7 @@ pub async fn bought(db: &DbPool, me: &Me, id: i64, b: &Bought) -> Result<()> {
             "return_by": return_by }),
     )
     .await?;
-    if let Some(partner) = &me.partner {
+    if let Some(partner) = r.told(me) {
         let price = cost(actual, r.every);
         let mut body = if actual == approved {
             price
@@ -1723,7 +1811,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<bool> {
         return Err(too_late(&r));
     }
     event(&mut tx, id, Some(me), "not_bought", json!({})).await?;
-    if let Some(partner) = &me.partner {
+    if let Some(partner) = r.told(me) {
         notify::add(
             &mut tx,
             Note {
@@ -1754,6 +1842,16 @@ pub async fn offered(conn: &mut PgConnection, me: &Me, id: i64, flag: &str) -> R
         .await?)
 }
 
+/// `409` for changing a yes that the partner didn't have to give (NOD-96).
+fn no_yes() -> ApiError {
+    ApiError::conflict("it needed no approval, so there's no yes of yours to change")
+}
+
+/// The same for the requester, who can ask for it again.
+fn ask_again_instead() -> ApiError {
+    ApiError::conflict("your partner didn't have to approve it, so ask for it again instead")
+}
+
 /// Ask the partner for more time on an approval that is about to end, or
 /// ended lately (NOD-52).
 pub async fn ask_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
@@ -1762,6 +1860,9 @@ pub async fn ask_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     own_only(&r, me)?;
     if !r.is(&["approved", "expired"]) {
         return Err(not_now(&r));
+    }
+    if r.auto_approved {
+        return Err(ask_again_instead());
     }
     if !offered(&mut tx, me, id, "can_ask_time").await? {
         return Err(ApiError::conflict(
@@ -1802,6 +1903,9 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     partner_only(&r, me)?;
     if !r.is(&["approved", "expired"]) {
         return Err(not_now(&r));
+    }
+    if r.auto_approved {
+        return Err(no_yes());
     }
     if r.has_next {
         return Err(ApiError::conflict("that request was already asked again"));
@@ -1879,7 +1983,7 @@ pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         json!({ "actual_cents": actual }),
     )
     .await?;
-    if let Some(partner) = &me.partner {
+    if let Some(partner) = r.told(me) {
         notify::add(
             &mut tx,
             Note {
@@ -1942,7 +2046,8 @@ pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 }
 
 /// Send an approved request back at a new price, to be decided again with
-/// no new wait (NOD-18).
+/// no new wait (NOD-18). One that was approved without the partner has no
+/// wait behind it, so it is asked for again (NOD-96).
 pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Result<()> {
     let price = check_price(price_cents, "price")?;
     let mut tx = db.begin().await?;
@@ -1950,6 +2055,9 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     own_only(&r, me)?;
     if !r.is(&["approved"]) {
         return Err(not_now(&r));
+    }
+    if r.auto_approved {
+        return Err(ask_again_instead());
     }
     sqlx::query(
         "UPDATE requests SET state = 'waiting', price_cents = $2, approved_cents = NULL,
@@ -1983,8 +2091,9 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 /// takes `draft`'s fields, or copies the old one's without it, but for an
 /// offer that is over. The partner sees what a gift is on the same day of both
 /// (NOD-94). It links to the old one and gets a fresh wait. A parked
-/// one is withdrawn, and a subscription goes on until the new one is bought
-/// (NOD-55). Returns the new request's id.
+/// one is withdrawn, as is one approved without the partner (NOD-96), and a
+/// subscription goes on until the new one is bought (NOD-55). Returns the new
+/// request's id.
 pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
     me.partner()?;
     let mut tx = db.begin().await?;
@@ -1998,17 +2107,23 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
     let today = subs::today(me);
     d.offer_ends = d.offer_ends.filter(|day| *day >= today);
     d.hidden_until = d.hidden_until.filter(|day| *day > today);
-    if !r.active && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
+    // what the partner hasn't approved can be changed by asking again
+    let open = r.is(&["parked"]) || (r.auto_approved && r.is(&["approved"]));
+    if !r.active && !open && !r.is(&["refused", "withdrawn", "expired"]) {
         return Err(not_now(&r));
     }
     if r.has_next {
         return Err(ApiError::conflict("that request was already asked again"));
     }
     let rules = rules::load(&mut tx, me.id()).await?;
-    if d.year_cents() <= rules.ask_over_cents {
-        return Err(too_small_for(&d, rules.ask_over_cents));
+    let approval = draft.map(Draft::approval).transpose()?.flatten();
+    let at_once = approved_at_once(&d, &rules, approval)?;
+    if at_once && r.is(&["refused", "parked"]) {
+        return Err(ApiError::conflict(
+            "your partner said no or not now to it, so it's theirs to approve",
+        ));
     }
-    if r.state == "parked" {
+    if open {
         sqlx::query("UPDATE requests SET state = 'withdrawn', ended_at = now() WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -2022,8 +2137,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
         )
         .await?;
     }
-    let wait = rules.wait_hours(d.year_cents());
-    let new = insert(&mut tx, me, &d, wait, hold, Some(r.id)).await?;
+    let new = insert(&mut tx, me, &d, &rules, hold, at_once, Some(r.id)).await?;
     if let Some(until) = d.hidden_until {
         surprise::move_to(&mut tx, me, new, until).await?;
     }
@@ -2230,6 +2344,7 @@ mod tests {
             items: None,
             offer_ends: None,
             hidden_until: None,
+            approval: None,
         }
     }
 
@@ -2284,6 +2399,37 @@ mod tests {
         // but not make it up
         d.use_freq = "hourly".into();
         assert_eq!(d.clean(true).unwrap_err().code, "invalid");
+    }
+
+    #[test]
+    fn who_approves_it_is_said_of_what_needs_no_approval() {
+        let rules = Rules::default();
+        let at_once = |cents: i64, every: Option<&str>, approval: Option<&str>| {
+            let d = Draft {
+                price_cents: cents,
+                every: every.map(Into::into),
+                approval: approval.map(Into::into),
+                ..draft()
+            };
+            let picked = d.approval().map_err(|e| e.code)?;
+            approved_at_once(&d.clean(false).unwrap(), &rules, picked).map_err(|e| e.code)
+        };
+        for (cents, every, approval, is) in [
+            (1_000, None, Some("auto"), Ok(true)),
+            (1_000, None, Some("partner"), Ok(false)),
+            (1_000, None, None, Err("small")),
+            (1_000, None, Some(" "), Err("small")),
+            (1_000, None, Some("me"), Err("invalid")),
+            (1_001, None, Some("auto"), Err("over")),
+            (1_001, None, Some("partner"), Ok(false)),
+            (1_001, None, None, Ok(false)),
+            // a subscription goes by what it costs a year
+            (1_000, Some("year"), Some("auto"), Ok(true)),
+            (1_000, Some("month"), Some("auto"), Err("over")),
+            (100, Some("month"), None, Ok(false)),
+        ] {
+            assert_eq!(at_once(cents, every, approval), is, "{cents} {approval:?}");
+        }
     }
 
     #[test]

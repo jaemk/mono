@@ -94,13 +94,9 @@ test("what Alex sees anyway can't be a gift, or be logged as one", async (t) => 
   pick(page, "category", "home");
   assert.equal(page.q("#log-small").hidden, false);
   await tick(page);
-  assert.equal(page.text("#wait"), "$10 or under doesn't need asking, and Alex sees small buys. Log it once you've given it.");
-  assert.equal(page.q("#log-small").hidden, true);
-  assert.equal(page.q("[name=hidden_until]").closest("label").hidden, true);
-  assert.equal(page.text("#ask-month"), "");
-  await page.submit("#ask-form");
-  assert.equal(page.toast(), "Alex sees small buys. Log it once you've given it.");
-  assert.equal(page.callsTo("POST /nod/api/small-buys").length, 0);
+  assert.equal(page.text("#wait"), "$10 or under doesn't need asking. It's approved right away, and you have 14 days to buy it.");
+  assert.equal(page.$("small-actions").hidden, true);
+  assert.equal(page.q("[name=hidden_until]").closest("label").hidden, false);
 
   await page.app.go("/nod/bought?draft=1");
   assert.equal(page.text("#bought-tell"), "$10 or under doesn't need asking, and Alex sees small buys. Log it once you've given it.");
@@ -149,7 +145,7 @@ test("an edit of a gift leaves its day, and asking again may move it", async (t)
   assert.equal(page.q("#ask-form .gift-fields"), null);
   assert.deepEqual(asked(page, "#ask-form"), ["What do you want?", "Price", "Category", "Link", "Anything to add?", "Last day of the offer"]);
   await page.type("[name=price]", "9");
-  assert.equal(page.text("#wait"), "$10 or under doesn't need asking, and Alex sees small buys. Withdraw this, and log it once you've given it.");
+  assert.equal(page.text("#wait"), "$10 or under doesn't need asking, but you asked, so Alex decides. No wait. Alex can decide as soon as you ask.");
   await page.type("[name=price]", "55");
   await page.type("[name=why]", "");
   await page.submit("#ask-form");

@@ -514,8 +514,9 @@ test("an open request of mine is edited in place", async (t) => {
   await page.type("[name=price]", "170");
   assert.equal(page.text("#wait"), "It waits 1 day from when you asked, before Alex can say yes.");
   await page.type("[name=price]", "5");
-  assert.equal(page.text("#wait"), "$10 or under doesn't need asking. Withdraw this and log it as a small buy.");
+  assert.equal(page.text("#wait"), "$10 or under doesn't need asking, but you asked, so Alex decides. No wait. Alex can decide as soon as you ask.");
   assert.equal(page.$("small-actions").hidden, true);
+  assert.equal(page.q("input[name=approval]"), null);
   assert.equal(page.button("cancel", "#full-form").getAttribute("href"), "/nod/r/10");
   await page.type("[name=price]", "170");
   await page.submit("#ask-form");

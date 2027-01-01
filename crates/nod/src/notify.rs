@@ -219,7 +219,7 @@ pub const NOTE_JSON: &str = concat!(
             AND NOT EXISTS (SELECT 1 FROM requests x WHERE x.prior_id = r.id)) END,
     'ask_time', n.kind = 'ending' AND EXISTS (
         SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.state = 'approved'
-            AND r.requester_id = n.member_id AND NOT r.time_asked),
+            AND r.requester_id = n.member_id AND NOT r.time_asked AND NOT r.auto_approved),
     'every', (SELECT r.every FROM requests r WHERE r.id = n.request_id),
     'still', n.kind = 'still' AND EXISTS (
         SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.check_due

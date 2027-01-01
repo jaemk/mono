@@ -13,7 +13,7 @@ use crate::handlers::QuietRequest;
 use crate::hearing::{self, Hearing};
 use crate::items::{Item, MAX_ITEMS};
 use crate::purchases::{self, Correction, Record, SmallBuy, SmallEdit, LOG_DAYS};
-use crate::requests::{self, Bought, Decision, Draft, Worth, CHECKED, PARK_DAYS, USES};
+use crate::requests::{self, Bought, Decision, Draft, Worth, APPROVALS, CHECKED, PARK_DAYS, USES};
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
 use crate::wants::{self, Want};
@@ -50,7 +50,9 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 
 const INSTRUCTIONS: &str = "nod is where two partners check with each other before buying things. \
 You act for one of them, the member who connected you: everything you do is done in their name, \
-and the other sees it. Each asks the other to approve purchases over a set amount.
+and the other sees it. Each asks the other to approve purchases over a set amount. What costs that \
+or less needs no approval: it can be logged once it's bought, be approved right away when it's asked \
+for (auto_approved), or be asked of the partner all the same, as the member likes.
 
 A request is cooling (waiting out its cooling off, before it can be approved), waiting (their \
 partner can decide), todo (their partner says yes once the requester has done its todos), parked \
@@ -486,13 +488,14 @@ const TOOLS: [Tool; 53] = [
     Tool {
         name: "ask_for",
         title: "Ask to buy something",
-        about: "Ask the partner to approve buying something, for the member. They are notified once its cooling off ends. Something at or under the member's ask-over amount needs no asking: use log_small_buy once it's bought. why, use, and checked are needed for anything but a gift with hidden_until.",
+        about: "Ask the partner to approve buying something, for the member. They are notified once its cooling off ends. Something at or under the member's ask-over amount, which is of a year for a subscription, needs no approval: say with approval whether it's approved right away or the partner is asked all the same, or use log_small_buy once it's bought. why, use, and checked are needed for anything but a gift with hidden_until or what is approved right away.",
         does: Does::Changes,
         takes: || {
             let mut args = asking_args();
             args["want_id"] = json!({ "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" });
-            args["again_from"] = json!({ "type": "integer", "description": "The id of the member's own refused, withdrawn, expired, or parked request that this asks again for" });
+            args["again_from"] = json!({ "type": "integer", "description": "The id of the member's own refused, withdrawn, expired, or parked request that this asks again for, or of an approved one with auto_approved, in place of it" });
             args["hidden_until"] = hidden_arg();
+            args["approval"] = one_of(&APPROVALS, "Only for something at or under the ask-over amount, and needed then: auto for it to be approved right away, or partner to ask the partner. Ask the member which. What the partner said no or not now to is theirs to approve");
             (args, &["title", "price", "category"])
         },
     },
@@ -784,7 +787,7 @@ const TOOLS: [Tool; 53] = [
     Tool {
         name: "send_back",
         title: "Send back at a new price",
-        about: "Send the member's own approved request back to be decided again at a new price, when it costs more than was approved.",
+        about: "Send the member's own approved request back to be decided again at a new price, when it costs more than was approved. One with auto_approved is asked for at the new price with ask_for and again_from instead.",
         does: Does::Changes,
         takes: || {
             (
@@ -796,7 +799,7 @@ const TOOLS: [Tool; 53] = [
     Tool {
         name: "more_time",
         title: "Ask for or give more time",
-        about: "On the member's own approved request that is about to end or just did: ask the partner for more time to buy it. On the partner's: give them more time.",
+        about: "On the member's own approved request that is about to end or just did: ask the partner for more time to buy it. On the partner's: give them more time. Not on one with auto_approved, which can be asked for again.",
         does: Does::Settles,
         takes: id_only,
     },
@@ -1179,6 +1182,7 @@ struct AskArgs {
     want_id: Option<i64>,
     again_from: Option<i64>,
     hidden_until: Option<String>,
+    approval: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1861,12 +1865,14 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
 
 async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
     let thought_over = [&a.why, &a.use_freq, &a.checked];
-    if a.hidden_until.is_none()
+    let auto = a.approval.as_deref() == Some(APPROVALS[0]);
+    if !auto
+        && a.hidden_until.is_none()
         && a.again_from.is_none()
         && thought_over.iter().any(|a| a.is_none())
     {
         return Err(ApiError::invalid(
-            "why, use, and checked are needed for anything but a gift with hidden_until",
+            "why, use, and checked are needed for anything but a gift with hidden_until, or with approval auto",
         ));
     }
     let draft = Draft {
@@ -1883,12 +1889,20 @@ async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
         items: a.items.map(items_in).transpose()?,
         offer_ends: a.offer_ends,
         hidden_until: a.hidden_until,
+        approval: a.approval,
     };
-    match (a.again_from, a.want_id) {
+    let asked = match (a.again_from, a.want_id) {
         (Some(_), Some(_)) => Err(ApiError::invalid("give want_id or again_from, not both")),
         (Some(earlier), None) => requests::again(&state.db, me, earlier, Some(&draft)).await,
         (None, want) => requests::create(&state.db, me, &draft, want).await,
-    }
+    };
+    asked.map_err(|mut e| {
+        if e.code == "small" {
+            e.message
+                .push_str(". Ask the member which, and say it with approval: auto or partner");
+        }
+        e
+    })
 }
 
 /// Edit what is given, and leave the rest as it is.
@@ -1917,6 +1931,7 @@ async fn edit(state: &State, me: &Me, a: EditArgs) -> Result<i64> {
         items: a.items.map(items_in).transpose()?,
         offer_ends: a.offer_ends,
         hidden_until: None,
+        approval: None,
     };
     requests::edit(&state.db, me, a.id, &draft).await?;
     Ok(a.id)
@@ -2024,7 +2039,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 /// The fields of a request worth an agent's reading. A gift mark isn't one,
 /// as the requester could hear of it from a comment (NOD-25): only
 /// `gift_ideas` has those.
-const SHOWN: [&str; 46] = [
+const SHOWN: [&str; 47] = [
     "id",
     "version",
     "requester",
@@ -2047,6 +2062,7 @@ const SHOWN: [&str; 46] = [
     "todo_check",
     "approved_cents",
     "approval_ends",
+    "auto_approved",
     "parked_until",
     "offer_ends",
     "hidden_until",

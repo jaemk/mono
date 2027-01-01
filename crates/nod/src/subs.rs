@@ -339,21 +339,28 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
         return Ok(());
     }
     let approved = r.approved_cents.unwrap_or(r.price_cents);
-    let slack = rules::load(&mut tx, me.id()).await?;
+    let rules = rules::load(&mut tx, me.id()).await?;
     // a price it already has stays, whatever the rules became
-    if price != old_price && !slack.within_slack(approved, price) {
+    if price != old_price && r.costs_too_much(&rules, price) {
+        let over = if r.auto_approved {
+            format!(
+                "over {} a year, so your partner has to approve it",
+                dollars(rules.ask_over_cents)
+            )
+        } else {
+            let what = if r.unasked {
+                format!("{} it was added at", dollars(approved))
+            } else {
+                format!("approved {}", dollars(approved))
+            };
+            format!("more than {}% over the {what}", rules.slack_pct)
+        };
         return Err(ApiError::new(
             axum::http::StatusCode::CONFLICT,
             "over_slack",
             format!(
-                "{} is more than {}% over the {}; ask for it at the new price",
-                per(price, Some(every)),
-                slack.slack_pct,
-                if r.unasked {
-                    format!("{} it was added at", dollars(approved))
-                } else {
-                    format!("approved {}", dollars(approved))
-                }
+                "{} is {over}; ask for it at the new price",
+                per(price, Some(every))
             ),
         ));
     }
@@ -387,7 +394,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
                 "renews_on": (day != old_day).then_some(day) }),
     )
     .await?;
-    if let (Some(partner), true) = (&me.partner, price != old_price) {
+    if let (Some(partner), true) = (r.told(me), price != old_price) {
         notify::add(
             &mut tx,
             Note {
@@ -461,7 +468,7 @@ pub async fn cancel(db: &DbPool, me: &Me, id: i64, not_charged: bool) -> Result<
     tell(
         &mut tx,
         me,
-        id,
+        &r,
         "cancelled",
         format!("{} cancelled {}", me.member.name, r.title),
         format!("It was {}.", cost(cents, Some(every))),
@@ -498,7 +505,7 @@ pub async fn resume(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     tell(
         &mut tx,
         me,
-        id,
+        &r,
         "resumed",
         format!("{} still has {} after all", me.member.name, r.title),
         String::new(),
@@ -511,12 +518,12 @@ pub async fn resume(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 async fn tell(
     conn: &mut PgConnection,
     me: &Me,
-    id: i64,
+    r: &Req,
     kind: &str,
     title: String,
     body: String,
 ) -> Result<()> {
-    let Some(partner) = &me.partner else {
+    let Some(partner) = r.told(me) else {
         return Ok(());
     };
     notify::add(
@@ -524,7 +531,7 @@ async fn tell(
         Note {
             member: partner.id,
             kind,
-            request: Some(id),
+            request: Some(r.id),
             title,
             body,
         },

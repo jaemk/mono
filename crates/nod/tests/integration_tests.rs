@@ -1846,7 +1846,8 @@ async fn test_asking_cools_off_then_waits_for_the_partner() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
 
-    // at or under the ask-over amount needs no request
+    // at or under the ask-over amount needs no request, unless they say so
+    // (test_what_needs_no_approval_is_approved_right_away)
     let small = post(&james, "/api/requests", draft("socks", 1_000)).await;
     small.assert_status(StatusCode::BAD_REQUEST);
     assert_eq!(code(&small), "small");
@@ -1945,6 +1946,335 @@ async fn test_only_the_partner_decides_and_only_the_requester_edits() {
     decide(&other, socks, json!({ "decision": "yes" }))
         .await
         .assert_status(StatusCode::NOT_FOUND);
+}
+
+/// The least that is asked of something approved right away (NOD-96).
+fn at_once(title: &str, cents: i64) -> Value {
+    json!({ "title": title, "price_cents": cents, "category": "home", "why": "", "use": "",
+            "checked": "", "approval": "auto" })
+}
+
+#[tokio::test]
+async fn test_what_needs_no_approval_is_approved_right_away() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let resp = post(&james, "/api/requests", at_once("filters", 566)).await;
+    resp.assert_status_ok();
+    let v: Value = resp.json();
+    let r = id(&v);
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["auto_approved"], true);
+    assert_eq!(v["approved_cents"], 566);
+    assert_eq!(v["decided_by"], Value::Null);
+    let events = v["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["data"]["wait_hours"], 0);
+    assert_eq!(events[1]["kind"], "auto_approved");
+    assert_eq!(
+        events[1]["data"],
+        json!({ "amount_cents": 566, "days": 14, "ask_over_cents": 1_000 })
+    );
+    // sent twice, it's one
+    let resp = post(&james, "/api/requests", at_once("filters", 566)).await;
+    assert_eq!(id(&resp.json()), r);
+
+    // Alex wasn't asked, so there's nothing to hear of, decide, or take back
+    assert!(notes(&alex).await.is_empty());
+    assert!(notes(&james).await.is_empty());
+    let h = home(&alex).await;
+    for list in ["decide", "sleeping", "decided"] {
+        assert_eq!(h[list], json!([]), "{list}");
+    }
+    assert_eq!(view(&alex, r).await["can_give_time"], false);
+    for (what, body) in [
+        ("decide", json!({ "decision": "no" })),
+        ("reopen", json!({})),
+        ("give-time", json!({})),
+    ] {
+        let resp = act(&alex, r, what, body).await;
+        resp.assert_status(StatusCode::CONFLICT);
+    }
+    // nor is there a yes that James could have more of
+    let ending = "UPDATE requests SET approval_ends = now() + interval '1 day' WHERE id = $1";
+    exec(&state, ending, r).await;
+    assert_eq!(view(&james, r).await["can_ask_time"], false);
+    for (what, body) in [
+        ("ask-time", json!({})),
+        ("send-back", json!({ "price_cents": 2_000 })),
+    ] {
+        let resp = act(&james, r, what, body).await;
+        resp.assert_status(StatusCode::CONFLICT);
+        let message = resp.json::<Value>()["message"].to_string();
+        assert!(message.contains("ask for it again"), "{message}");
+    }
+    sweep(&state).await;
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Your approval for filters ends soon");
+    assert_eq!(n[0]["ask_time"], false);
+
+    // it can cost anything that needs no approval, and no more
+    let over = act(&james, r, "bought", json!({ "actual_cents": 1_001 })).await;
+    over.assert_status(StatusCode::CONFLICT);
+    assert_eq!(code(&over), "over_slack");
+    assert_eq!(
+        over.json::<Value>()["message"],
+        "$10.01 is over $10, so your partner has to approve it; ask for it at that price"
+    );
+    let v: Value = act(&james, r, "bought", json!({ "actual_cents": 1_000 }))
+        .await
+        .json();
+    assert_eq!(v["state"], "bought");
+    act(&james, r, "not-bought", json!({}))
+        .await
+        .assert_status_ok();
+    act(&james, r, "bought", json!({ "actual_cents": 950 }))
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+
+    // it counts as bought, and as nothing that Alex approved
+    let stats: Value = alex.get("/api/stats").await.json();
+    let month = stats["partner"]["months"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(
+        (&month["bought_cents"], &month["approved"]),
+        (&json!(950), &json!(0))
+    );
+    let all = everything(&james).await;
+    assert_eq!(all["requests"][0]["auto_approved"], true);
+
+    // what it cost after all is said if it went over
+    let resp = act(&james, r, "correct", json!({ "actual_cents": 900 })).await;
+    resp.assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+    act(&james, r, "correct", json!({ "actual_cents": 1_500 }))
+        .await
+        .assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James corrected what filters cost");
+    assert_eq!(
+        n[0]["body"],
+        "$15, not $9. It wasn't asked for, as $10 or under needs no approval."
+    );
+    act(&james, r, "correct", json!({ "actual_cents": 900 }))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&alex).await.len(), 1);
+    act(&james, r, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_who_approves_something_small_is_theirs_to_pick() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let ask_with = async |body: Value| post(&james, "/api/requests", body).await;
+    let small = ask_with(draft("tea", 1_000)).await;
+    assert_eq!(
+        small.json::<Value>()["message"],
+        "$10 or under needs no approval: have it approved right away or ask your partner all the same, or log it as a small buy once it's bought"
+    );
+    let resp = ask_with(at_once("tea", 1_001)).await;
+    resp.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(code(&resp), "over");
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "over $10, so your partner has to approve it"
+    );
+    let resp = ask_with(with(at_once("tea", 500), json!({ "approval": "me" }))).await;
+    assert_eq!(code(&resp), "invalid");
+
+    // asked of Alex, it's like any other, with what makes one think it over
+    let partner = json!({ "approval": "partner" });
+    let resp = ask_with(with(at_once("tea", 1_000), partner.clone())).await;
+    assert_eq!(code(&resp), "invalid");
+    let tea = with(draft("tea", 1_000), partner.clone());
+    let v: Value = ask_with(tea.clone()).await.json();
+    assert_eq!(v["state"], "waiting");
+    assert_eq!(v["auto_approved"], Value::Null);
+    let r = id(&v);
+    let n = notes(&alex).await;
+    assert_eq!(said(&n), [("James asked for tea", "$10")]);
+    // the same thing approved right away is another one
+    let other = with(tea, json!({ "approval": "auto" }));
+    let v: Value = ask_with(other).await.json();
+    assert_ne!(id(&v), r);
+    assert_eq!(v["state"], "approved");
+    act(&james, id(&v), "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    decide(&alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    // and goes by what Alex approved: 10% over, whatever needs no approval
+    let resp = act(&james, r, "bought", json!({ "actual_cents": 1_100 })).await;
+    resp.assert_status_ok();
+    // what costs more may say that it's asked of them
+    let v: Value = ask_with(with(draft("hat", 3_000), partner)).await.json();
+    assert_eq!(v["state"], "waiting");
+
+    // one approved right away waits for no no-buy, and counts in it
+    let mine = me(&james).await;
+    no_buy(&james, &[mine], 0, 5).await;
+    let v: Value = ask_with(at_once("soap", 400)).await.json();
+    assert_eq!(v["state"], "approved");
+    act(&james, id(&v), "bought", json!({}))
+        .await
+        .assert_status_ok();
+    let h: Value = james.get("/api/no-buy").await.json();
+    assert_eq!(h["no_buy"]["buys"], 1);
+}
+
+#[tokio::test]
+async fn test_asking_again_for_something_small_cant_get_past_a_no() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let partner = |cents| with(draft("tea", cents), json!({ "approval": "partner" }));
+    for (decision, words) in [
+        (json!({ "decision": "no" }), "refused"),
+        (json!({ "decision": "later", "days": 30 }), "parked"),
+    ] {
+        let resp = post(&james, "/api/requests", partner(900)).await;
+        let r = id(&resp.json());
+        decide(&alex, r, decision).await.assert_status_ok();
+        let resp = act(&james, r, "again", json!({ "draft": at_once("tea", 800) })).await;
+        resp.assert_status(StatusCode::CONFLICT);
+        assert_eq!(
+            resp.json::<Value>()["message"],
+            "your partner said no or not now to it, so it's theirs to approve"
+        );
+        assert_eq!(view(&james, r).await["state"], words);
+        let resp = act(&james, r, "again", json!({})).await;
+        assert_eq!(code(&resp), "small");
+        let v: Value = act(&james, r, "again", json!({ "draft": partner(800) }))
+            .await
+            .json();
+        assert_eq!(v["state"], "waiting");
+        act(&james, id(&v), "withdraw", json!({}))
+            .await
+            .assert_status_ok();
+    }
+
+    // one approved right away is asked of Alex in place of it, with the answers
+    // it had none of, as when it costs more
+    let first: Value = post(&james, "/api/requests", at_once("rice", 900))
+        .await
+        .json();
+    let first = id(&first);
+    let resp = act(
+        &james,
+        first,
+        "again",
+        json!({ "draft": at_once("rice", 1_500) }),
+    )
+    .await;
+    assert_eq!(code(&resp), "over");
+    let blank = with(at_once("rice", 1_500), json!({ "approval": "" }));
+    let resp = act(&james, first, "again", json!({ "draft": blank })).await;
+    assert_eq!(code(&resp), "invalid");
+    assert_eq!(view(&james, first).await["state"], "approved");
+    notes(&alex).await;
+    let v: Value = act(
+        &james,
+        first,
+        "again",
+        json!({ "draft": draft("rice", 1_500) }),
+    )
+    .await
+    .json();
+    assert_eq!(
+        (&v["state"], &v["prior_id"]),
+        (&json!("waiting"), &json!(first))
+    );
+    assert_eq!(v["auto_approved"], Value::Null);
+    let n = notes(&alex).await;
+    assert_eq!(said(&n), [("James asked for rice", "$15")]);
+    let was = view(&james, first).await;
+    assert_eq!(was["state"], "withdrawn");
+    let events = was["events"].as_array().unwrap();
+    assert_eq!(events.last().unwrap()["data"]["asked_again"], true);
+
+    // one Alex approved isn't to be changed like that
+    let r = id(&v);
+    decide(&alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, r, "again", json!({ "draft": draft("rice", 1_600) }))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // and one that ended can be approved right away again
+    let v: Value = post(&james, "/api/requests", at_once("salt", 300))
+        .await
+        .json();
+    let salt = id(&v);
+    let ended = "UPDATE requests SET approval_ends = now() - interval '1 minute' WHERE id = $1";
+    exec(&state, ended, salt).await;
+    sweep(&state).await;
+    assert_eq!(view(&james, salt).await["state"], "expired");
+    let earlier: Value = james.get("/api/rules").await.json();
+    assert_eq!(earlier["earlier"][0]["auto_approved"], true);
+    let v: Value = act(
+        &james,
+        salt,
+        "again",
+        json!({ "draft": at_once("salt", 350) }),
+    )
+    .await
+    .json();
+    assert_eq!(
+        (&v["state"], &v["approved_cents"]),
+        (&json!("approved"), &json!(350))
+    );
+}
+
+#[tokio::test]
+async fn test_a_small_subscription_is_approved_right_away_by_the_year() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let monthly = with(at_once("news", 500), json!({ "every": "month" }));
+    let resp = post(&james, "/api/requests", monthly).await;
+    assert_eq!(code(&resp), "over", "$60 a year");
+    let yearly = with(at_once("news", 800), json!({ "every": "year" }));
+    let v: Value = post(&james, "/api/requests", yearly).await.json();
+    let r = id(&v);
+    assert_eq!(v["state"], "approved");
+    act(&james, r, "bought", json!({})).await.assert_status_ok();
+    let change = async |cents: i64| {
+        let body = json!({ "price_cents": cents, "renews_on": null });
+        act(&james, r, "change", body).await
+    };
+    change(1_000).await.assert_status_ok();
+    let resp = change(1_100).await;
+    assert_eq!(code(&resp), "over_slack");
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "$11 a year is over $10 a year, so your partner has to approve it; ask for it at the new price"
+    );
+    act(&james, r, "cancel", json!({})).await.assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_a_small_gift_is_approved_right_away_and_kept_secret() {
+    let state = get_state().await;
+    let (james, alex) = gift_household(&state).await;
+    let auto = json!({ "approval": "auto" });
+    let resp = post(&james, "/api/requests", gift(900, day(20), auto)).await;
+    resp.assert_status_ok();
+    let v: Value = resp.json();
+    let r = id(&v);
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["title"], "Garden shears");
+    assert_secret(&state, &alex, &[r]).await;
+    act(&james, r, "bought", json!({})).await.assert_status_ok();
+    assert_secret(&state, &alex, &[r]).await;
+    assert!(notes(&alex).await.is_empty());
 }
 
 #[tokio::test]
@@ -2119,9 +2449,16 @@ async fn test_editing_the_price_sets_the_wait_again() {
         .await
         .json();
     assert_eq!(v["events"].as_array().unwrap().len(), 3);
-    act(&james, kb, "edit", draft("keyboard", 900))
-        .await
-        .assert_status(StatusCode::BAD_REQUEST);
+    // what needs no approval was asked for all the same, so Alex decides
+    let v: Value = act(&james, kb, "edit", draft("keyboard", 900)).await.json();
+    assert_eq!(
+        (&v["state"], &v["price_cents"]),
+        (&json!("waiting"), &json!(900))
+    );
+    assert_eq!(v["auto_approved"], Value::Null);
+    let auto = with(draft("keyboard", 900), json!({ "approval": "auto" }));
+    let resp = act(&james, kb, "edit", auto).await;
+    assert_eq!(code(&resp), "invalid");
     decide(&alex, kb, json!({ "decision": "yes" }))
         .await
         .assert_status_ok();
@@ -5341,11 +5678,9 @@ async fn test_a_subscription_is_asked_for_by_what_it_costs_a_year() {
     let resp = post(&james, "/api/requests", d).await;
     assert_eq!(code(&resp), "invalid");
 
-    // paid once a year instead, it's $5 and needs no asking; at $40, no wait
-    let mut e = draft("Spotify", 500);
+    // paid once a year instead, at $40, no wait
+    let mut e = draft("Spotify", 4_000);
     e["every"] = json!("year");
-    assert_eq!(code(&act(&james, r, "edit", e.clone()).await), "small");
-    e["price_cents"] = json!(4_000);
     let v: Value = act(&james, r, "edit", e.clone()).await.json();
     assert_eq!(v["state"], "waiting");
     let n = notes(&alex).await;
@@ -6217,7 +6552,8 @@ async fn test_what_a_gift_is_is_kept_from_whom_its_for() {
     let resp = post(&james, "/api/requests", gift(900, day(20), json!({}))).await;
     assert_eq!(code(&resp), "small");
     let message = resp.json::<Value>()["message"].to_string();
-    assert!(message.contains("once you've given it"), "{message}");
+    assert!(message.contains("approved right away"), "{message}");
+    assert!(!message.contains("log it"), "{message}");
 
     let r = ask_gift(&james, 4_900, day(20)).await;
     assert_eq!(ask_gift(&james, 4_900, day(20)).await, r);
@@ -10606,6 +10942,69 @@ async fn test_an_agent_asks_and_buys_for_its_member() {
     gemini.does("mark_bought", one.clone()).await;
     let r = gemini.does("mark_returned", one).await;
     assert_eq!(r["state"], "returned");
+}
+
+#[tokio::test]
+async fn test_an_agent_asks_who_approves_something_small() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let claude = Agent::of(&state, "Claude", &james).await;
+    let tea = json!({ "title": "tea", "price": 5.66, "category": "food and drink",
+                      "why": "we're out", "use": "daily", "checked": "no" });
+    let why = claude.cant("ask_for", tea.clone()).await;
+    assert_eq!(
+        why,
+        "$10 or under needs no approval: have it approved right away or ask your partner all the same, or log it as a small buy once it's bought. Ask the member which, and say it with approval: auto or partner"
+    );
+    let r = claude
+        .does(
+            "ask_for",
+            with(tea.clone(), json!({ "approval": "partner" })),
+        )
+        .await;
+    assert_eq!(r["state"], "waiting");
+    assert_eq!(titles(&json!(notes(&alex).await)), ["James asked for tea"]);
+
+    let short = json!({ "title": "rice", "price": 4, "category": "food and drink" });
+    let why = claude.cant("ask_for", short.clone()).await;
+    assert!(why.starts_with("why, use, and checked are needed"), "{why}");
+    let auto = with(short, json!({ "approval": "auto" }));
+    let r = claude.does("ask_for", auto.clone()).await;
+    assert_eq!(r["state"], "approved");
+    assert_eq!(r["auto_approved"], true);
+    assert_eq!(r["approved_price"], 4.0);
+    assert!(notes(&alex).await.is_empty());
+    let rice = id(&r);
+    let history = claude.does("get_request", json!({ "id": rice })).await["history"].clone();
+    assert_eq!(history[1]["what"], "auto_approved");
+    assert_eq!(
+        history[1]["details"],
+        json!({ "amount": 4.0, "days": 14, "ask_over": 10.0 })
+    );
+    let why = claude
+        .cant("ask_for", with(auto.clone(), json!({ "price": 40 })))
+        .await;
+    assert_eq!(why, "over $10, so your partner has to approve it");
+
+    // it costs more than goes without approval, so it's asked for at that
+    let why = claude
+        .cant("mark_bought", json!({ "id": rice, "price": 12 }))
+        .await;
+    assert!(why.ends_with("ask for it at that price"), "{why}");
+    for (tool, args) in [
+        ("send_back", json!({ "id": rice, "price": 12 })),
+        ("more_time", json!({ "id": rice })),
+    ] {
+        let why = claude.cant(tool, args).await;
+        assert!(why.ends_with("ask for it again instead"), "{tool}: {why}");
+    }
+    let more = json!({ "title": "rice", "price": 12, "category": "food and drink", "why": "a bigger bag",
+                       "use": "daily", "checked": "no", "again_from": rice });
+    let r = claude.does("ask_for", more).await;
+    assert_eq!(
+        (&r["state"], &r["prior_id"]),
+        (&json!("waiting"), &json!(rice))
+    );
 }
 
 #[tokio::test]

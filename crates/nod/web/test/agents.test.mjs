@@ -32,7 +32,7 @@ test("an app is shown with where it is and what it could do, and allowing it goe
   assert.match(text, /decide on what Alex asks for/);
   assert.match(text, /change Alex's rules, and set no-buys/);
   assert.match(text, /see what you marked as a gift/);
-  assert.match(text, /It can't approve what you ask for, change your own rules, or touch your account\./);
+  assert.match(text, /It can't approve what needs your partner's yes, change your own rules, or touch your account\./);
   assert.match(text, /Only allow this if you just added nod to it yourself\. You go back to claude\.ai\./);
 
   await page.submit("#connect-form");
