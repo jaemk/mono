@@ -83,6 +83,8 @@ button.quiet { border-color: var(--line); font-weight: 500; }
 
 .load-failed { padding: 16px; background: var(--panel); border: 2px solid var(--ink); border-radius: 8px; font-weight: 650; }
 body.load-failed .play { margin-top: 12px; }
+/* Shown once the script has filled it, so that nothing moves while the page loads (SPLIT-31). */
+body:not(.ready, .load-failed) :is(.levels, .how, main, footer) { visibility: hidden; }
 
 /* The top: the title, "How it works", and the levels */
 

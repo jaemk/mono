@@ -283,3 +283,7 @@ The keyboard focus is not lost: `Next level` moves it to the level's title, a le
 `Show me` and `Got it` move it to the bar. The result is not a live region, and the focus is on its
 headline. If the engine does not load the page says `The page could not load. Reload it to try again.`
 in place of the desk, and without JavaScript a sentence says that the page needs it.
+
+### SPLIT-31
+Nothing moves while the page loads: the title and the intro come first, and the rest when the engine has
+loaded, or has failed to.

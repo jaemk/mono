@@ -52,12 +52,13 @@ const asks = (year = "") => asked.filter((path) => path.startsWith(`/api/hours/$
 
 before(async () => {
   server = createServer(async (request, response) => {
-    const { pathname: path } = new URL(request.url, "http://x");
-    asked.push(path);
+    const { pathname: path, search, searchParams } = new URL(request.url, "http://x");
+    asked.push(path + search);
     const year = /^\/api\/hours\/(\d+)$/.exec(path)?.[1];
     if (year) {
       if (typeof answer === "number") return response.writeHead(answer).end();
-      const hours = answer.hours.filter((r) => new Date(r[0] * HOUR).getUTCFullYear() === Number(year));
+      const after = Number(searchParams.get("after") ?? 0);
+      const hours = answer.hours.filter((r) => new Date(r[0] * HOUR).getUTCFullYear() === Number(year) && r[0] > after);
       response.writeHead(200, { "content-type": "application/json" });
       return response.end(JSON.stringify({ ...answer, hours }));
     }
@@ -608,7 +609,8 @@ test("the row of the next hour is asked for in the last minute of this one, and 
     await page.waitForFunction(() => /^The water is 44 F/.test(document.querySelector("#line").textContent));
     await page.waitForFunction(() => document.querySelector("#freshness").textContent.includes("9:58 am"));
     assert.equal(asks(), 2, "at 9:59:10 the next hour is asked for");
-    assert.deepEqual(asked.filter((path) => path.startsWith("/api/hours/")), ["/api/hours/2026", "/api/hours/2026"]);
+    // Only what the page does not have: its last row is the one of 9 am.
+    assert.deepEqual(asked.filter((path) => path.startsWith("/api/hours/")), ["/api/hours/2026", `/api/hours/2026?after=${Math.floor(NOW / HOUR)}`]);
     // The hour begins, and its row is the present.
     await advance(page, 60_000);
     await page.waitForFunction(() => /^The water is 54 F/.test(document.querySelector("#line").textContent));
@@ -621,7 +623,29 @@ test("the row of the next hour is asked for in the last minute of this one, and 
       await advance(page, 29 * 60_000 + 10_000);
       await look(page);
       await page.waitForTimeout(500);
-      assert.deepEqual(asked.filter((path) => path.startsWith("/api/hours/")).slice(1).sort(), ["/api/hours/2026", "/api/hours/2027"]);
+      assert.deepEqual(asked.filter((path) => path.startsWith("/api/hours/")).slice(1).sort(), [`/api/hours/2026?after=${Math.floor(eve / HOUR)}`, "/api/hours/2027"]);
+    },
+    { at: eve, water: water(eve) },
+  );
+});
+
+test("a year that begins while the page is open is in the list and in the chart of the counts", async () => {
+  // 11:30 pm in Rhode Island on the last day of 2026, which is 2027 already in UTC.
+  const eve = Date.parse("2027-01-01T04:30:00Z");
+  await visit(
+    DESKTOP,
+    async (page) => {
+      const first = () => page.locator("#year option").first().innerText();
+      assert.match(await first(), /^2026/);
+      assert.equal(await page.locator("#count-chart rect[data-year='2027']").count(), 0);
+      answer = water(eve + HOUR);
+      await advance(page, HOUR);
+      await look(page);
+      await page.waitForFunction(() => document.querySelector("#year").value === "2027");
+      assert.match(await first(), /^2027/);
+      assert.equal(await page.locator("#year option").count(), 10);
+      assert.equal(await page.locator("#count-chart rect[data-year='2027']").count(), 1);
+      assert.match(await page.locator("#count-chart tbody tr").last().textContent(), /^2027/);
     },
     { at: eve, water: water(eve) },
   );

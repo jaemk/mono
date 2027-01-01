@@ -212,20 +212,24 @@ export function niceMax(n) {
 
 /** The count of each year, with the year shown marked. `onPick` gets the year of a bar from 2018 on. */
 export function createCountChart(root, { first = 1998, last, onPick }) {
-  const years = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  const years = [];
   let shown = last;
   const wrap = document.createElement("div");
   const table = document.createElement("table");
   table.className = "sr";
   table.innerHTML = "<caption>Herring counted each year</caption><thead><tr><th>Year</th><th>Herring</th><th>Source</th></tr></thead>";
   const body = document.createElement("tbody");
-  for (const y of years) {
-    const { n, kind } = yearCount(y);
-    const row = document.createElement("tr");
-    const how = kind === "counted" ? "counted" : kind === "under" ? "assumed, the count was under 5,000" : "assumed, no count published";
-    row.innerHTML = `<td>${y}</td><td>${number(n)}</td><td>${how}</td>`;
-    body.append(row);
-  }
+  const extend = (to) => {
+    for (let y = first + years.length; y <= to; y++) {
+      const { n, kind } = yearCount(y);
+      const row = document.createElement("tr");
+      const how = kind === "counted" ? "counted" : kind === "under" ? "assumed, the count was under 5,000" : "assumed, no count published";
+      row.innerHTML = `<td>${y}</td><td>${number(n)}</td><td>${how}</td>`;
+      body.append(row);
+      years.push(y);
+    }
+  };
+  extend(last);
   table.append(body);
   root.append(wrap, table);
   const tip = document.createElement("div");
@@ -306,8 +310,10 @@ export function createCountChart(root, { first = 1998, last, onPick }) {
 
   new ResizeObserver(() => draw()).observe(root);
   return {
-    update(year) {
+    /** Shows a year, with bars up to `newest`. */
+    update(year, newest) {
       shown = year;
+      extend(newest);
       draw();
     },
   };

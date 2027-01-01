@@ -96,7 +96,7 @@ Dropping one needs a place at sea at least 3 km from land with a current within 
 (green, amber, blue, or clear), and a name that the page makes from two words of its own lists, with a
 button for another one. No text can be typed, so nothing needs to be moderated. The server checks all of
 this again. A visitor can drop 3 a day and the sea holds 400 at once, both with a clear message when it
-is reached.
+is reached. When the database can't be asked about them, the answer is an error and not one of these.
 
 ### DRIFT-9
 A bottle has a number and an address, `/drift/#b/1042`. The browser remembers those it dropped
@@ -189,6 +189,9 @@ and says what happens next: `It moves once an hour. Come back tomorrow and see h
 
 Somebody who comes back finds their own bottles in the first panel, with how far each one went since their last
 visit, and the ring is around the last one that they dropped.
+
+A page that stays open reads the sea again every 5 minutes and at five past the hour. In a hidden tab it
+waits until it is looked at.
 
 ### DRIFT-17
 A list has all bottles, `Yours` first, then those at sea, then those ashore, by distance traveled, days at sea, or

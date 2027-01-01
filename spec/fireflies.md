@@ -124,7 +124,7 @@ season from outside). Settings list the kinds that fly on the date, and say so w
 to the time when the next kind starts.
 
 ### FIREFLY-11
-`Tonight` sets the date to today in Rhode Island (`America/New_York`). In the season it takes the air temperature and sky that tidepool has
+`Tonight` sets the date to today in Rhode Island (`America/New_York`), the day when it is pressed. In the season it takes the air temperature and sky that tidepool has
 for Westerly airport (`/tidepool/api/inputs`, on this same server), and says so. Out of the season
 the meadow is empty, with snow when it is below freezing there, and the page says where the
 fireflies are: as larvae in the soil and under bark. Without an answer from tidepool it uses what is

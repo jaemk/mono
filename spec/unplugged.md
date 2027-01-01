@@ -237,6 +237,10 @@ every part of the design open to change and check.
 The puzzle that is open is in the address (`#`). The page works from 320 px wide, by keyboard,
 and with a screen reader; what happens at each step is text. Reduced motion is respected.
 
+### UNPLUGGED-23
+Nothing moves while the page loads: the title and the intro are there at once, and the rest when the
+database has started, or has failed to.
+
 ## Tests
 
 ### UNPLUGGED-22

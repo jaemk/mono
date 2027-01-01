@@ -175,6 +175,38 @@ test("it opens on level 1 with four servers that have mail for them", async () =
   });
 });
 
+/** Adds up how far things move while the page loads, as the browser measures it (0 is nothing), with a slow engine. */
+function watchMoves() {
+  window.moves = [];
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (!e.hadRecentInput) window.moves.push({ value: e.value, what: e.sources.map((s) => s.node?.id || s.node?.className || s.node?.nodeName) });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
+  const ask = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    await new Promise((done) => setTimeout(done, 400));
+    return ask(...args);
+  };
+}
+
+test("nothing moves while the page loads", async () => {
+  for (const [name, size] of SIZES) {
+    for (const hash of ["", "#5"]) {
+      await visit(
+        size,
+        async (page) => {
+          await page.waitForTimeout(300);
+          const moves = await page.evaluate(() => window.moves);
+          assert.ok(moves.reduce((sum, m) => sum + m.value, 0) < 0.03, `${name} ${hash}: ${JSON.stringify(moves)}`);
+          assert.equal(await page.locator("footer").isVisible(), true);
+        },
+        { hash, first: watchMoves },
+      );
+    }
+  }
+});
+
 test("level 1 is solved by doing what the bar says, in the least moves", async () => {
   await visit(DESKTOP, async (page) => {
     const least = (await level(page, 1)).least;

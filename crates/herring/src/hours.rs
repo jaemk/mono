@@ -1,13 +1,14 @@
 //! The log of what was measured, an hour at a time, and the api that has it (HERRING-18).
 
 use axum::{
-    extract::{Path, State as AxumState},
+    extract::{rejection::QueryRejection, Path, Query, State as AxumState},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 
@@ -207,12 +208,26 @@ pub fn cache_of(year: i32, now: Timestamp) -> &'static str {
     }
 }
 
+/// Which rows of a year to return.
+#[derive(Deserialize)]
+pub struct Wanted {
+    /// Only the rows of later hours than this one (since 1970), for a page that has the others.
+    after: Option<u32>,
+}
+
 /// The rows of a year (UTC), and the times of the latest measurements among them.
-pub async fn year(AxumState(state): AxumState<State>, Path(year): Path<String>) -> Response {
+pub async fn year(
+    AxumState(state): AxumState<State>,
+    Path(year): Path<String>,
+    wanted: Result<Query<Wanted>, QueryRejection>,
+) -> Response {
     let Some(year) = parse_year(&year) else {
         return refused(&format!(
             "The year is a number from {FIRST_YEAR} to {LAST_YEAR}."
         ));
+    };
+    let Ok(Query(Wanted { after })) = wanted else {
+        return refused("after is the number of an hour since 1970.");
     };
     let rows = sqlx::query(
         "SELECT (extract(epoch FROM starts) / 3600)::bigint AS hour, temp, flow, sky, cloud,
@@ -222,9 +237,11 @@ pub async fn year(AxumState(state): AxumState<State>, Path(year): Path<String>) 
          FROM hours
          WHERE starts >= make_timestamptz($1, 1, 1, 0, 0, 0, 'UTC')
              AND starts < make_timestamptz($1 + 1, 1, 1, 0, 0, 0, 'UTC')
+             AND ($2::bigint IS NULL OR extract(epoch FROM starts) > $2 * 3600)
          ORDER BY starts",
     )
     .bind(year)
+    .bind(after.map(i64::from))
     .fetch_all(&state.db)
     .await;
     let rows = match rows {

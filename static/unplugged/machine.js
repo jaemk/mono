@@ -24,7 +24,7 @@ export function describe(block) {
     case "-":
       return "Empty.";
     case "h":
-      return `Header of the log.${round}`;
+      return `Header no. ${block.round} of the log.`;
     case "i":
       return `Start of a record with page ${block.pg}.${round}`;
     case "p":

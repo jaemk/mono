@@ -224,6 +224,8 @@ addEventListener("resize", layout);
 
 let sea = null;
 let refresh = 0;
+/** Whether the sea was due while the page was hidden. */
+let due = false;
 const extra = new Map();
 
 function showProblem(on) {
@@ -241,6 +243,7 @@ function everyBottle() {
 const known = (id) => bottles.get(id) ?? extra.get(id) ?? null;
 
 async function loadSea() {
+  due = false;
   try {
     sea = await (await api("sea")).json();
     skew = sea.now - Date.now() / 1000;
@@ -254,8 +257,14 @@ async function loadSea() {
     showProblem(true);
   }
   clearTimeout(refresh);
-  refresh = setTimeout(loadSea, nextRefresh(Date.now()) - Date.now());
+  refresh = setTimeout(loadDue, nextRefresh(Date.now()) - Date.now());
   return sea;
+}
+
+/** A hidden page asks for nothing until it is looked at again. */
+function loadDue() {
+  due = true;
+  if (!document.hidden) loadSea();
 }
 
 async function loadFlow() {
@@ -653,7 +662,7 @@ $("open-about").addEventListener("click", openAbout);
 $("drop").addEventListener("click", () => hooks.openDrop?.());
 $("play-all").addEventListener("click", () => hooks.playAll?.());
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && sea && Date.now() - sea.now * 1000 > FIVE_MINUTES) loadSea();
+  if (!document.hidden && (due || (sea && Date.now() - sea.now * 1000 > FIVE_MINUTES))) loadSea();
 });
 
 // the address of a bottle opens its card, and Back closes it

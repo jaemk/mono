@@ -54,10 +54,11 @@ without what is missing. A reading of a gauge that is over 6 hours old counts as
 machines do this, and the first row of an hour stays. Hours that were missed are not added later.
 
 `GET /herring/api/hours/{year}` returns the rows of a year (UTC), and the times of the latest
-measurements. A year that is over can be cached for good. The page fetches the years since 2026. An
+measurements among them. A year that is over can be cached for good. With `?after={hour}`, an hour's
+number since 1970, it returns only the rows of later hours. The page fetches the years since 2026. An
 hour with nothing measured has what the hour before had. A page that stays open asks for the next
-row in the last minute of an hour. When it can't get one it goes on with what it has, asks again
-every 5 minutes, and says how old the latest measurement is.
+row in the last minute of an hour, with `after` for those that it has. When it can't get one it goes
+on with what it has, asks again every 5 minutes, and says how old the latest measurement is.
 
 ### HERRING-5
 The weather comes from the National Weather Service's station at Quonset (`KOQU`), 6 miles

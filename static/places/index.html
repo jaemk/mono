@@ -98,7 +98,7 @@
     <section>
         <h2 id="answers">What you get</h2>
         <p>Both kinds of request answer with JSON in the same form:</p>
-        <pre><code>{
+        <pre tabindex="0" role="region" aria-label="An answer"><code>{
   "places": [
     {
       "name": "Charlestown",
@@ -132,9 +132,9 @@
     <section>
         <h2 id="use">Use it</h2>
         <h3>From a shell</h3>
-        <pre class="wrap"><code>curl'https://kominick.com/places?q=Newport,+RI&amp;limit=1'</code></pre>
+        <pre class="wrap"><code>curl 'https://kominick.com/places?q=Newport,+RI&amp;limit=1'</code></pre>
         <h3>From a web page</h3>
-        <pre><code>const query = new URLSearchParams({ q: "Newport, RI" });
+        <pre tabindex="0" role="region" aria-label="The code for a web page"><code>const query = new URLSearchParams({ q: "Newport, RI" });
 const answer = await fetch(`https://kominick.com/places?${query}`);
 const { places, error } = await answer.json();</code></pre>
     </section>

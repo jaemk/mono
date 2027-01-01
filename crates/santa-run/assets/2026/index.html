@@ -1234,7 +1234,7 @@
     function createPinIcon(emoji, bgColor, size = 34) {
       return L.divIcon({
         className: '',
-        html: `<div class="custom-pin" style="width:${size}px;height:${size}px;background:${bgColor};font-size:${Math.round(size * 0.52)}px;">${emoji}</div>`,
+        html: `<div class="custom-pin" style="width:${size}px;height:${size}px;background:${bgColor};font-size:${Math.round(size * 0.52)}px;" aria-hidden="true">${emoji}</div>`,
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
         popupAnchor: [0, -size / 2]
@@ -1284,6 +1284,7 @@
       // Start & End Fire Station Pins
       L.marker([START_COORD.lat, START_COORD.lon], {
         icon: createPinIcon('🚒', '#dc2626', 34),
+        title: START_COORD.name,
         zIndexOffset: 500
       })
         .addTo(map)
@@ -1293,6 +1294,7 @@
 
       L.marker([END_COORD.lat, END_COORD.lon], {
         icon: createPinIcon('🏁', '#9333ea', 34),
+        title: END_COORD.name,
         zIndexOffset: 500
       })
         .addTo(map)
@@ -1839,9 +1841,10 @@
           const deg = bearingDeg(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
           const arrowMarker = L.marker(coords[i], {
             interactive: false,
+            keyboard: false,
             icon: L.divIcon({
               className: 'dir-arrow-icon',
-              html: `<svg width="13" height="13" viewBox="0 0 24 24" style="transform:rotate(${deg.toFixed(1)}deg);filter:drop-shadow(0 1px 1px rgba(0,0,0,0.45));"><path d="M12 2L20 20L12 16L4 20Z" fill="${spec.color}" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/></svg>`,
+              html: `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" style="transform:rotate(${deg.toFixed(1)}deg);filter:drop-shadow(0 1px 1px rgba(0,0,0,0.45));"><path d="M12 2L20 20L12 16L4 20Z" fill="${spec.color}" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/></svg>`,
               iconSize: [13, 13],
               iconAnchor: [6.5, 6.5]
             })
@@ -2082,6 +2085,7 @@
       if (!state.scrubber.truckMarker) {
         state.scrubber.truckMarker = L.marker([lat, lon], {
           zIndexOffset: 900,
+          keyboard: false,
           icon: L.divIcon({
             className: '',
             html: '<div class="santa-truck-pin" title="Santa on the CRFD fire truck"><span class="truck" aria-hidden="true">🚒</span><span class="santa" aria-hidden="true">🎅</span></div>',
@@ -2376,6 +2380,7 @@
 
       state.userMarker = L.marker([lat, lon], {
         icon: createPinIcon('🏠', '#0f172a', 34),
+        title: 'Your location',
         zIndexOffset: 700
       })
         .addTo(state.map)
@@ -2471,6 +2476,9 @@
       }
     }
 
+    // Southern Rhode Island, as west,north,east,south
+    const SEARCH_AREA = '-71.9,41.6,-71.35,41.3';
+
     async function searchAddressOrStreet(rawQuery) {
       const q = rawQuery.trim();
       if (!q) return;
@@ -2484,8 +2492,9 @@
 
       setLocationFeedback('Looking up address in Charlestown, RI…', 'info');
       try {
-        const fullQuery = /charlestown|ri|rhode island/i.test(q) ? q : `${q}, Charlestown, RI`;
-        const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(fullQuery)}`;
+        // whole words: "Drive" has an "ri" in it too
+        const fullQuery = /\b(charlestown|ri|rhode island)\b/i.test(q) ? q : `${q}, Charlestown, RI`;
+        const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox=${SEARCH_AREA}&bounded=1&q=${encodeURIComponent(fullQuery)}`;
         const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 10000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const results = await res.json();
@@ -2494,7 +2503,7 @@
           return;
         }
         const hit = results[0];
-        const shortLabel = (hit.display_name || q).split(',').slice(0, 2).join(', ');
+        const shortLabel = (hit.display_name || q).split(',').slice(0, 2).map(part => part.trim()).join(', ');
         setLocationFeedback('', 'info');
         placeUserPin(parseFloat(hit.lat), parseFloat(hit.lon), shortLabel);
       } catch (err) {

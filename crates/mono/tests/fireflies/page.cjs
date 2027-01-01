@@ -486,6 +486,29 @@ test("tonight with no reading from tidepool uses the usual temperature", async (
   );
 });
 
+test("tonight is the day when it is pressed, not when the page was opened", async () => {
+  await visit(
+    "manual&seed=1",
+    async (page) => {
+      await page.evaluate((day) => (window.wall += day), 86_400_000);
+      await page.locator("#evening").click();
+      await page.locator("#tonight").click();
+      await page.waitForFunction(() => /^No answer/.test(document.getElementById("tonight-note").textContent));
+      assert.equal(await text(page, "#evening-text"), "July 16, 70 F\n15 minutes after sunset");
+    },
+    {
+      routes: async (page) => {
+        // 9 pm on July 15 in Rhode Island
+        await page.addInitScript((ms) => {
+          window.wall = ms;
+          Date.now = () => window.wall;
+        }, Date.parse("2026-07-16T01:00:00Z"));
+        await page.route("**/tidepool/api/inputs*", (route) => route.fulfill({ contentType: "application/json", body: '{"readings":[]}' }));
+      },
+    },
+  );
+});
+
 test("the field notes keep what was done, and the storage can fail", async () => {
   await visit(JUNE, async (page) => {
     const lit = await followOne(page);

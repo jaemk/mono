@@ -31,6 +31,13 @@ test("boots idle with defaults and an empty graph", () => {
   assert.deepEqual(texts(p.ctx("scope-canvas")), ["0", "10", "20", "30"]);
 });
 
+test("the page has a heading, and every column of the positions that has a header names it", () => {
+  const { document } = boot().win;
+  assert.equal(document.querySelector("h1").textContent, "tick");
+  const empty = [...document.querySelectorAll("th")].filter((th) => th.textContent.trim() === "");
+  assert.equal(empty.length, 0);
+});
+
 test("the time labels set their own baseline, whatever the last frame left", () => {
   const calls = frameCalls(boot().ctx("rate-canvas"));
   const label = calls.findIndex((c) => c[0] === "fillText" && c[1] === "now");

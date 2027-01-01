@@ -101,9 +101,39 @@ test("it stands with Plain Bob Minor, and shows the start of the method", async 
     assert.equal(await text(page, "speed-out"), "3.9 s for two rows");
     assert.equal(await page.locator("#own").isVisible(), false);
     assert.equal(await page.locator("#pull").isVisible(), false);
-    assert.match(await text(page, "place"), /^2nds place/);
+    await waitText(page, "place", /^2nds place/);
     await page.waitForTimeout(300);
     await shot(page, "desktop-standing");
+  });
+});
+
+test("a page where no bell rings is drawn twice a second, and a change is shown at once", async () => {
+  await visit(DAY, async (page) => {
+    await page.evaluate(() => {
+      const { chamber } = window.bells;
+      const draw = chamber.draw;
+      window.drawn = 0;
+      chamber.draw = function (...args) {
+        window.drawn++;
+        return draw.apply(this, args);
+      };
+    });
+    const drawn = (ms) =>
+      page.evaluate(async (ms) => {
+        const before = window.drawn;
+        await new Promise((done) => setTimeout(done, ms));
+        return window.drawn - before;
+      }, ms);
+    await page.waitForTimeout(6500);
+    const idle = await drawn(3000);
+    assert.ok(idle >= 2 && idle <= 7, `drawn ${idle} times in 3 s`);
+    await page.locator("#extent").check();
+    const changed = await drawn(2000);
+    assert.ok(changed > 10, `drawn ${changed} times in 2 s after a change`);
+    await page.locator("#ring").click();
+    await page.waitForTimeout(7000);
+    const ringing = await drawn(2000);
+    assert.ok(ringing > 10, `drawn ${ringing} times in 2 s while the bells ring`);
   });
 });
 

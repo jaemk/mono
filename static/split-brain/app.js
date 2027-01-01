@@ -1107,6 +1107,9 @@ function fromHash() {
 async function start() {
   $("intro").textContent = INTRO;
   $("how-list").replaceChildren(...HOW.map((line) => h("li", {}, line)));
+  // the intro can be read while the engine loads
+  ui.level = fromHash();
+  renderTop();
   try {
     ui.engine = await Engine.load(new URL("split-brain.wasm", import.meta.url));
     ui.catalog = ui.engine.levels();
