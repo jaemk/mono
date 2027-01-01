@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod categories;
+pub mod client;
 pub mod config;
 pub mod email;
 pub mod error;

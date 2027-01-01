@@ -225,7 +225,8 @@ async fn document(state: &State, name: &str) -> Response {
                 // the address of an invite or a reset is a secret
                 (header::REFERRER_POLICY, "same-origin"),
             ];
-            (headers, state.site.document(html)).into_response()
+            let html = crate::client::with_versions(state.site.document(html));
+            (headers, html).into_response()
         }
         Err(e) => {
             tracing::error!("nod {name} read error: {e:?}");

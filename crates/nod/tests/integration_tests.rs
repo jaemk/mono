@@ -9478,6 +9478,51 @@ async fn test_font_is_kept_and_what_changes_is_checked() {
     styles.assert_header("cache-control", "no-cache");
 }
 
+/// The addresses of the script and styles that a page names.
+fn client_files(html: &str) -> Vec<String> {
+    html.split('"')
+        .filter(|s| s.contains("/static/app.") || s.contains("/static/about."))
+        .map(String::from)
+        .collect()
+}
+
+#[tokio::test]
+async fn test_page_names_the_client_it_goes_with() {
+    let state = get_state_with_own_host().await;
+    let (own, shared) = (own(&state), client(&get_state().await));
+    for (server, page, names) in [
+        (&own, "/sign-in", vec!["/static/app.css", "/static/app.js"]),
+        (&own, "/", vec!["/static/app.css", "/static/about.css"]),
+        (
+            &shared,
+            "/sign-in",
+            vec!["/nod/static/app.css", "/nod/static/app.js"],
+        ),
+    ] {
+        let files = client_files(&server.get(page).await.text());
+        assert_eq!(files.len(), names.len(), "{files:?}");
+        for (file, name) in files.iter().zip(names) {
+            let (path, version) = file.split_once("?v=").unwrap();
+            assert_eq!(path, name);
+            // it is the version of what this address answers with
+            let local = path.strip_prefix("/nod").unwrap_or(path);
+            let resp = server.get(local).add_query_param("v", version).await;
+            resp.assert_status_ok();
+            resp.assert_header("cache-control", "no-cache");
+            let hash = common::auth::token_hash(&resp.text());
+            assert!(hash.starts_with(version) && version.len() == 12, "{file}");
+            // a page that another machine served asks for another one, which
+            // isn't kept as that
+            let other = server.get(local).add_query_param("v", "0123456789ab").await;
+            other.assert_status_ok();
+            other.assert_header("cache-control", "no-store");
+            assert_eq!(other.text(), resp.text());
+        }
+    }
+    let icon = own.get("/static/icon-192.png").add_query_param("v", "1");
+    icon.await.assert_header("cache-control", "no-cache");
+}
+
 #[tokio::test]
 async fn test_pages_move_to_the_own_host() {
     let state = get_state_with_own_host().await;
@@ -9513,7 +9558,7 @@ async fn test_pages_move_to_the_own_host() {
     }
     let asks = old.get("/nod/connect?client_id=x").await;
     asks.assert_status_ok();
-    assert!(asks.text().contains("\"/nod/static/app.js\""));
+    assert!(asks.text().contains("\"/nod/static/app.js?v="));
     let (james, _) = household(&state).await;
     ask(&james, "lamp", 4_500).await;
     let app = App::new(&state, "Claude", CLAUDE, "none").await;

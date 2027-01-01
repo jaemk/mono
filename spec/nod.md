@@ -24,9 +24,13 @@ when the api says there is no session, except on the guide to agents (NOD-70). E
 except sign in, creating a household (NOD-6), the invite and reset links (NOD-7, NOD-38), and recovery
 and emailed codes (NOD-75, NOD-82) needs a session (NOD-8) and answers 401 without one; agents have their own endpoints
 (NOD-68, NOD-69), where a session means nothing. Responses are `Cache-Control: private, no-store`
-unless they set their own, and files under `/nod/static/` are `no-cache` (kept, but checked each time,
-so the client is never older than the server), except the font (`/nod/static/fonts/`), which is kept for a
-year without checking. Every response has `X-Robots-Tag: noindex`, except the
+unless they set their own, and files under `/nod/static/` are `no-cache` (kept, but checked each time),
+except the font (`/nod/static/fonts/`), which is kept for a
+year without checking. A browser that brings a page back, such as an installed app that was closed in
+the background, doesn't check, so a page names its script and styles by version (`app.js?v=` and the
+start of the file's hash) and never runs with older ones. A version other than the
+server's own, which a page from another machine may ask for during a deploy, is answered with the
+file as it is there, `no-store`. Every response has `X-Robots-Tag: noindex`, except the
 public page on nod's own host, and the shell has `<meta name="robots" content="noindex">`.
 
 ### NOD-77
@@ -897,7 +901,7 @@ apps can connect, changes it too.
 The app is built for phone screens first and stays one column at most 480px wide on larger ones.
 The header has the app name, and which household this is for someone in several (NOD-86). A bar fixed to the bottom of every page has `mine`, `decide`, with a count
 of the partner's waiting requests, `ask`, `history` (NOD-63), and `more` (NOD-64), and marks the one that is open or that
-the open page is under. It is not shown until there are two of them, and is out of the way while the
+the open page is under. It is always one row. It is not shown until there are two of them, and is out of the way while the
 keyboard is open. `mine`, `decide`, and a request's page refresh
 every minute while visible and untouched, keeping the scroll position, and keep what they show when
 the server can't be reached. A new page starts at the top, and going back returns to where the page

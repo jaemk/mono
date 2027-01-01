@@ -13,7 +13,7 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{debug, error, info};
 
-use crate::{accounts, agents, email, export, handlers, mcp, sweep, State};
+use crate::{accounts, agents, client, email, export, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1), as is the first page
 /// to someone signed in.
@@ -207,9 +207,9 @@ where
             HeaderValue::from_static("private, no-store"),
         ))
         .nest_service("/static/fonts", fonts())
-        .nest_service("/static", ServeDir::new("crates/nod/assets/static"))
-        // scripts and styles may be kept but are checked each time, so a
-        // phone never runs an older client than the server
+        .nest_service("/static", files())
+        // scripts and styles may be kept but are checked each time. Not when a
+        // phone brings a page back, so pages name their versions too.
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
@@ -224,11 +224,19 @@ where
         ))
 }
 
+/// The client's files, the script and styles in the version a page was made for
+/// (NOD-3).
+fn files() -> Router {
+    Router::new()
+        .fallback_service(ServeDir::new(client::DIR))
+        .layer(from_fn(client::store_own_version))
+}
+
 /// nod's font, which is kept for a year without checking it, so that text is in
 /// it from the start. A newer version of it needs files with other names.
 fn fonts() -> Router {
     Router::new()
-        .fallback_service(ServeDir::new("crates/nod/assets/static/fonts"))
+        .fallback_service(ServeDir::new(format!("{}/fonts", client::DIR)))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             // not one that isn't there yet, on a machine a deploy hasn't reached
