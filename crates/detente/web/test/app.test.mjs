@@ -8547,7 +8547,8 @@ test("a long issue reads its older comments, says what became of it, and tells o
     repository: { viewerPermission: "READ" }, ...extra });
   const before = (day) => `2018-01-0${day}T00:00:00Z`;
   const timelineItems = { nodes: [{ ...event("Locked", 1), createdAt: before(2) },
-    event("Assigned", 1, { assignee: ann }), event("Assigned", 2, { assignee: { login: "bo" } }), event("Unassigned", 3, { assignee: { login: "bo" } }), event("Unassigned", 4, { assignee: ann }),
+    // What is said in one line is on one day: two days can be a different number of years ago.
+    event("Assigned", 2, { assignee: ann }), event("Assigned", 2, { assignee: { login: "bo" } }), event("Unassigned", 4, { assignee: { login: "bo" } }), event("Unassigned", 4, { assignee: ann }),
     event("Milestoned", 5, { milestoneTitle: "1.0" }), event("Demilestoned", 6, { milestoneTitle: "1.0" }), event("MarkedAsDuplicate", 7, { canonical: of(3, "Issue", "o/other") }),
     event("MarkedAsDuplicate", 8, { canonical: null }), event("Transferred", 9, { fromRepository: { nameWithOwner: "o/old" } }), event("Transferred", 10, {}), event("Locked", 11), event("Unlocked", 12),
     event("Closed", 13, { stateReason: "NOT_PLANNED" }), event("Closed", 14, { stateReason: "COMPLETED", closer: of(7, "PullRequest") }),
