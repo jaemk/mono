@@ -15,6 +15,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 const BASE = (process.env.ACCEPTANCE_BASE || "https://kominick.com").replace(/\/$/, "");
 const HOSTS = process.env.ACCEPTANCE_HOSTS !== "0";
@@ -838,6 +839,18 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   const worker = await expectStatus(sw, 200, "nod service worker");
   for (const word of ["showNotification", "let_go"]) assert.ok(worker.includes(word), `nod sw.js ${word}`);
   assert.match(page, /name="theme-color"[^>]*prefers-color-scheme: dark/);
+  // a page names the version of its script and styles, which a browser that
+  // brings the page back after a deploy doesn't have yet
+  const files = [...page.matchAll(/="([^"]*\/static\/app\.(?:css|js))\?v=([0-9a-f]{12})"/g)];
+  assert.equal(files.length, 2, "nod page names its styles and script");
+  for (const [, file, version] of files) {
+    // at the host the page moved to, the path has no /nod
+    const path = file.startsWith("/nod/") ? file : `/nod${file}`;
+    const resp = await c.get(`${path}?v=${version}`);
+    assert.equal(resp.headers.get("cache-control"), "no-cache");
+    const text = await expectStatus(resp, 200, `nod ${path}`);
+    assert.ok(createHash("sha256").update(text).digest("hex").startsWith(version), `${path} is the version in the page`);
+  }
   const styles = await expectStatus(await c.get("/nod/static/app.css"), 200, "nod app.css");
   assert.match(styles, /prefers-color-scheme: dark/);
   const manifest = JSON.parse(await expectStatus(await c.get("/nod/static/manifest.webmanifest"), 200, "nod manifest"));

@@ -127,6 +127,8 @@ p a:not(.btn) { padding-block: 10px; }
 html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .bar-nav {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; display: grid; gap: 4px;
+  /* one row, also with a page more than there are columns for */
+  grid-auto-flow: column;
   /* as wide as what is in it, at least: a count, or larger text */
   grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1.45fr) minmax(max-content, 1.1fr) minmax(max-content, 1.15fr) minmax(max-content, .9fr);
   padding: 8px max(8px, calc(50% - 228px)) calc(8px + env(safe-area-inset-bottom));

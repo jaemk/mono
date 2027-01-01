@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { boot, fakePush, flush, home, req, theirs, at, H, D, JAMES } from "../helpers.mjs";
 
 const MINE = [
@@ -65,6 +66,16 @@ test("the bar goes everywhere and marks where they are", async (t) => {
   assert.equal(page.q(".back").getAttribute("href"), "/nod/more");
   await page.app.go("/nod/r/20");
   assert.deepEqual(marked(), []);
+});
+
+test("the bar has a column for each page, and no second row", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home()] } });
+  t.after(page.stop);
+  const css = readFileSync(new URL("../../assets/static/app.css", import.meta.url), "utf8");
+  const [, bar] = css.match(/^\.bar-nav \{([^}]*)\}/m);
+  const [, columns] = bar.match(/grid-template-columns: ([^;]*);/);
+  assert.equal(columns.match(/minmax\(/g).length, page.qa("#tabs a").length);
+  assert.match(bar, /grid-auto-flow: column;/);
 });
 
 test("a tag with buttons opens from its title, and its buttons do their own thing", async (t) => {
