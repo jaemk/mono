@@ -83,3 +83,6 @@ everyone, and one more waits up to 20 seconds. The server keeps nothing of a rep
 The browser reads the pack in a worker and draws it, showing how far it is. It keeps the drawing of
 each repo's last commit it drew until signing out, so a repo without new commits opens without
 another pack. A repo that is too large, empty, or not reached says so, with the choice of another.
+Until GitHub has answered which repos there are, the page says that it waits. When they don't load it
+says that, and shows an example. Choosing a repo opens it. With the keyboard a button does, as each
+arrow key changes the choice.
