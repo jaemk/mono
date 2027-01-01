@@ -70,31 +70,34 @@ const POOL_SIZE: u32 = 10;
 pub fn init_listener(state: State) {
     common::trace::spawn(async move {
         loop {
-            match PgListener::connect(&state.config.database_url).await {
-                Ok(mut listener) => {
-                    if let Err(e) = listener.listen(models::NOTIFY_CHANNEL).await {
-                        error!("komino listen failed: {e}");
-                    } else {
-                        loop {
-                            match listener.recv().await {
-                                Ok(n) => {
-                                    if let Ok(room_id) = n.payload().parse::<i64>() {
-                                        state.hub.ping(room_id);
-                                    }
-                                }
-                                Err(e) => {
-                                    error!("komino listener error: {e}");
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(e) => error!("komino listener connect failed: {e}"),
+            if let Err(e) = relay(&state).await {
+                error!("komino listener error: {e}");
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
+}
+
+/// Listen until the connection can't be had back. Notifications sent while
+/// it was down are gone, so every room is pinged each time it is up again
+/// (RT-23).
+async fn relay(state: &State) -> Result<(), sqlx::Error> {
+    let mut listener = PgListener::connect(&state.config.database_url).await?;
+    listener.listen(models::NOTIFY_CHANNEL).await?;
+    state.hub.ping_all();
+    loop {
+        match listener.try_recv().await? {
+            Some(n) => {
+                if let Ok(room_id) = n.payload().parse::<i64>() {
+                    state.hub.ping(room_id);
+                }
+            }
+            None => {
+                info!("komino listener connected again");
+                state.hub.ping_all();
+            }
+        }
+    }
 }
 
 /// Advisory-lock id for the timer sweeper: "komino_t" as big-endian bytes.

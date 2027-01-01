@@ -410,6 +410,7 @@
     let heard = null;
     let sel = null; // pending selection: { key, kind, ...fields }
     let matchMode = false;
+    let opener = null; // where the keyboard was when the dialog opened: { root, key }
     let ticker = null;
     let closed = false;
     let skew = 0; // server clock minus this clock, from the last view
@@ -671,8 +672,38 @@
     function paint(el, html) {
       if (painted.get(el.id) === html) return false;
       painted.set(el.id, html);
+      const at = focusIn(el);
       el.innerHTML = html;
+      refocus(el, at);
       return true;
+    }
+
+    // a repaint or a closing dialog takes the button the keyboard is on with
+    // it, so the focus goes to the one that took its place (UI-49): the same
+    // id, card, player, or words
+    function focusKey(el) {
+      const d = el.dataset;
+      return el.id || (d.slot ? `${d.seat}:${d.slot}` : d.member || el.textContent);
+    }
+    function focusIn(root) {
+      const el = doc.activeElement;
+      return el && el !== root && root.contains(el) ? focusKey(el) : null;
+    }
+    function refocus(root, key) {
+      if (key === null) return;
+      const all = [...root.querySelectorAll("button")].filter((b) => !b.disabled);
+      // a step's buttons make way for the next step's
+      const next = all.find((b) => focusKey(b) === key) || (root.id === "controls" ? all[0] : null);
+      if (next) next.focus({ preventScroll: true });
+    }
+    // where the keyboard is as a dialog opens, and back to it as it closes
+    function keepPlace() {
+      const root = [$("table"), $("controls")].find((el) => focusIn(el) !== null);
+      opener = root ? { root, key: focusIn(root) } : null;
+    }
+    function backToPlace() {
+      if (opener) refocus(opener.root, opener.key);
+      opener = null;
     }
 
     // ---------------------------------------------------------------- effects
@@ -866,6 +897,7 @@
       $("marks-values").innerHTML = values.map((v) =>
         `<button class="mark-value${cur === v ? " primary" : ""}" data-v="${v}">${v}</button>`).join("");
       $("marks-values").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => pickMark(Number(b.dataset.v))));
+      keepPlace();
       $("marks").hidden = false;
       $("marks-values").querySelector("button").focus();
     }
@@ -876,6 +908,7 @@
     function closeMarks() {
       marking = null;
       $("marks").hidden = true;
+      backToPlace();
       render();
     }
     // browsers only start audio after a gesture, so the context is made on
@@ -1084,6 +1117,7 @@
     }
     function hideConfirm() {
       $("confirm").hidden = true;
+      backToPlace();
     }
     function clearSel() {
       sel = null;
@@ -1093,6 +1127,7 @@
     }
     function showConfirm(text) {
       $("confirm-text").textContent = text;
+      if ($("confirm").hidden) keepPlace();
       $("confirm").hidden = false;
       $("confirm-ok").focus();
     }
@@ -1398,6 +1433,9 @@
         if (!seated) text = `players are memorizing their ${nearRow(g)}. ${wait}`;
         else if (g.seats[g.me].ready) text = `waiting for the others. ${wait}`;
         else text = `memorize your ${nearRow(g)}. ${wait}`;
+      } else if (g.paused && watching) {
+        // a player back in the room sets it going again at once (ROOM-21)
+        text = "paused until a player is back";
       } else if (inPlay(g)) {
         text = `${turnName} turn`;
         if (g.turn_deadline) text += ` (${secondsLeft(g.turn_deadline)}s left)`;
@@ -1475,8 +1513,10 @@
       if (painted.get("controls") === sig) return;
       painted.set("controls", sig);
       const c = $("controls");
+      const at = focusIn(c);
       c.innerHTML = "";
       specs.forEach((s, i) => c.append(button(s.label, () => controlHandlers[i](), s.opts)));
+      refocus(c, at);
     }
 
     function controlSpecs(g, add) {
@@ -1551,6 +1591,7 @@
       const sig = JSON.stringify([host, amHost, view.members, seats]);
       if (painted.get("members") === sig) return;
       painted.set("members", sig);
+      const at = focusIn(ul);
       ul.innerHTML = "";
       for (const m of view.members) {
         if (m.left && !m.removed) continue;
@@ -1569,9 +1610,11 @@
               }
             }, { cls: "small" }));
           }
+          li.lastChild.dataset.member = m.id;
         }
         ul.append(li);
       }
+      refocus(ul, at);
     }
 
     function describe(e, g) {
@@ -1816,11 +1859,32 @@
       renderStatus(game());
     }
 
+    // why the room can't be had, when asking again won't help
+    function refused(err) {
+      if (err.code === "removed") gone("removed", "The host removed you from this room.");
+      else if (err.code === "not_found") gone("room not found", `There is no room with code ${code}.`);
+      else return false;
+      return true;
+    }
+
+    // a refused socket looks the same as a lost connection, so ask over http
+    // whether the room is still there for this player (RT-8)
+    async function checkRoom() {
+      try {
+        await api("GET", `/komino/api/rooms/${code}${watching ? "/watch" : ""}`);
+      } catch (err) {
+        if (closed || refused(err)) return;
+        if (err.code === "forbidden") gone("you're not in this room", "You left it, or you are signed in as another player now. Try again to join it.", true);
+      }
+    }
+
     function connect() {
       const proto = win.location.protocol === "https:" ? "wss" : "ws";
       ws = new win.WebSocket(`${proto}://${win.location.host}/komino/r/${code}${watching ? "/watch" : ""}/ws`);
       heard = null;
+      let opened = false;
       ws.onopen = () => {
+        opened = true;
         backoff = MIN_BACKOFF;
         setOffline(false);
       };
@@ -1828,7 +1892,7 @@
         const data = JSON.parse(msg.data);
         if (heard !== null || data.type === "beat") heard = Date.now();
         if (data.type === "view") applyView(data.view);
-        else if (data.type === "removed") gone("removed", "The host removed you from this room.");
+        else if (data.type === "removed") refused({ code: "removed" });
         else if (data.type === "full") gone("room is full", `${data.message}. Try again later.`);
         else if (data.type === "result") onResult(data);
         else if (data.type === "error") toast(data.message);
@@ -1836,6 +1900,7 @@
       ws.onclose = () => {
         if (closed) return;
         setOffline(true);
+        if (!opened) checkRoom();
         retry = win.setTimeout(connect, backoff);
         backoff = Math.min(backoff * 2, MAX_BACKOFF);
       };
@@ -2390,14 +2455,19 @@
       });
 
       $("settings-form").addEventListener("change", renderChoices);
+      // one press makes one room
       $("create").addEventListener("click", async () => {
+        $("create").disabled = true;
         try {
           const v = await api("POST", "/komino/api/rooms", chosenSettings());
           go(`/komino/r/${v.room.code}`);
         } catch (err) {
+          $("create").disabled = false;
           toast(err.message);
         }
       });
+      // going back from the room can show this page as it was left
+      win.addEventListener("pageshow", () => ($("create").disabled = false));
       $("join-form").addEventListener("submit", (e) => {
         e.preventDefault();
         const c = $("join-code").value.trim().toUpperCase();
@@ -2422,7 +2492,12 @@
         }).catch((e) => toast(e.message)));
       $("leave").addEventListener("click", async () => {
         if (!win.confirm("leave this room? if you are in a game you forfeit it.")) return;
-        await api("POST", `/komino/api/rooms/${code}/leave`).catch(() => {});
+        try {
+          await api("POST", `/komino/api/rooms/${code}/leave`);
+        } catch (err) {
+          // already out of it, or the room is gone: nothing left to leave
+          if (!["forbidden", "removed", "not_found"].includes(err.code)) return toast(err.message);
+        }
         disconnect();
         go("/komino");
       });
@@ -2465,8 +2540,7 @@
           ? await api("GET", `/komino/api/rooms/${code}/watch`)
           : await api("POST", `/komino/api/rooms/${code}/join`));
       } catch (err) {
-        if (err.code === "removed") return gone("removed", "The host removed you from this room.");
-        if (err.code === "not_found") return gone("room not found", `There is no room with code ${code}.`);
+        if (refused(err)) return;
         return gone("the room didn't load", err.message, true);
       }
       connect();

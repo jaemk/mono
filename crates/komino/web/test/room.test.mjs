@@ -86,6 +86,63 @@ test("a dropped socket reconnects with growing backoff", async (t) => {
   assert.equal(page.sockets.length, 12);
 });
 
+// the browser doesn't tell a refused socket from a lost connection, so the
+// page asks for the room over http
+test("a refused socket says why when trying again won't help", async (t) => {
+  for (const [answer, title, again] of [
+    [[404, { code: "not_found", message: "x" }], "room not found", false],
+    [[403, { code: "removed", message: "x" }], "removed", false],
+    [[403, { code: "forbidden", message: "join the room first" }], "you're not in this room", true],
+  ]) {
+    const page = await boot({ routes: { "GET /komino/api/rooms/ABCDEF": answer } });
+    t.after(page.stop);
+    page.socket.drop();
+    await flush();
+    assert.equal(page.$("gone").hidden, false, title);
+    assert.equal(page.$("gone-title").textContent, title);
+    assert.equal(page.$("gone-retry").hidden, !again);
+  }
+});
+
+test("a socket that can't be had otherwise is tried again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await boot({ routes: { "GET /komino/api/rooms/ABCDEF": [500, { code: "error", message: "database error" }] } });
+  t.after(page.stop);
+  // one that was open has lost its connection: nothing to ask
+  page.live().drop();
+  await flush();
+  assert.equal(page.calls.some((c) => c.key === "GET /komino/api/rooms/ABCDEF"), false);
+  t.mock.timers.tick(500);
+  page.socket.drop();
+  await flush();
+  assert.ok(page.calls.some((c) => c.key === "GET /komino/api/rooms/ABCDEF"));
+  assert.equal(page.$("gone").hidden, true);
+  assert.equal(page.$("status").textContent, "reconnecting...");
+  t.mock.timers.tick(1000);
+  assert.equal(page.sockets.length, 3);
+});
+
+test("the watch page asks for the watch view when its socket is refused", async (t) => {
+  let answer = [200, makeView()];
+  const page = await boot({ path: "/komino/r/ABCDEF/watch", routes: { "GET /komino/api/rooms/ABCDEF/watch": () => answer } });
+  t.after(page.stop);
+  answer = [404, { code: "not_found", message: "x" }];
+  page.socket.drop();
+  await flush();
+  assert.equal(page.$("gone-title").textContent, "room not found");
+});
+
+test("the watch page says that a game is paused", async (t) => {
+  const paused = makeView(makeGame({ me: null, paused: true }));
+  const page = await boot({ path: "/komino/r/ABCDEF/watch", view: paused });
+  t.after(page.stop);
+  assert.equal(page.$("status").textContent, "paused until a player is back");
+  // a player who is back sets it going again at once, so they see the turn
+  const player = await boot({ view: makeView(makeGame({ paused: true })) });
+  t.after(player.stop);
+  assert.equal(player.$("status").textContent, "your turn");
+});
+
 test("a countdown does not cover up the reconnecting status", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 3_000_000 });
   const page = await boot({ view: makeView(makeGame({ turn_deadline: 3_060_000 })) });
@@ -180,7 +237,7 @@ test("leaving asks first, then forfeits and goes to the lobby", async (t) => {
   assert.equal(page.confirms[0], "leave this room? if you are in a game you forfeit it.");
   assert.equal(page.calls.some((c) => c.key.endsWith("/leave")), false);
 
-  const yes = await boot({ routes: { "POST /komino/api/rooms/ABCDEF/leave": [500, {}] } });
+  const yes = await boot({ routes: { "POST /komino/api/rooms/ABCDEF/leave": [200, { ok: true }] } });
   t.after(yes.stop);
   yes.live();
   yes.$("leave").click();
@@ -191,6 +248,24 @@ test("leaving asks first, then forfeits and goes to the lobby", async (t) => {
   // a closed socket doesn't reconnect
   yes.socket.drop();
   assert.equal(yes.sockets.length, 1);
+});
+
+test("a leave that fails says why and stays in the room", async (t) => {
+  let answer = [500, { code: "error", message: "database error" }];
+  const page = await boot({ routes: { "POST /komino/api/rooms/ABCDEF/leave": () => answer } });
+  t.after(page.stop);
+  page.live();
+  page.$("leave").click();
+  await flush();
+  assert.equal(page.toast(), "database error");
+  assert.equal(page.socket.closed, false);
+  assert.equal(page.location.pathname, "/komino/r/ABCDEF");
+  assert.notEqual(page.location.href, "/komino");
+  // someone who already left in another tab is let out
+  answer = [403, { code: "forbidden", message: "join the room first" }];
+  page.$("leave").click();
+  await flush();
+  assert.equal(page.location.href, "/komino");
 });
 
 test("copy link and copy watch link use the clipboard, or show the link", async (t) => {

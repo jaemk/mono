@@ -62,6 +62,48 @@ test("cancel, escape, and a tap on the backdrop all cancel; a tap inside does no
   assert.equal(page.socket.sent.length, 0);
 });
 
+test("the keyboard keeps its place through updates and dialogs (UI-49)", async (t) => {
+  const page = await playing(t);
+  const at = () => page.doc.activeElement;
+  // a card redrawn by someone else's move
+  const card = page.slot(0, 1);
+  card.focus();
+  page.push(makeView(makeGame({ discard_top: 9, discard_seq: 8 })));
+  assert.notEqual(page.slot(0, 1), card, "the table was redrawn");
+  assert.equal(at(), page.slot(0, 1));
+  page.$("deck").focus();
+  page.push(makeView(makeGame({ discard_top: 3, discard_seq: 9 })));
+  assert.equal(at(), page.$("deck"));
+
+  // a dialog gives it back, whether it is canceled or confirmed
+  page.control("draw").focus();
+  page.control("draw").click();
+  assert.equal(at(), page.$("confirm-ok"));
+  // an update behind the dialog leaves the focus in it
+  page.push(makeView(makeGame({ discard_top: 2, discard_seq: 10 })));
+  assert.equal(at(), page.$("confirm-ok"));
+  page.$("confirm-cancel").click();
+  assert.equal(at(), page.control("draw"));
+  page.control("draw").click();
+  page.ok();
+  assert.equal(at(), page.control("draw"));
+  // the button is gone with the next step, so the first new one has it
+  page.push(makeView(makeGame({ turn_seq: 6, stage: { kind: "drawn", card: null } })));
+  assert.equal(at().textContent, page.controls()[0]);
+  assert.match(at().textContent, /^discard/);
+});
+
+test("a focus elsewhere on the page is left alone", async (t) => {
+  const page = await playing(t);
+  page.$("name").focus();
+  page.push(makeView(makeGame({ discard_top: 9, discard_seq: 8 })));
+  assert.equal(page.doc.activeElement, page.$("name"));
+  page.$("name").blur();
+  page.$("deck").click();
+  page.$("confirm-cancel").click();
+  assert.equal(page.doc.activeElement === page.$("deck"), false);
+});
+
 test("the discard can be taken from the pile or the button", async (t) => {
   const page = await playing(t);
   page.$("discard").click();

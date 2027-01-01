@@ -799,6 +799,117 @@ async fn test_tick_notices_the_turn_player_go_and_come_back() {
     );
 }
 
+/// A game everyone left pauses with one save and the sweep writes nothing
+/// more, bots or not, until a person is back (ROOM-21, RT-14).
+#[tokio::test]
+async fn test_a_game_nobody_is_in_pauses_until_someone_is_back() {
+    let state = get_state_without_sweeper().await;
+    let (host, guest, code) = room_of_two(&state).await;
+    host.post(&format!("/api/rooms/{code}/bots"))
+        .await
+        .assert_status_ok();
+    act(&host, &code, json!({ "type": "start" }))
+        .await
+        .assert_status_ok();
+    let (host_id, guest_id) = (me(&host).await, me(&guest).await);
+    set_game(&state, &code, |g| {
+        g.status = Status::Playing;
+        g.ready_deadline = None;
+        g.turn = g.seats.iter().position(|s| s.bot).unwrap();
+    })
+    .await;
+    let room = komino::models::room_by_code(&state.db, &code)
+        .await
+        .unwrap();
+    for player in [&host_id, &guest_id] {
+        komino::models::set_presence(&state.db, room.id, player, false)
+            .await
+            .unwrap();
+    }
+
+    let before = game_version(&state, &code).await;
+    komino::models::tick_all(&state.db).await.unwrap();
+    let paused = game_state(&state, &code).await;
+    assert!(paused.paused.is_some());
+    assert_eq!(game_version(&state, &code).await, before + 1);
+    assert_eq!(sweep_columns(&state, &code).await, (None, None, false));
+    // the bot whose turn it is stays put, and so does the room's activity
+    sqlx::query("UPDATE rooms SET last_active = now() - interval '29 days' WHERE id = $1")
+        .bind(room.id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        komino::models::tick_all(&state.db).await.unwrap();
+        komino::models::tick_room(&state.db, room.id).await.unwrap();
+    }
+    assert_eq!(game_version(&state, &code).await, before + 1);
+    let idle: bool = sqlx::query_scalar(
+        "SELECT last_active < now() - interval '28 days' FROM rooms WHERE id = $1",
+    )
+    .bind(room.id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert!(idle);
+
+    // either person will do, whoever's turn it is
+    komino::models::set_presence(&state.db, room.id, &guest_id, true)
+        .await
+        .unwrap();
+    komino::models::tick_all(&state.db).await.unwrap();
+    let g = game_state(&state, &code).await;
+    assert_eq!(g.paused, None);
+    assert_eq!(g.turn, paused.turn);
+    let (due, player, _) = sweep_columns(&state, &code).await;
+    assert!(due.is_some());
+    assert_eq!(player, Some(g.seats[g.turn].player.clone()));
+}
+
+/// A machine that lost its notification connection pings its rooms once it
+/// listens again, since it can't tell what it missed (RT-23).
+#[tokio::test]
+async fn test_rooms_are_pinged_after_the_listener_connects_again() {
+    let state = get_state_without_sweeper().await;
+    service::init_listener(state.clone());
+    let (_host, _guest, code) = room_of_two(&state).await;
+    let room = komino::models::room_by_code(&state.db, &code)
+        .await
+        .unwrap();
+    let mut pings = state.hub.subscribe(room.id);
+    let wait = std::time::Duration::from_secs(10);
+    let listeners = "FROM pg_stat_activity
+         WHERE datname = current_database() AND query ILIKE 'listen %'";
+    let count = format!("SELECT count(*) {listeners}");
+    tokio::time::timeout(wait, async {
+        while sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count.as_str()))
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+            == 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the listener never listened");
+    // whatever was sent up to here
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    while pings.try_recv().is_ok() {}
+
+    let ended: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_terminate_backend(pid) {listeners}"
+    )))
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert!(ended);
+    tokio::time::timeout(wait, pings.recv())
+        .await
+        .expect("no ping after the listener came back")
+        .unwrap();
+}
+
 /// After a ping, a room's sockets on one machine share one snapshot load;
 /// the next ping starts a fresh one (RT-21).
 #[tokio::test]

@@ -269,6 +269,7 @@ export async function boot({
   const table = {
     "GET /komino/api/me": [200, me],
     "POST /komino/api/rooms/ABCDEF/join": [200, view],
+    "GET /komino/api/rooms/ABCDEF": [200, view],
     "GET /komino/api/rooms/ABCDEF/watch": [200, view],
     "GET /komino/api/key": () => [200, { kid: server.key.kid, public_key: server.key.pub }],
     // a reveal answers from `secrets` by "opening", "drawn", or "peek:<id>",
