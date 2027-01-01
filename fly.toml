@@ -36,6 +36,8 @@ primary_region = "iad"
   STRATA_ORIGIN = "https://strata.kominick.com"
   # has puzzles once bin/threeway-setup.sh sets THREEWAY_ENABLED=true with the secrets
   THREEWAY_URL = "https://kominick.com/threeway"
+  # kominick.com/tidepool/ leads here
+  TIDEPOOL_ORIGIN = "https://tidepools.earth"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
   AWS_ENDPOINT_URL_IAM = "https://iam.storage.dev"
   AWS_REGION = "auto"

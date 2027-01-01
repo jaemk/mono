@@ -12,16 +12,16 @@ pub mod startup;
 pub mod ugh;
 
 use axum::{
-    extract::FromRef,
+    extract::{FromRef, Request},
     http::{header, HeaderValue, Uri},
     middleware as axum_middleware,
-    response::Redirect,
+    response::{IntoResponse, Redirect},
     routing::{any, get, post},
     Router,
 };
 use startup::{Site, Waiting};
 use tera::Tera;
-use tower::Layer;
+use tower::{Layer, ServiceExt};
 use tower_http::{
     compression::CompressionLayer, services::ServeDir, set_header::SetResponseHeaderLayer,
 };
@@ -174,11 +174,7 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
         threeway::service::router(state.threeway_state.clone()),
         files_only(threeway::service::router(None)),
     );
-    let tidepool = waiting.gate(
-        "tidepool",
-        tidepool::service::router(state.tidepool_state.clone()),
-        files_only(tidepool::service::router(None)),
-    );
+    let tidepool = tide_pools(state.tidepool_state.clone(), waiting);
     let herring = waiting.gate(
         "herring",
         herring::service::router(state.herring_state.clone()),
@@ -322,6 +318,15 @@ fn split_brain_files() -> Router {
     Router::new().fallback_service(ServeDir::new("static/split-brain"))
 }
 
+/// The pages of the tide pools, and their api when there is a `state`.
+fn tide_pools(state: Option<tidepool::State>, waiting: &Waiting) -> Router {
+    waiting.gate(
+        "tidepool",
+        tidepool::service::router(state),
+        files_only(tidepool::service::router(None)),
+    )
+}
+
 /// What a site of files answers while it waits for its database: its page, which takes a 503 for
 /// something that passes.
 fn files_only(files: Router) -> Router {
@@ -350,17 +355,70 @@ pub fn with_nod(app: Router, state: &nod::State, waiting: &Waiting) -> Router {
         tracing::error!("nod has no own host: {:?} is no origin", state.site.origin);
         return app;
     };
-    let origin = state.site.origin.clone();
-    let www = Router::new().fallback(move |uri: Uri| async move {
-        let page = uri.path_and_query().map_or("/", |p| p.as_str());
-        Redirect::permanent(&format!("{origin}{page}"))
-    });
+    let www = same_page_at(state.site.origin.clone());
     let soon = Router::new().fallback(handlers::back_soon);
     let site = waiting
         .gate("nod", nod::service::own_site(state), soon)
         .layer(axum_middleware::from_fn(middleware::trace_middleware));
     let app = detente::service::by_host(app, format!("www.{host}"), www);
     detente::service::by_host(app, host, site)
+}
+
+/// Leads to the same page at `origin`.
+fn same_page_at(origin: String) -> Router {
+    Router::new().fallback(move |uri: Uri| async move {
+        let page = uri.path_and_query().map_or("/", |p| p.as_str());
+        Redirect::permanent(&format!("{origin}{page}"))
+    })
+}
+
+/// `app`, with the tide pools on the host of `origin`, where none of the others are, and `/tidepool/`
+/// leading there. That host with `www.` does too (SIDE-16). The sites with a host of their own go
+/// around it, as a page of theirs can be at `/tidepool` too.
+pub fn with_tidepool(
+    app: Router,
+    state: Option<tidepool::State>,
+    origin: &str,
+    waiting: &Waiting,
+) -> Router {
+    let origin = origin.trim_end_matches('/').to_string();
+    let uri = origin.parse::<Uri>().ok();
+    let uri = uri.filter(|uri| uri.scheme().is_some());
+    let Some(host) = uri.and_then(|uri| uri.host().map(str::to_lowercase)) else {
+        tracing::error!("the tide pools have no own host: {origin:?} is no origin");
+        return app;
+    };
+    let site = Router::new()
+        .fallback_service(CompressionLayer::new().layer(tide_pools(state, waiting)))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
+        .layer(axum_middleware::from_fn(middleware::trace_middleware));
+    let www = same_page_at(origin.clone());
+    let others = Router::new().fallback(move |request: Request| {
+        let there = moved_pool(request.uri()).map(|page| format!("{origin}{page}"));
+        async move {
+            match there {
+                Some(there) => Redirect::permanent(&there).into_response(),
+                None => app.oneshot(request).await.into_response(),
+            }
+        }
+    });
+    let others = detente::service::by_host(others, format!("www.{host}"), www);
+    detente::service::by_host(others, host, site)
+}
+
+/// Where on the tide pools' own host a page is that was at `/tidepool/`. None for all else, and for
+/// the api, which pages that are still open and the fireflies ask where it was.
+fn moved_pool(uri: &Uri) -> Option<String> {
+    let page = uri.path().strip_prefix("/tidepool")?;
+    if page.starts_with("/api/") || !(page.is_empty() || page.starts_with('/')) {
+        return None;
+    }
+    let query = uri.query().map(|query| format!("?{query}"));
+    let page = page.trim_start_matches('/');
+    Some(format!("/{page}{}", query.unwrap_or_default()))
 }
 
 /// `app`, with strata on its own host and `/strata/` leading there (STRATA-2). The sites with a

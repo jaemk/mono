@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up the readings of https://kominick.com/tidepool/, which are kept in a database
+# Set up the readings of https://tidepools.earth, which are kept in a database
 # (spec/side-projects.md). In order:
 #   1. bash bin/tidepool-setup.sh    # its database; restarts nothing
 #   2. deploy the code, which creates the tables and starts measuring

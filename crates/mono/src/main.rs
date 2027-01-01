@@ -92,6 +92,7 @@ async fn main() {
     };
 
     let tidepool_config = tidepool::Config::load();
+    let tidepool_origin = tidepool_config.origin.clone();
     let tidepool_state = if tidepool_config.enabled {
         tidepool::service::init(tidepool_config)
             .await
@@ -131,7 +132,7 @@ async fn main() {
         komino_state,
         nod_state: nod_state.clone(),
         threeway_state,
-        tidepool_state,
+        tidepool_state: tidepool_state.clone(),
         herring_state,
         drift_state,
     };
@@ -148,6 +149,10 @@ async fn main() {
     tokio::spawn(mono::outside::keep_home());
     let waiting = Waiting::on(&sites);
     let app = app(state, &waiting);
+    let app = match &tidepool_origin {
+        Some(origin) => mono::with_tidepool(app, tidepool_state, origin, &waiting),
+        None => app,
+    };
     let strata_config = strata::Config::load();
     let app = if strata_config.enabled {
         match strata::service::init(strata_config) {

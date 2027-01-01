@@ -1068,7 +1068,7 @@ async fn test_homepage_host() {
         "https://spotie.app",
         "https://outside.kominick.com",
         "https://kominick.com/strata/",
-        "https://kominick.com/tidepool/",
+        "https://tidepools.earth",
         "https://kominick.com/herring/",
         "https://kominick.com/fireflies/",
         "https://kominick.com/drift/",
@@ -1491,6 +1491,82 @@ async fn test_strata_moves_to_its_host_with_a_sign_in() {
     own.assert_json(&serde_json::json!({ "wider": false }));
 }
 
+/// SIDE-16
+#[tokio::test]
+async fn test_the_tide_pools_have_a_host_of_their_own() {
+    set_workspace_root();
+    let state = tidepool::service::init(tidepool::Config::load())
+        .await
+        .unwrap();
+    let others = || Router::new().fallback(|| async { "others" });
+    let waiting = Waiting::default();
+    let pools = mono::with_tidepool(others(), Some(state), "https://pools.example/", &waiting);
+    let server = TestServer::new(pools);
+    let at = |host: &'static str, path: &str| server.get(path).add_header(header::HOST, host);
+
+    for (path, name) in [
+        ("/", "Quonnie"),
+        ("/monterey/", "Monterey"),
+        ("/oahu/", "Oahu"),
+        ("/bar-harbor/", "Bar Harbor"),
+        ("/porthleven/", "Porthleven"),
+    ] {
+        let page = at("pools.example", path).await;
+        page.assert_status_ok();
+        page.assert_header(header::CACHE_CONTROL, "no-cache");
+        let title = format!("<title>{name} tide pool</title>");
+        assert!(page.text().contains(&title), "{path}");
+    }
+    let folder = at("pools.example", "/oahu").await;
+    assert!(folder.status_code().is_redirection());
+    folder.assert_header(header::LOCATION, "/oahu/");
+    let script = at("pools.example", "/app.js")
+        .add_header(header::ACCEPT_ENCODING, "gzip")
+        .await;
+    script.assert_status_ok();
+    script.assert_header(header::CONTENT_ENCODING, "gzip");
+    let inputs = at("pools.example", "/api/inputs?from=0&to=3600").await;
+    inputs.assert_json(&serde_json::json!({ "rules": [], "readings": [] }));
+    inputs.assert_header(header::CACHE_CONTROL, "no-store");
+    for path in ["/komino", "/tidepool/", "/static/tidepool/app.js"] {
+        let response = at("pools.example", path).await;
+        response.assert_status(StatusCode::NOT_FOUND);
+    }
+
+    for (host, path, page) in [
+        ("www.pools.example", "/", "/"),
+        ("www.pools.example", "/oahu/?a=1", "/oahu/?a=1"),
+        ("kominick.com", "/tidepool", "/"),
+        ("kominick.com", "/tidepool/", "/"),
+        ("kominick.com", "/tidepool?a=1", "/?a=1"),
+        ("kominick.com", "/tidepool/oahu", "/oahu"),
+        ("kominick.com", "/tidepool/oahu/?a=1", "/oahu/?a=1"),
+        ("kominick.com", "/tidepool/app.js", "/app.js"),
+        ("kominick.com", "/tidepool//evil.example/", "/evil.example/"),
+    ] {
+        let response = at(host, path).await;
+        response.assert_status(StatusCode::PERMANENT_REDIRECT);
+        let there = format!("https://pools.example{page}");
+        response.assert_header(header::LOCATION, there);
+    }
+    for path in [
+        "/",
+        "/tidepool/api/inputs?from=0&to=3600",
+        "/tidepools",
+        "/static/tidepool/app.js",
+    ] {
+        let response = at("kominick.com", path).await;
+        assert_eq!(response.text(), "others", "{path}");
+    }
+
+    // a setting that is no origin leaves the pools where they are
+    for origin in ["pools.example", "", "https://"] {
+        let app = mono::with_tidepool(others(), None, origin, &waiting);
+        let response = TestServer::new(app).get("/tidepool/").await;
+        assert_eq!(response.text(), "others", "{origin:?}");
+    }
+}
+
 /// What a site logs is dropped in production unless `LOG_LEVEL` names it.
 #[test]
 fn test_production_logs_what_the_sites_it_enables_say() {
@@ -1797,21 +1873,30 @@ async fn test_sites_can_be_installed() {
         }
 
         let files = if files.is_empty() { scope } else { files };
+        // what the manifest names relative to itself
+        let whole = |url: &str| match url.strip_prefix("./").unwrap_or(url) {
+            url if url.starts_with('/') => url.to_string(),
+            url => format!("{files}{url}"),
+        };
         let answer = get(host, &format!("{files}manifest.webmanifest")).await;
         answer.assert_status_ok();
         answer.assert_header(header::CONTENT_TYPE, "application/manifest+json");
         let manifest: serde_json::Value = answer.json();
         assert_eq!(manifest["display"], "standalone", "{page}");
-        for key in ["id", "start_url", "scope"] {
-            assert_eq!(manifest[key], scope, "{key} of {page}");
+        for key in ["start_url", "scope"] {
+            let url = manifest[key].as_str().unwrap();
+            assert_eq!(whole(url), scope, "{key} of {page}");
         }
+        // without one it is the start url
+        let id = manifest["id"].as_str().unwrap_or(scope);
+        assert_eq!(id, scope, "id of {page}");
         get(host, scope).await.assert_status_ok();
         // every icon is there, at the size it says
         let icons = manifest["icons"].as_array().unwrap();
         let purposes: Vec<_> = icons.iter().map(|icon| &icon["purpose"]).collect();
         assert_eq!(purposes, ["any", "any", "maskable"], "{page}");
         for icon in icons {
-            let got = get(host, icon["src"].as_str().unwrap()).await;
+            let got = get(host, &whole(icon["src"].as_str().unwrap())).await;
             got.assert_status_ok();
             got.assert_header(header::CONTENT_TYPE, icon["type"].as_str().unwrap());
             let bytes = got.as_bytes();

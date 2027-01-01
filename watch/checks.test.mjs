@@ -383,6 +383,7 @@ test("the pages and the page about the databases are asked as a visitor would", 
     "https://needanod.com/": 503,
     "https://detente.sh/status": "nothing",
     "https://strata.kominick.com/": "nothing in time",
+    "https://tidepools.earth/": 200,
   });
   assert.deepEqual(await from.databases(), { nod: false });
   assert.equal(asked.length, PAGES.length + 1);

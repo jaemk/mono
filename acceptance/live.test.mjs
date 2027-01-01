@@ -160,6 +160,10 @@ test("places are found for other services, from pages of any site too", async ()
 
 const hostTest = HOSTS ? test : test.skip;
 
+/** The tide pools are on their own host, or at `/tidepool/` of a server that has none for them (SIDE-16). */
+const POOLS = HOSTS ? "/" : "/tidepool/";
+const atPools = () => new Client(HOSTS ? "https://tidepools.earth" : BASE);
+
 const SITES = [
   "https://detente.sh",
   "https://needanod.com",
@@ -168,7 +172,7 @@ const SITES = [
   "https://spotie.app",
   "https://outside.kominick.com",
   "https://kominick.com/strata/",
-  "https://kominick.com/tidepool/",
+  "https://tidepools.earth",
   "https://kominick.com/herring/",
   "https://kominick.com/fireflies/",
   "https://kominick.com/drift/",
@@ -528,13 +532,12 @@ test("santa-run serves the 2026 page", async () => {
 // threeway, tidepool, strata (its sign in only when STRATA_ENABLED=true)
 // ---------------------------------------------------------------------------
 
-test("threeway, bells, tidepool, unplugged, and split brain serve their pages and files", async () => {
+test("threeway, bells, unplugged, and split brain serve their pages and files", async () => {
   const c = new Client();
   for (const [name, title, file, kind] of [
     ["threeway", "Threeway", "app.js", "text/javascript"],
     ["bells", "Bells", "app.js", "text/javascript"],
     ["fireflies", "Fireflies", "app.js", "text/javascript"],
-    ["tidepool", "Quonnie tide pool", "tidepool.wasm", "application/wasm"],
     ["unplugged", "Unplugged", "unplugged.wasm", "application/wasm"],
     ["split-brain", "Split brain", "split-brain.wasm", "application/wasm"],
   ]) {
@@ -545,13 +548,22 @@ test("threeway, bells, tidepool, unplugged, and split brain serve their pages an
     await expectStatus(resp, 200, file);
     assert.equal(resp.headers.get("content-type"), kind);
   }
+});
+
+test("tidepool serves the page of each pool and its files", async () => {
+  const c = atPools();
+  const first = await expectStatus(await c.get(POOLS), 200, "quonnie");
+  assert.ok(first.includes("<title>Quonnie tide pool</title>"));
+  const wasm = await c.get(`${POOLS}tidepool.wasm`);
+  await expectStatus(wasm, 200, "tidepool.wasm");
+  assert.equal(wasm.headers.get("content-type"), "application/wasm");
   for (const [place, name] of [
     ["monterey", "Monterey"],
     ["oahu", "Oahu"],
     ["bar-harbor", "Bar Harbor"],
     ["porthleven", "Porthleven"],
   ]) {
-    const path = `/tidepool/${place}`;
+    const path = `${POOLS}${place}`;
     expectRedirect(await c.get(path), `${path}/`, path);
     const other = await expectStatus(await c.get(`${path}/`), 200, place);
     assert.ok(other.includes(`<title>${name} tide pool</title>`), place);
@@ -561,23 +573,41 @@ test("threeway, bells, tidepool, unplugged, and split brain serve their pages an
     assert.equal(credit.test(other), place === "porthleven", place);
   }
   // Each script that the page asks for.
-  const app = await expectStatus(await c.get("/tidepool/app.js"), 200, "app.js");
+  const app = await expectStatus(await c.get(`${POOLS}app.js`), 200, "app.js");
   const scripts = [...app.matchAll(/^import .* from "\.\/(.+)";$/gm)].map((m) => m[1]);
   assert.ok(scripts.includes("kinds.js"), scripts.join());
-  for (const script of scripts) await expectStatus(await c.get(`/tidepool/${script}`), 200, script);
+  for (const script of scripts) await expectStatus(await c.get(`${POOLS}${script}`), 200, script);
+});
+
+hostTest("tidepool's pages at kominick.com lead to its own host, and its api is still there", async () => {
+  const own = "https://tidepools.earth";
+  const c = new Client();
+  for (const [path, page] of [
+    ["/tidepool", "/"],
+    ["/tidepool/", "/"],
+    ["/tidepool/oahu/", "/oahu/"],
+    ["/tidepool/porthleven/?a=1", "/porthleven/?a=1"],
+  ]) {
+    expectRedirect(await c.get(path), `${own}${page}`, path);
+  }
+  expectRedirect(await new Client("https://www.tidepools.earth").get("/oahu/"), `${own}/oahu/`, "www");
+  const hour = Math.floor(Date.now() / 3_600_000) * 3600;
+  const inputs = await c.json("GET", `/tidepool/api/inputs?from=${hour - 3600}&to=${hour + 3600}`);
+  assert.ok(Array.isArray(inputs.readings), "what the fireflies ask for");
 });
 
 /** That `page` links the manifest at `at`, which starts at `start` and whose icons are there. */
 async function installs(c, page, at, start) {
   const html = await expectStatus(await c.get(page, { headers: { accept: "text/html" } }), 200, page);
   const link = html.match(/<link rel="manifest" href="([^"]+)"/)?.[1];
-  // the pools' pages name their files relative to /tidepool/
+  // the pools' pages name their files relative to the first one, and so does their manifest
   assert.equal(new URL(link, new URL(start, "https://site.test")).pathname, at, page);
   const answer = await c.get(at);
   const manifest = JSON.parse(await expectStatus(answer, 200, at));
   assert.equal(answer.headers.get("content-type"), "application/manifest+json");
-  assert.equal(manifest.start_url, start);
-  for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
+  const whole = (url) => new URL(url, new URL(at, "https://site.test")).pathname;
+  assert.equal(whole(manifest.start_url), start);
+  for (const icon of manifest.icons) await expectStatus(await c.get(whole(icon.src)), 200, icon.src);
 }
 
 test("tick, komino, and tidepool can be installed", async () => {
@@ -585,7 +615,7 @@ test("tick, komino, and tidepool can be installed", async () => {
   await installs(c, "/tick", "/tick/static/manifest.webmanifest", "/tick");
   await installs(c, "/komino", "/komino/static/manifest.webmanifest", "/komino");
   for (const place of ["", "monterey/", "oahu/", "bar-harbor/", "porthleven/"]) {
-    await installs(c, `/tidepool/${place}`, "/tidepool/manifest.webmanifest", "/tidepool/");
+    await installs(atPools(), `${POOLS}${place}`, `${POOLS}manifest.webmanifest`, POOLS);
   }
 });
 
@@ -662,9 +692,9 @@ test("drift has its bottles at sea, and reads only", async (t) => {
 });
 
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {
-  const c = new Client();
+  const c = atPools();
   const hour = Math.floor(Date.now() / 3_600_000) * 3600;
-  const inputs = (from, to) => c.get(`/tidepool/api/inputs?from=${from}&to=${to}`);
+  const inputs = (from, to) => c.get(`${POOLS}api/inputs?from=${from}&to=${to}`);
   const latest = await inputs(hour - 6 * 3600, hour + 3 * 3600);
   if (latest.status === 404 && !HOSTS) {
     await latest.text();
@@ -685,20 +715,20 @@ test("tidepool has a reading for this hour, and rules for its animals", async (t
 
   for (const [place, least] of [["monterey", 2], ["oahu", 3], ["bar-harbor", 4], ["porthleven", 8]]) {
     const span = `from=${hour - 6 * 3600}&to=${hour + 3 * 3600}`;
-    const there = await c.json("GET", `/tidepool/api/inputs?place=${place}&${span}`);
+    const there = await c.json("GET", `${POOLS}api/inputs?place=${place}&${span}`);
     for (const { from, needs } of there.readings) assert.ok(from % 3600 === 0 && needs >= least, place);
   }
 });
 
 test("each pool of tidepool goes on from the last new moon", async (t) => {
-  const c = new Client();
+  const c = atPools();
   const { load } = await import("../static/tidepool/sim.js");
-  const wasm = await (await c.get("/tidepool/tidepool.wasm")).arrayBuffer();
+  const wasm = await (await c.get(`${POOLS}tidepool.wasm`)).arrayBuffer();
   const now = Math.floor(Date.now() / 1000);
   for (const place of ["quonnie", "monterey", "oahu", "bar-harbor", "porthleven"]) {
     const sim = await load(wasm, place);
     const { number, start } = sim.open(now);
-    const answer = await c.get(`/tidepool/api/pool?place=${place}&from=${start}&to=${now + 4 * 3600}`);
+    const answer = await c.get(`${POOLS}api/pool?place=${place}&from=${start}&to=${now + 4 * 3600}`);
     if (answer.status === 404 && !HOSTS) {
       await answer.text();
       return t.skip("TIDEPOOL_ENABLED is not set");
@@ -713,7 +743,7 @@ test("each pool of tidepool goes on from the last new moon", async (t) => {
     const saves = number > 1 || place === "porthleven";
     if (saves && now - start > 7200) assert.ok(base?.from >= start, `${place} has no state at ${start}`);
     if (!base || base.how === "fresh") continue;
-    const saved = await c.get(`/tidepool/api/checkpoints/${place}/${base.from}`);
+    const saved = await c.get(`${POOLS}api/checkpoints/${place}/${base.from}`);
     assert.equal(saved.status, 200, place);
     assert.match(saved.headers.get("cache-control"), /immutable/);
     sim.open(start, { ...base, state: new Uint8Array(await saved.arrayBuffer()) });
