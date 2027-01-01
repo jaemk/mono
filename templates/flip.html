@@ -443,10 +443,23 @@
                 paintTally();
             }
 
+            // one save at a time, as the cookie of the last answer counts
+            var saving = false;
+            var unsaved = false;
+
             function saveCoin() {
                 paintCoin();
+                window.clearTimeout(saveTimer);
+                saveTimer = null;
                 coinStatusEl.textContent = "saving...";
                 coinStatusEl.classList.remove("error");
+                unsaved = true;
+                if (!saving) { sendCoin(); }
+            }
+
+            function sendCoin() {
+                saving = true;
+                unsaved = false;
                 request("/flip/api/coin", {
                     method: "POST",
                     headers: { "content-type": "application/json" },
@@ -457,18 +470,17 @@
                         tails_color: colorInputs.tails.value
                     })
                 })
-                    .then(function (body) {
-                        // take the server's normalized values back
-                        nameInputs.heads.value = body.heads.name;
-                        nameInputs.tails.value = body.tails.name;
-                        colorInputs.heads.value = body.heads.color;
-                        colorInputs.tails.value = body.tails.color;
-                        paintCoin();
-                        coinStatusEl.textContent = "saved to this browser";
+                    .then(function () {
+                        if (!unsaved && !saveTimer) { coinStatusEl.textContent = "saved to this browser"; }
                     })
                     .catch(function (e) {
+                        if (unsaved) { return; }
                         coinStatusEl.textContent = e.message;
                         coinStatusEl.classList.add("error");
+                    })
+                    .then(function () {
+                        saving = false;
+                        if (unsaved) { sendCoin(); }
                     });
             }
 
@@ -479,6 +491,11 @@
                 saveTimer = window.setTimeout(saveCoin, 500);
             }
 
+            // a name is saved without the spaces around it
+            function tidy(e) {
+                e.target.value = e.target.value.trim();
+            }
+
             customizeToggle.addEventListener("click", function () {
                 var opening = customizePanel.hidden;
                 customizePanel.hidden = !opening;
@@ -487,6 +504,8 @@
 
             nameInputs.heads.addEventListener("input", saveCoinSoon);
             nameInputs.tails.addEventListener("input", saveCoinSoon);
+            nameInputs.heads.addEventListener("change", tidy);
+            nameInputs.tails.addEventListener("change", tidy);
             // color pickers fire input continuously while dragging, so paint
             // live and only save once the picker settles
             colorInputs.heads.addEventListener("input", paintCoin);

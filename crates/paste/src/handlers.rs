@@ -81,17 +81,43 @@ fn server_error() -> Rejection {
 /// The api's answer when `key` can't be read. A wrong key reads the same as a
 /// missing paste.
 fn read_rejected(key: &str, e: ReadError) -> Rejection {
-    if let ReadError::Failed(e) = e {
-        error!("Error reading paste {key}: {e:?}");
-        return server_error();
+    match e {
+        ReadError::Failed(e) => {
+            error!("Error reading paste {key}: {e:?}");
+            server_error()
+        }
+        ReadError::TooMany => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": "too_many_keys",
+                "message": "too many reads with a key, wait a minute and try again"
+            })),
+        ),
+        ReadError::Busy => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "busy", "message": "try again in a minute" })),
+        ),
+        ReadError::Missing | ReadError::KeyNeeded | ReadError::WrongKey => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Paste not found" })),
+        ),
     }
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Paste not found" })),
-    )
 }
 
-async fn read(state: &AppState, key: &str, enc_key: Option<&str>) -> Result<Paste, ReadError> {
+/// Read a paste for whoever sent `headers`. Each address can only try so many
+/// keys: trying one is slow, and nothing else keeps them from being guessed.
+async fn read(
+    state: &AppState,
+    headers: &HeaderMap,
+    key: &str,
+    enc_key: Option<&str>,
+) -> Result<Paste, ReadError> {
+    let address = headers
+        .get(common::auth::CLIENT_IP_HEADER)
+        .and_then(|h| h.to_str().ok());
+    if enc_key.is_some() && !state.key_reads.allow(address) {
+        return Err(ReadError::TooMany);
+    }
     Paste::touch_and_get(&state.db, &state.s3, &state.config, key, enc_key).await
 }
 
@@ -157,7 +183,7 @@ pub async fn view_paste_json(
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, Rejection> {
-    let paste = read(&state, &key, encryption_key(&headers)?)
+    let paste = read(&state, &headers, &key, encryption_key(&headers)?)
         .await
         .map_err(|e| read_rejected(&key, e))?;
 
@@ -174,7 +200,7 @@ pub async fn view_paste_raw(
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, Rejection> {
-    match read(&state, &key, encryption_key(&headers)?).await {
+    match read(&state, &headers, &key, encryption_key(&headers)?).await {
         // plain text, whatever a browser would make of it
         Ok(paste) => Ok(([(header::X_CONTENT_TYPE_OPTIONS, "nosniff")], paste.content)),
         Err(ReadError::KeyNeeded) => Err((
@@ -201,7 +227,7 @@ pub async fn view_paste(
     };
 
     let mut context = Context::new();
-    match read(&state, &key, enc_key.as_deref()).await {
+    match read(&state, &headers, &key, enc_key.as_deref()).await {
         Ok(paste) => {
             context.insert("paste_key", &paste.key);
             context.insert("content", &paste.content);
@@ -224,19 +250,16 @@ pub async fn view_paste(
             );
             page(&state, StatusCode::NOT_FOUND, "core/message.html", &context)
         }
-        Err(ReadError::Failed(e)) => {
-            error!("Error reading paste {key}: {e:?}");
+        Err(e @ (ReadError::TooMany | ReadError::Busy | ReadError::Failed(_))) => {
+            let text = match e {
+                ReadError::TooMany => "Too many keys were tried. Wait a minute and try again.",
+                ReadError::Busy => "The server is busy. Try again in a minute.",
+                _ => "Something failed on the server. Try again in a minute.",
+            };
+            let (status, _) = read_rejected(&key, e);
             context.insert("title", "This paste didn't load");
-            context.insert(
-                "text",
-                "Something failed on the server. Try again in a minute.",
-            );
-            page(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "core/message.html",
-                &context,
-            )
+            context.insert("text", text);
+            page(&state, status, "core/message.html", &context)
         }
     }
 }

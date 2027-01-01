@@ -157,7 +157,7 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   // it ends with the last check, whatever is still open: once in CI it didn't until it was canceled
-  const checks = ["node", "--test", "--test-force-exit", "acceptance/outside.test.mjs"];
+  const checks = ["node", "--test", "--test-force-exit", "acceptance/outside.test.mjs", "acceptance/flip.test.mjs"];
   const [command, ...args] = process.argv.length > 2 ? process.argv.slice(2) : checks;
   const env = { ...process.env, ACCEPTANCE_BASE: LOCAL };
   if (process.env.CHROME && !process.env.ACCEPTANCE_BROWSER) env.ACCEPTANCE_BROWSER = process.env.CHROME;

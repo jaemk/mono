@@ -98,6 +98,7 @@ test("a locked paste that doesn't open says why, and can be tried again (PASTE-5
   const p = await boot(LOCKED);
   for (const [reply, words] of [
     [() => json({}, 404), /doesn't open this paste/],
+    [() => json({}, 429), /Too many keys were tried/],
     [() => json({}, 500), /didn't load/],
     [() => new Error("offline"), /Check your connection/],
   ]) {

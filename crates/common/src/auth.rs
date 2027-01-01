@@ -48,10 +48,10 @@ pub enum HashError {
     Failed,
 }
 
-/// Hashing is slow on purpose, so it runs off the async workers, and only a
-/// few at a time. A slot is held until the hash is done, even when nobody waits
-/// for it anymore.
-async fn hashing<T: Send + 'static>(
+/// Hashing is slow on purpose, so `f`, which does some, runs off the async
+/// workers, and only a few at a time. A slot is held until the hash is done,
+/// even when nobody waits for it anymore.
+pub async fn hashing<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, HashError> {
     let slot = tokio::time::timeout(HASH_WAIT, HASHING.clone().acquire_owned())

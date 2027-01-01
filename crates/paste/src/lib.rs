@@ -18,6 +18,8 @@ pub struct Resources {
     pub s3: aws_sdk_s3::Client,
     /// Channel used to enqueue pastes for background deletion.
     pub deletion_tx: tokio::sync::mpsc::Sender<models::DeletionRequest>,
+    /// Reads with a key, per client address.
+    pub key_reads: common::auth::Limiter,
 }
 
 impl Resources {
@@ -34,6 +36,7 @@ impl Resources {
             config,
             s3,
             deletion_tx,
+            key_reads: common::auth::Limiter::default(),
         }
     }
 }

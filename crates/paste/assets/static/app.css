@@ -98,7 +98,7 @@ button:disabled { opacity: .5; cursor: default; }
   .fields > * { flex: 1 1 auto; justify-content: center; }
   .fields > input { flex: 1 1 100px; min-width: 0; }
   /* two rows of two */
-  #save-form, #view-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  #save-form, #view-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (pointer: coarse) {
   button, input, select, .button { min-height: 40px; }

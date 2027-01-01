@@ -8,6 +8,7 @@ use tracing::{info, warn};
 
 use crate::storage::{self, BlobHeaderV1};
 use crate::Config;
+use common::auth::{hashing, HashError};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -41,6 +42,38 @@ async fn get_new_key(pool: &common::db::DbPool) -> anyhow::Result<String> {
         new_key = gen_key(n_chars);
     }
     Ok(new_key)
+}
+
+/// Encrypt a paste's text for the row that `aad` is made from, with the user's
+/// key or else the server's.
+async fn encrypt(
+    content: &str,
+    user_key: Option<&str>,
+    config: &Config,
+    aad: [u8; 4],
+) -> anyhow::Result<(BlobHeaderV1, Vec<u8>)> {
+    let Some(user_key) = user_key else {
+        return BlobHeaderV1::encrypt(
+            content.as_bytes(),
+            config.signing_key.as_bytes(),
+            None,
+            config.encryption_key.as_key_ref(),
+            &aad,
+        );
+    };
+    let (content, user_key) = (content.to_string(), user_key.to_string());
+    let config = config.clone();
+    hashing(move || {
+        BlobHeaderV1::encrypt(
+            content.as_bytes(),
+            config.signing_key.as_bytes(),
+            Some(user_key.as_bytes()),
+            config.encryption_key.as_key_ref(),
+            &aad,
+        )
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("hashing a key: {e:?}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -97,20 +130,31 @@ impl NewPaste {
     ) -> anyhow::Result<Paste> {
         let key = get_new_key(pool).await?;
 
+        // The row's id is the AAD (as big-endian bytes), so it is taken first:
+        // encrypting with a user's key is slow, and holds no connection this way.
+        let id: i32 =
+            sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('pastes', 'id'))::int4")
+                .fetch_one(pool)
+                .await?;
+        let (header, ciphertext) =
+            encrypt(&self.content, user_encryption_key, config, id.to_be_bytes()).await?;
+        let blob = storage::encode_blob(&header, &ciphertext)?;
+
         let now = Timestamp::now();
         let exp_date = ttl_seconds.map(|secs| now + SignedDuration::from_secs(secs.into()));
 
         // Open a transaction.  It auto-rolls back on drop if not committed.
         let mut tx = pool.begin().await?;
 
-        // Insert the DB row inside the transaction to obtain the auto-generated
-        // `id`, which we use as AAD.  The row is not visible to other readers
-        // until we commit (after S3 succeeds).
+        // Insert the DB row first, which makes sure that the key, and so the
+        // object, is this paste's alone.  The row is not visible to other
+        // readers until we commit (after S3 succeeds).
         let row = sqlx::query_as::<_, PasteRow>(
-            "INSERT INTO pastes (key, storage_uri, content_type, date_created, date_viewed, exp_date)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO pastes (id, key, storage_uri, content_type, date_created, date_viewed, exp_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              RETURNING id, key, storage_uri, content_type, date_created, date_viewed, exp_date, date_queued",
         )
+        .bind(id)
         .bind(&key)
         .bind(&key) // storage_uri == paste key
         .bind(&self.content_type)
@@ -119,21 +163,6 @@ impl NewPaste {
         .bind(exp_date.map(ToSqlx::to_sqlx))
         .fetch_one(&mut *tx)
         .await?;
-
-        // AAD = big-endian bytes of the row id.
-        let aad = row.id.to_be_bytes();
-
-        // Encrypt content, compute HMAC signature, and build the blob.
-        let enc_key = config.encryption_key.as_key_ref();
-        let (header, ciphertext) = BlobHeaderV1::encrypt(
-            self.content.as_bytes(),
-            config.signing_key.as_bytes(),
-            user_encryption_key.map(|k| k.as_bytes()),
-            enc_key,
-            &aad,
-        )?;
-
-        let blob = storage::encode_blob(&header, &ciphertext)?;
 
         // Upload to S3.  On failure the transaction is dropped and auto-rolled
         // back, so no DB row is committed.
@@ -174,6 +203,10 @@ pub enum ReadError {
     KeyNeeded,
     /// The key given doesn't open it.
     WrongKey,
+    /// This address tried keys too often.
+    TooMany,
+    /// Too many keys are being tried to get to this one.
+    Busy,
     /// The database, the store, or what it holds is at fault.
     Failed(anyhow::Error),
 }
@@ -374,34 +407,35 @@ impl Paste {
             .await?
             .ok_or(ReadError::Missing)?;
         let (header, ciphertext) = storage::decode_blob(&blob)?;
-        if header.needs_user_key() && user_enc_key.is_none() {
-            return Err(ReadError::KeyNeeded);
-        }
+        let sig = header.sig().to_string();
 
         // AAD must match what was used during encryption.
         let aad = row.id.to_be_bytes();
 
         // Decrypt — the header version drives the decryption logic.
-        let plaintext_bytes = header
-            .decrypt(
+        let plaintext_bytes = if header.needs_user_key() {
+            let user_key = user_enc_key.ok_or(ReadError::KeyNeeded)?.to_string();
+            hashing(move || header.decrypt(&ciphertext, Some(user_key.as_bytes()), &[], &aad))
+                .await
+                .map_err(|e| match e {
+                    HashError::Busy => ReadError::Busy,
+                    HashError::Failed => ReadError::Failed(anyhow::anyhow!("hashing a key")),
+                })?
+                .map_err(|_| ReadError::WrongKey)?
+        } else {
+            header.decrypt(
                 &ciphertext,
-                user_enc_key.map(|k| k.as_bytes()),
+                None,
                 &[config.encryption_key.as_key_ref()],
                 &aad,
-            )
-            .map_err(|e| {
-                if header.needs_user_key() {
-                    ReadError::WrongKey
-                } else {
-                    ReadError::Failed(e)
-                }
-            })?;
+            )?
+        };
 
         let content =
             String::from_utf8(plaintext_bytes).map_err(|e| anyhow::anyhow!("utf8: {e}"))?;
 
         // Verify HMAC signature from the blob header.
-        if !common::crypto::hmac_verify(&content, header.sig(), config.signing_key.as_bytes()) {
+        if !common::crypto::hmac_verify(&content, &sig, config.signing_key.as_bytes()) {
             return Err(ReadError::Failed(anyhow::anyhow!("wrong signature")));
         }
 

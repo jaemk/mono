@@ -44,7 +44,7 @@ struct BlobVersion {
 // ---------------------------------------------------------------------------
 
 /// Implemented by each versioned header; encapsulates decrypt logic.
-pub trait BlobHeaderDecrypt {
+pub trait BlobHeaderDecrypt: Send {
     /// Decrypt `ciphertext` and return the plaintext bytes.
     ///
     /// `user_enc_key` is the user-supplied password (bytes).  Pass `None` when

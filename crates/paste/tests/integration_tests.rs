@@ -241,6 +241,46 @@ async fn test_a_key_that_cant_be_read_is_refused() {
 }
 
 #[tokio::test]
+async fn test_an_address_can_only_try_so_many_keys() {
+    let (server, _state) = get_server().await;
+    let read = |path: &str, address: &str, key: Option<&str>| {
+        let request = server
+            .get(path)
+            .add_header(common::auth::CLIENT_IP_HEADER, address);
+        match key {
+            Some(key) => request.add_header(KEY_HEADER, key),
+            None => request,
+        }
+    };
+    let (here, elsewhere) = ("203.0.113.7", "203.0.113.8");
+    for _ in 0..common::auth::AUTH_BURST as usize {
+        read("/json/ptzyx", here, Some("guess"))
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    // one may come back while this asks, so more than one is tried
+    let mut refused = 0;
+    for _ in 0..5 {
+        let answer = read("/json/ptzyx", here, Some("guess")).await;
+        if answer.status_code() == StatusCode::TOO_MANY_REQUESTS {
+            refused += 1;
+            let body: serde_json::Value = answer.json();
+            assert_eq!(body["error"], "too_many_keys");
+            let page = read("/ptzyx", here, Some("guess")).await;
+            page.assert_status(StatusCode::TOO_MANY_REQUESTS);
+            assert!(page.text().contains("Too many keys were tried."));
+        }
+    }
+    assert!(refused > 0);
+    // without a key there is nothing to guess, and others are not held up
+    for (address, key) in [(here, None), (elsewhere, Some("guess"))] {
+        read("/json/ptzyx", address, key)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn test_pages_find_their_script_and_styles() {
     let (server, _state) = get_server().await;
     let text = server.get("/").await.text();

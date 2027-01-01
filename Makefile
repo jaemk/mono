@@ -132,7 +132,7 @@ acceptance: ACCEPTANCE_VERSION ?= $(shell git rev-parse --short=7 HEAD)
 acceptance:
 	npm ci --prefix acceptance --no-audit --no-fund --loglevel=error
 	ACCEPTANCE_VERSION=$(ACCEPTANCE_VERSION) node --test acceptance/live.test.mjs acceptance/santa-run.test.mjs \
-		acceptance/outside.test.mjs
+		acceptance/outside.test.mjs acceptance/flip.test.mjs
 
 lint:
 	cargo clippy --workspace --tests -- -D warnings

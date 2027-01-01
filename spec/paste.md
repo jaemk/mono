@@ -28,6 +28,8 @@ A paste can be saved with a key (`x-paste-encryption-key`), and is then only rea
 key isn't kept. The page asks for the key and says when it is wrong. A key can only have plain ascii
 characters, as headers carry no others. The page says so before sending one that has more, and the
 api answers 400 `bad_encryption_key`, so that a paste is never saved without the key it was given.
+An address can read 30 times with a key at once, and once more every 2 seconds after that. Past that it
+gets 429 `too_many_keys`, and the page says to wait a minute.
 
 ### PASTE-6
 A saved paste shows as it was saved, highlighted as its type, or as text for a type the editor
@@ -40,7 +42,8 @@ was opened with, until that is cleared.
 
 ### PASTE-8
 A page for a code with no paste answers 404 and says so. When the database or the store fails, reads
-answer 500, so a paste that is only out of reach isn't taken for a missing one.
+answer 500, so a paste that is only out of reach isn't taken for a missing one. Reading one with a key
+answers 503 `busy` when the server is too busy with other keys.
 
 | Route | Answer |
 |---|---|
