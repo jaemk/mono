@@ -102,7 +102,7 @@ A file's lines are made when it is first near the screen.
 
 ### DWEB-14
 A Files card above the diff lists each file with its counts, open threads, and whether it is
-viewed; tapping one goes to it. It marks all files viewed and collapses or expands them all, and
+viewed; tapping one goes to it. It marks all files viewed (DWEB-158) and collapses or expands them all, and
 of more than 10 files finds those with some words in their path.
 Buttons at the bottom go to the next open thread ("Threads n") and the next file not viewed
 ("Files n"; to the next of any when all are viewed), an arrow beside each goes back, and "Review n"
@@ -1248,3 +1248,24 @@ A comment on a line is written at GitHub. When they could not be read, the page 
 The details of an issue (DWEB-42) list the branches made for it on GitHub, each leading to its code. Those who can
 write make one: "New branch" asks for its name, offering the issue's number and the words of its title, and it begins
 at the last commit of the default branch.
+
+### DWEB-158
+"Mark all viewed" in the Files card marks the files it lists: with some found by words or by owner it says how many
+("Mark 5 listed viewed"). They are marked 25 to a request (`/api/viewed/all`), which answers with those that were and why
+the others were not. Commits pushed since take the marks back, as of one file (DWEB-20). "Undo" beside it takes the marks
+back that it made last. The steps through the files (the bar, `j`, and `k`) go through the files listed alone, and the bar
+counts those. Where the list is beside the files it marks the one on the screen, and scrolls to it.
+
+### DWEB-159
+GitHub's own pages are not looked up as accounts. `/pulls`, `/issues`, and `/dashboard` lead to the first page, or with a
+filter to the search (DWEB-143). `/settings` leads to the settings on the first page. The others say that they have no page
+here (DWEB-98).
+
+### DWEB-160
+The lines a diff of Markdown leaves out are headed by the section that the lines after them are in, which takes reading the file:
+of the first 20 such files of a page. What git writes there, any line that starts with a letter, is not shown.
+
+### DWEB-161
+"Symbols" over a file's lines lists what it declares, each leading to its line: the sections of Markdown, and of code in the
+languages that are known what single lines declare, by their first words and their indentation. Of more than 10 it finds those
+with some words in their name.

@@ -736,6 +736,14 @@ h1.crumbs a { text-decoration: none; }
 .text svg.octicon { fill: currentColor; }
 .file-tools { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; min-height: 52px; padding: 4px 16px; border-bottom: 1px solid var(--line); }
 .file-tools:empty { display: none; }
+.symbols { max-height: 50vh; overflow-y: auto; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.symbols > input { width: 100%; margin-bottom: 8px; }
+.symbols a {
+  display: flex; gap: 8px; align-items: baseline; justify-content: space-between; padding: 5px 0 5px calc(var(--depth) * 16px);
+  color: inherit; text-decoration: none; font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere;
+}
+@media (pointer: coarse) { .symbols a { padding-block: 11px; } }
+@media (hover: hover) { .symbols a:hover { background: var(--panel); } }
 .deletes { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .deletes > p { margin: 0; }
 .file-tools .wrap { padding: 0; }
@@ -848,6 +856,7 @@ h1.crumbs a { text-decoration: none; }
   text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none;
   padding: 6px 0; font-size: 14px;
 }
+.files .to[aria-current] { box-shadow: inset 3px 0 var(--accent); padding-left: 8px; background: light-dark(#dfeafa, #1b2a41); }
 .files .buttons { margin-bottom: 8px; }
 .files input, .files .body > select { width: 100%; margin-top: 8px; }
 .files .body > select { margin-bottom: 8px; }

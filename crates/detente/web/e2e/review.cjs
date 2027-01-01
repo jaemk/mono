@@ -253,6 +253,20 @@ test("a file marked viewed stays so", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("all files are marked viewed, and the marks are taken back", async () => {
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  const files = page.locator("details.files");
+  await files.locator("summary").click();
+  const before = new Set(hub.viewed);
+  await button("Mark all viewed", files).tap();
+  await files.getByText(/^\d+ files? marked viewed\.$/).waitFor();
+  assert.deepEqual([...hub.viewed].sort(), fixture.files.map(({ path }) => path).sort());
+  await button("Undo", files).tap();
+  await files.getByText(/^\d+ files? marked not viewed\.$/).waitFor();
+  assert.deepEqual(new Set(hub.viewed), before);
+  assert.deepEqual(wrong, []);
+});
+
 test("a link to a comment in the files leads to it", async () => {
   const thread = hub.pull.reviewThreads.nodes.at(-1);
   const { hash } = new URL(thread.comments.nodes.at(-1).url);

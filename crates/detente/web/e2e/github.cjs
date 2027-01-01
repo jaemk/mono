@@ -77,6 +77,11 @@ async function github(login = "ann") {
     }
     if (/^\s*mutation/.test(query)) {
       if (variables.id !== pull.id) return null;
+      if (query.includes("m0:")) {
+        const paths = Object.keys(variables).filter((name) => /^p\d+$/.test(name)).map((name) => variables[name]);
+        for (const path of paths) viewed[query.includes("unmarkFileAsViewed") ? "delete" : "add"](path);
+        return Object.fromEntries(paths.map((_, i) => [`m${i}`, { pullRequest: { headRefOid: pull.headRefOid } }]));
+      }
       if (query.includes("unmarkFileAsViewed")) viewed.delete(variables.path);
       else if (query.includes("markFileAsViewed")) viewed.add(variables.path);
       else return null;

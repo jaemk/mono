@@ -785,6 +785,46 @@ pub async fn mutate(
     Ok(answer["data"].take())
 }
 
+/// Marks the files `paths` of the pull request `id` viewed, or not, in one request: those it was
+/// done for, each with the pull request's last commit, and why the others were not.
+pub async fn mark_all(
+    state: &Resources,
+    token: &str,
+    id: &str,
+    paths: &[String],
+    viewed: bool,
+) -> Result<(Vec<(String, String)>, Option<Error>), Error> {
+    let field = if viewed {
+        "markFileAsViewed"
+    } else {
+        "unmarkFileAsViewed"
+    };
+    let (mut takes, mut does) = (String::new(), String::new());
+    let mut variables = json!({ "id": id });
+    for (i, path) in paths.iter().enumerate() {
+        takes += &format!(", $p{i}: String!");
+        does += &format!(
+            "  m{i}: {field}(input: {{ pullRequestId: $id, path: $p{i} }}) {{ pullRequest {{ headRefOid }} }}\n"
+        );
+        variables[format!("p{i}")] = path.as_str().into();
+    }
+    let mutation = format!("mutation($id: ID!{takes}) {{\n{does}}}");
+    let answer = wrote(ask(state, token, &mutation, variables).await)?;
+    let done = (paths.iter().enumerate())
+        .filter_map(|(i, path)| {
+            let of = &answer["data"][format!("m{i}")];
+            let head = of["pullRequest"]["headRefOid"].as_str().unwrap_or_default();
+            (!of.is_null()).then(|| (path.clone(), head.to_owned()))
+        })
+        .collect::<Vec<_>>();
+    let said = answer["errors"][0]["message"].as_str();
+    let error = said.map(|said| refused(said, "GitHub refused"));
+    match error {
+        Some(error) if done.is_empty() => Err(error),
+        error => Ok((done, error)),
+    }
+}
+
 /// The branches that `repository`, an answer to [`REFS`] or [`BRANCHES`], has: the default one,
 /// the first by name, and the last, each once; and whether there are others.
 pub fn branches(repository: &Value) -> (Vec<Value>, bool) {

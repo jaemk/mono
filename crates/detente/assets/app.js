@@ -256,6 +256,65 @@
     return found;
   }
 
+  const MARKDOWN = /\.(md|markdown|mdx)$/i;
+  /** What a line of each family of languages declares, as patterns of its indentation, the word for it, and its name. */
+  const DECLARES = [
+    [/\.rs$/, [/^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:default|async|unsafe|const|extern(?:\s+"[^"]*")?)\s+)*(fn|struct|enum|union|trait|type|mod|macro_rules!)\s+([\w$]+)/,
+      /^(\s*)(?:pub(?:\([^)]*\))?\s+)?(const|static)\s+(?:mut\s+)?(\w+)\s*:/,
+      /^(\s*)(?:unsafe\s+)?(impl)(?:<(?:->|[^<>]|<[^<>]*>)*>)?\s+([^{]+?)\s*(?:\{.*|\bwhere\b.*)?$/]],
+    [/\.(js|mjs|cjs|ts|tsx|jsx|mts|cts)$/, [/^(\s*)(?:(?:export|default|declare|abstract|async)\s+)*(function|class|interface|enum|type|namespace)\b\*?\s+([\w$]+)/,
+      /^()(?:export\s+)?(const)\s+([\w$]+)\s*[:=]/, /^(\s*)(?:export\s+)?(const|let)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function\b|\(.*=>|[\w$]+\s*=>)/,
+      /^(\s+)()(?:(?:async|static|get|set|public|private|protected|readonly|override)\s+)*\*?(?!(?:if|for|while|switch|catch|with|return|function)\b)([\w$#]+)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*$/]],
+    [/\.py$/, [/^(\s*)(?:async\s+)?(def|class)\s+(\w+)/]],
+    [/\.go$/, [/^()(func)\s+(?:\([^)]*\)\s*)?(\w+)/, /^()(type|const|var)\s+(\w+)/]],
+    [/\.(rb|ex|exs)$/, [/^(\s*)(defmodule|defmacro|defp|def|class|module)\s+([\w.?!:]+)/]],
+    [/\.(sh|bash|zsh)$/, [/^(\s*)()(?:function\s+)?([\w:.-]+)\s*\(\)/]],
+    [/(^|\/)Makefile$/, [/^()()([\w./%-]+)\s*:(?!=)/]],
+    [/\.sql$/, [/^(\s*)create\s+(?:or\s+replace\s+)?(?:unique\s+)?(table|view|function|index|type|trigger)\s+(?:if\s+not\s+exists\s+)?([\w."]+)/i]],
+    [/\.(c|h|cc|cpp|hpp)$/, [/^(\s*)(?:typedef\s+)?(struct|class|enum|union|namespace)\s+(?:class\s+)?(\w+)\s*(?:[:{].*)?$/, /^()#\s*(define)\s+(\w+)/,
+      /^()()(?!(?:return|else|if|for|while|switch|typedef|using)\b)[A-Za-z_][\w\s*&<>:,]*?[\s*&]([\w:~]+)\s*\([^;]*$/]],
+    [/\.(java|kt|kts|swift|cs|scala|dart|php|zig|proto)$/, [new RegExp("^(\\s*)(?:(?:public|private|protected|internal|abstract|final|sealed|static|open|override|data|inline|suspend|partial|async|case"
+      + "|fileprivate|mutating|pub|export)\\s+)*(class|interface|enum|record|struct|object|trait|protocol|extension|namespace|typealias|message|service|func|fun|fn|def|function)\\s+(?:<[^>]*>\\s*)?([\\w.$]+)"),
+    /^(\s+)()(?:(?:public|private|protected|internal|static|final|override|abstract|async|virtual)\s+)+[\w<>[\],.? ]*?\b(\w+)\s*\([^;]*$/]],
+  ];
+  /**
+   * What `lines` of the file at `path` declare, as each `line`, its `kind` and `name`, and how many it is in (`depth`): the
+   * sections of Markdown, and of code what its lines say by themselves. None in a language that is not known.
+   */
+  function outline(path, lines) {
+    const found = [];
+    // The indentation, or the level, of each of those around the line.
+    const around = [];
+    const put = (at, line, kind, name) => {
+      while (around.length && around.at(-1) >= at) around.pop();
+      found.push({ line, kind, name, depth: around.length });
+      around.push(at);
+    };
+    if (MARKDOWN.test(path)) {
+      let fence = null;
+      for (const [i, text] of lines.entries()) {
+        const [, mark] = /^ {0,3}(`{3,}|~{3,})/.exec(text) || [];
+        if (fence ? mark?.startsWith(fence) && !text.trim().replaceAll(fence[0], "") : mark) {
+          fence = fence ? null : mark;
+          continue;
+        }
+        const [, level, says] = (!fence && /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(text)) || [];
+        const name = says?.replace(/(?:^|[ \t]+)#+[ \t]*$/, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*]/g, "").trim();
+        if (name) put(level.length, i + 1, "", name);
+      }
+      return found;
+    }
+    const patterns = DECLARES.find(([paths]) => paths.test(path))?.[1] || [];
+    for (const [i, text] of lines.entries()) {
+      // One this long is of a file that was not written by hand.
+      if (text.length > 400) continue;
+      let is = null;
+      for (const pattern of patterns) is = is || pattern.exec(text);
+      if (is) put(is[1].replace(/\t/g, "    ").length, i + 1, is[2].toLowerCase(), is[3].trim());
+    }
+    return found;
+  }
+
   /** What ends a comment or string `match` (of `kind`) left open at its line's end, if it did. */
   function leftOpen(match, kind) {
     for (const [start, end, of] of [["/*", "*/", "tc"], ["<!--", "-->", "tc"], ['"""', '"""', "ts"], ["'''", "'''", "ts"]]) {
@@ -1812,6 +1871,7 @@
         el("a", { href: "/about" }, "About"), " ",
         out, " ", leaving));
     if (me.wide) bell();
+    if (location.hash === "#settings") unfolded("Settings").scrollIntoView();
   }
 
   /** Puts the way to the notifications at the top of the page, with how many are not read. */
@@ -5325,6 +5385,8 @@
     };
     /** How many unchanged lines are shown at a time. */
     const STEP = 20;
+    /** How many Markdown files of a page are read to name the sections their changes are in. */
+    const TITLED = 20;
     /**
      * The row standing for the head's lines from `from` that the diff leaves out: `count` of
      * them, or with null all to the end of the file. They are shown 20 at a time, after the
@@ -5365,7 +5427,7 @@
       function draw() {
         const left = end === null ? null : end - start + 1;
         if (left === null) return row.replaceChildren(shower("More of the file", (s, e) => [s, Math.min(e, s + STEP - 1)]), status);
-        if (left <= 0) return heading ? row.replaceChildren(heading) : row.remove();
+        if (left <= 0) return heading && heading.textContent !== "" ? row.replaceChildren(heading) : row.remove();
         return row.replaceChildren(...present([
           left > STEP && [shower(`${STEP} after`, (s) => [s, s + STEP - 1], "after"),
             count !== null && shower(`${STEP} before`, (s, e) => [e - STEP + 1, e], "before")],
@@ -5725,12 +5787,20 @@
       const differ = wordsIn(rows);
       // What is selected is of the side it was begun on: the other's lines are between its own.
       body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
+      // What git writes of a hunk in Markdown is any line that starts with a letter: its section is named once the file is here.
+      const prose = MARKDOWN.test(file.path);
+      const titles = [];
       for (const [i, row] of rows.entries()) {
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
           const hidden = file.status === "removed" ? 0 : row.skipped;
-          if (hidden) body.append(gap(row.after, hidden, row.text));
+          if (prose) {
+            const title = el("span", {});
+            if (hidden) titles.push([row.after + hidden, title]);
+            if (hidden) body.append(gap(row.after, hidden, title));
+            else if (row.skipped) body.append(el("div", { class: "gap" }, plural(row.skipped, "unchanged line")));
+          } else if (hidden) body.append(gap(row.after, hidden, row.text));
           else if (row.skipped || row.text) {
             const skipped = row.skipped > 0 && `${plural(row.skipped, "unchanged line")} `;
             body.append(el("div", { class: "gap" }, skipped, el("span", { class: skipped ? "after" : undefined }, row.text)));
@@ -5756,6 +5826,12 @@
         }
         body.append(...(under.get(i) || []));
         if (i % 300 === 299) yield;
+      }
+      if (titles.length && (page.titled = (page.titled || 0) + 1) <= TITLED) {
+        headLines().then((all) => {
+          const sections = outline(file.path, all);
+          for (const [line, title] of titles) title.textContent = sections.findLast((section) => section.line < line)?.name || "";
+        }, () => { /* without them it reads as well */ });
       }
       made = true;
       arrange();
@@ -5922,6 +5998,10 @@
     async function mark(to, here = false) {
       if (to && page.moved) throw new Error("New commits were pushed: reload to mark what they changed.");
       await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to, ...(to && { commit: page.tip || page.pull.headRefOid }) });
+      marked(to, here);
+    }
+    /** Shows it as marked viewed, or not. */
+    function marked(to, here = false) {
       viewed = to;
       page.viewed?.[viewed ? "add" : "delete"](file.path);
       page.stale?.delete(file.path);
@@ -6017,7 +6097,7 @@
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
-      mark, turn, arrange, grow,
+      marked, turn, arrange, grow,
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -6365,8 +6445,11 @@
       ...sections.flatMap((s) => s.threads.filter((t) => !t.isOutdated).map((thread) => ({ s, thread })))];
     const open = () => threads().filter(({ thread }) => !thread.isResolved);
     const files = () => sections.filter((s) => !s.viewed);
-    /** Those that were written by hand, or all when none was. */
-    const written = (all) => (sections.some((s) => !s.file.generated) ? all.filter((s) => !s.file.generated) : all);
+    /** Those that were written by hand, or all when none of `of` was. */
+    const written = (all, of = sections) => (of.some((s) => !s.file.generated) ? all.filter((s) => !s.file.generated) : all);
+    // Those the Files card lists, by words of their path and by owner: the steps go through these alone.
+    let listing = new Set(sections);
+    const among = (all) => written(all.filter((s) => listing.has(s)), [...listing]);
     const topOf = (s) => s.element.getBoundingClientRect().top;
     // The file gone to or marked last, and where on the screen it was then.
     let gone = null;
@@ -6401,8 +6484,8 @@
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const [left, top] = [written(files()), from()];
-      const all = left.length ? left : written(sections);
+      const [left, top] = [among(files()), from()];
+      const all = left.length ? left : among(sections);
       const next = all.find((s) => topOf(s) > top + 8) || all[0];
       go(next, () => next.element);
     };
@@ -6410,7 +6493,7 @@
       // Those above were mostly viewed on the way down, so it goes to them too. From within a
       // file it goes to its start.
       const top = from();
-      const all = written(sections);
+      const all = among(sections);
       const above = all.findLast((s) => topOf(s) < top - 8) || all.at(-1);
       go(above, () => above.element);
     };
@@ -6463,17 +6546,38 @@
       for (const s of sections) (close ? s.close : s.unfold)();
       refresh();
     } } });
-    const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, async () => {
-      const left = files();
-      for (const [i, s] of left.entries()) {
-        status.textContent = `${i + 1} of ${left.length}...`;
-        await s.mark(true);
+    /** Marks `some` viewed on GitHub, or not, many in a request, and keeps which were marked so that it can be undone. */
+    const markThem = async (some, to) => {
+      if (to && page.moved) throw new Error("New commits were pushed: reload to mark what they changed.");
+      const done = [];
+      try {
+        for (let i = 0; i < some.length; i += MARKED_AT_ONCE) {
+          const part = some.slice(i, i + MARKED_AT_ONCE);
+          if (some.length > MARKED_AT_ONCE) status.textContent = `${i} of ${some.length}...`;
+          const { marked, error } = await send("/api/viewed/all", {
+            pull: pull.id, paths: part.map((s) => s.file.path), viewed: to, ...(to && { commit: page.tip || pull.headRefOid }),
+          });
+          for (const s of part.filter((s) => marked.includes(s.file.path))) {
+            s.marked(to);
+            done.push(s.file.path);
+          }
+          if (error) throw new Error(error);
+        }
+      } finally {
+        page.marked = to ? done : page.marked.filter((path) => !done.includes(path));
       }
-    }).then(() => refresh()) } }, "Mark all viewed");
+      return `${plural(done.length, "file")} marked ${to ? "viewed" : "not viewed"}.`;
+    };
+    /** Those of the files listed that are not viewed. */
+    const unmarked = () => files().filter((s) => listing.has(s));
+    /** Those marked together last that still are viewed. */
+    const undone = () => sections.filter((s) => s.viewed && page.marked?.includes(s.file.path));
+    const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, () => markThem(unmarked(), true)).then(() => refresh()) } });
+    const unmark = el("button", { type: "button", class: "plain", on: { click: () => act([unmark], status, () => markThem(undone(), false)).then(() => refresh()) } }, "Undo");
     // Beside the files it stays open, where there is room for it.
     const was = index.querySelector("details")?.open ?? wide();
     const wanted = el("input", { type: "search", placeholder: "Find a file", "aria-label": "Find a file", hidden: sections.length <= 10,
-      autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => drawIndex(), keydown: (event) => {
+      autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => relist(), keydown: (event) => {
         if (event.key !== "Enter") return;
         event.preventDefault();
         all.firstElementChild?.click();
@@ -6483,7 +6587,7 @@
     const NOBODY = "(none)";
     const owned = el("select", { "aria-label": "Files of an owner", hidden: true, on: { change: () => {
       page.owner = owned.value;
-      drawIndex();
+      relist();
     } } });
     /** Offers the files of each of the code owners, where they do not all have the same. */
     const byOwner = () => {
@@ -6501,24 +6605,67 @@
       owned.hidden = names.length < 2 && !names.some((name) => files.get(name) < sections.length);
     };
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
-      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && pull.id && markAll, fold, status), wanted, owned, all)));
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && pull.id && [markAll, unmark], fold, status), wanted, owned, all)));
     const drawIndex = () => {
       if (page.owners) byOwner();
       summary.textContent = `Files (${sections.length})${range ? "" : `, ${sections.length - files().length} viewed`}`;
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
-      markAll.disabled = !files().length;
       const words = wanted.value.toLowerCase().split(/\s+/).filter(Boolean);
       const theirs = (path) => {
         const own = page.owners(path);
         return page.owner === NOBODY ? !own.length : own.includes(page.owner);
       };
       const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)) && (!page.owner || theirs(file.path)));
+      listing = new Set(shown.length ? shown : sections);
+      const left = shown.filter((s) => !s.viewed).length;
+      markAll.textContent = shown.length < sections.length ? `Mark ${left ? left + " " : ""}listed viewed` : "Mark all viewed";
+      markAll.disabled = !left;
+      unmark.hidden = !undone().length;
       all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
         return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), changesOf(s.file),
           s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED));
       }));
+      entries = new Map(shown.map((s, i) => [s, all.children[i]]));
+      current = null;
+      here();
       if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
+    };
+    /** Draws the list anew when what it is of was changed, which the bar counts too. */
+    const relist = () => {
+      drawIndex();
+      counted();
+    };
+    // The entry of each file listed, and the one of the file on the screen, which is marked where the list is beside the files.
+    let entries = new Map();
+    let current = null;
+    const here = () => {
+      const reads = wide() && index.querySelector("details")?.open;
+      // The last that starts above the upper third of the screen. They are in their order, so half of those left are passed over each time.
+      let [from, to] = [0, reads ? sections.length : 0];
+      while (from < to) {
+        const mid = (from + to) >> 1;
+        if (topOf(sections[mid]) < window.innerHeight / 3) from = mid + 1;
+        else to = mid;
+      }
+      const entry = entries.get(sections[from - 1]) || null;
+      if (entry === current) return;
+      current?.removeAttribute("aria-current");
+      current = entry;
+      if (!entry) return;
+      entry.setAttribute("aria-current", "true");
+      // The list scrolls by itself, and the page stays.
+      const [is, box] = [entry.getBoundingClientRect(), index.getBoundingClientRect()];
+      if (is.top < box.top || is.bottom > box.bottom) index.scrollTop += is.top - box.top - box.height / 2;
+    };
+    let soon = false;
+    const scrolled = () => {
+      if (soon) return;
+      soon = true;
+      window.requestAnimationFrame(() => {
+        soon = false;
+        here();
+      });
     };
     page.go = (to) => page.jump(() => goTo(to, sections));
     page.nextThread = async () => {
@@ -6540,6 +6687,8 @@
       return Boolean(row);
     };
     page.count = () => drawIndex();
+    /** Says in the bar how many of the files listed are not viewed. */
+    const counted = () => file.says(among(files()).length, "file not viewed", !sections.length);
     refresh = () => {
       drawIndex();
       page.glance?.();
@@ -6550,7 +6699,7 @@
       for (const s of sections) s.count();
       own?.count();
       count();
-      file.says(unviewed, "file not viewed", !sections.length);
+      counted();
       viewing.hidden = comments > 0 || !unviewed || Boolean(range) || !pull.id;
       page.led();
     };
@@ -6622,8 +6771,14 @@
       event.preventDefault();
     };
     document.addEventListener("keydown", keyed);
-    unkey = () => document.removeEventListener("keydown", keyed);
+    window.addEventListener("scroll", scrolled, { passive: true });
+    unkey = () => {
+      document.removeEventListener("keydown", keyed);
+      window.removeEventListener("scroll", scrolled);
+    };
   }
+  /** The most files the server marks for one request. */
+  const MARKED_AT_ONCE = 25;
 
   /** Stops the keys of the page shown before. */
   let unkey = () => {};
@@ -8299,6 +8454,36 @@
       }
     }
 
+    /** Lists in `box` what a file declares, each leading to its line, under a box that finds one by name. */
+    function listSymbols(box, declared, close) {
+      const list = el("div", {});
+      const sought = el("input", { type: "search", placeholder: "Find a symbol", "aria-label": "Find a symbol", hidden: declared.length <= 10,
+        autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => draw(), keydown: (event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          list.querySelector("a")?.click();
+        } } });
+      const draw = () => {
+        const words = sought.value.toLowerCase().split(/\s+/).filter(Boolean);
+        const some = declared.filter(({ name }) => words.every((word) => name.toLowerCase().includes(word)));
+        list.replaceChildren(...some.map(({ line, kind, name, depth }) => {
+          const link = el("a", { href: `#L${line}`, on: { click: (event) => {
+            event.preventDefault();
+            close();
+            mark(`#L${line}`);
+            body.querySelector(".ln.at")?.scrollIntoView({ block: "center" });
+          } } }, el("span", {}, kind && el("span", { class: "muted" }, `${kind} `), name), el("span", { class: "muted small" }, String(line)));
+          link.style.setProperty("--depth", String(words.length ? 0 : Math.min(depth, 6)));
+          return link;
+        }));
+        if (!some.length) list.append(el("p", { class: "small muted" }, "No symbol is named so."));
+      };
+      box.replaceChildren(sought, list);
+      box.onkeydown = (event) => { if (event.key === "Escape") close(); };
+      draw();
+      if (!sought.hidden && !narrow()) sought.focus();
+    }
+
     const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
     const dirOf = (path) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
     /** Says over what shows that something is not committed: `go` goes on with it, and asked first it is `forgot`. */
@@ -8334,6 +8519,7 @@
       const said = el("span", { class: "small muted", role: "status" });
       const tools = el("div", { class: "file-tools" });
       const unsent = el("div", {});
+      const symbols = el("div", { class: "symbols", hidden: true });
       const change = el("button", { type: "button", hidden: true }, "Edit");
       const rare = el("div", { class: "rare", hidden: true });
       const others = el("button", { type: "button", class: "look", "aria-label": "More for this file", "aria-expanded": "false", on: { click: () => {
@@ -8353,6 +8539,13 @@
         const either = pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true));
         const wrap = !preview && wrapToggle(wrapped, "short");
         const search = made && findButton(finding);
+        const declared = made ? outline(path, of.text.split("\n").slice(0, rows.length)) : [];
+        symbols.hidden = true;
+        const listed = declared.length > 0 && el("button", { type: "button", class: "look", "aria-label": "Symbols", title: "Symbols", "aria-expanded": "false", on: { click: () => {
+          symbols.hidden = !symbols.hidden;
+          listed.setAttribute("aria-expanded", String(!symbols.hidden));
+          if (!symbols.hidden) listSymbols(symbols, declared, () => listed.click());
+        } } }, icon("list"));
         const who = !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
           blamed = !blamed;
           draw();
@@ -8364,14 +8557,14 @@
         const link = el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw");
         const arrange = () => {
           if (!narrow()) {
-            tools.replaceChildren(...present([either, wrap, el("span", { class: "acts" }, said, change, search, who, copy, link)]));
+            tools.replaceChildren(...present([either, wrap, el("span", { class: "acts" }, said, change, listed, search, who, copy, link)]));
             if (rare.contains(ways)) besideHistory();
             return;
           }
           // What it is shown as takes the place of these, and a picture has none of them.
           const alone = !either && !wrap;
           rare.replaceChildren(...present([either && [wrap, who], copy, !alone && link, is() && ways]));
-          tools.replaceChildren(...present([either || wrap, el("span", { class: "acts" }, change, search, !either && who, alone && link, others), rare, said]));
+          tools.replaceChildren(...present([either || wrap, el("span", { class: "acts" }, change, listed, search, !either && who, alone && link, others), rare, said]));
         };
         arrange();
         // While it is edited, its place has what that needs.
@@ -8445,7 +8638,7 @@
         else if (kept.has() && location.hash) markLines()?.scrollIntoView({ block: "center" });
       }).catch(() => {});
       const last = committed.get(path);
-      return [last && told("Committed", last), unsent, tools, holder];
+      return [last && told("Committed", last), unsent, tools, symbols, holder];
     }
     /** Says what was done by a commit. */
     const told = (what, { sha, branch }) => el("p", { class: "pad small", role: "status" }, `${what} as `,
@@ -9772,5 +9965,5 @@
   const started = start({ back: CAME === "back_forward" });
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
-  return { started, ownersIn, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };
+  return { started, ownersIn, outline, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };
 });
