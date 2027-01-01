@@ -138,13 +138,18 @@ test("picking a song ends the loop", async () => {
 
 test("the keyboard stays on a song when the lists load again", async () => {
   const p = await boot({ site });
+  // the list loads again once another song was played
+  const played = async (at) => {
+    p.answers["/spot/api/recent"] = { recent: [{ ...saved(EBB), played_at: at }] };
+    await p.advance(65000);
+  };
   button(p, "songs", EBB).focus();
-  await p.advance(65000);
+  await played("2026-12-24T18:00:10Z");
   assert.ok(p.calls.filter((c) => c.path === "/spot/api/songs").length > 1);
   assert.equal(p.win.document.activeElement, button(p, "songs", EBB));
   // unless it is gone from there
   p.answers["/spot/api/songs"] = { songs: [saved(HARBOR)] };
-  await p.advance(65000);
+  await played("2026-12-24T18:01:10Z");
   assert.equal(p.win.document.activeElement, p.win.document.body);
 });
 

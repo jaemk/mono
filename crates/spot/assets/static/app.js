@@ -642,25 +642,43 @@
     // ---- history ---------------------------------------------------------
 
     let historyAt = 0;
+    // the day and the last songs that the chart and the lists were loaded for,
+    // or null when one of them is missing
+    let loadedFor = null;
 
-    /** Load the chart, the lists, and the setting. One that fails leaves what it showed before. */
-    function history() {
+    /** Load the last songs and the setting, and the rest when there is something
+     * new. What fails leaves what it showed before. */
+    async function history() {
       historyAt = time();
+      const day = new win.Date(time()).toDateString();
       const tz = encodeURIComponent(win.Intl.DateTimeFormat().resolvedOptions().timeZone);
       const load = (path, paint, box) =>
         api(path)
-          .then(paint)
+          .then((body) => {
+            paint(body);
+            return body;
+          })
           .catch((e) => {
             if (e instanceof SignedOut) failed(e);
             else if (!el[box].children.length) empty(box, "Couldn't load this. Trying again in a minute.");
+            return null;
           });
-      return Promise.all([
-        load(`/spot/api/summary?days=${HISTORY_DAYS}&tz=${tz}`, paintDays, "days"),
-        load(`/spot/api/recent?days=${HISTORY_DAYS}&limit=${RECENT}`, paintRecent, "recent"),
-        load("/spot/api/songs", paintSongs, "songs"),
-        load("/spot/api/top", paintTop, "top"),
-        loadSetting(),
-      ]);
+      const loadRest = () =>
+        Promise.all([
+          load(`/spot/api/summary?days=${HISTORY_DAYS}&tz=${tz}`, paintDays, "days"),
+          load("/spot/api/songs", paintSongs, "songs"),
+          load("/spot/api/top", paintTop, "top"),
+        ]);
+      loadSetting();
+      const last = load(`/spot/api/recent?days=${HISTORY_DAYS}&limit=${RECENT}`, paintRecent, "recent");
+      let rest = loadedFor === null ? loadRest() : null;
+      const songs = await last;
+      const now = songs && [day, ...songs.recent.map((p) => p.played_at)].join();
+      if (!rest) {
+        if (!songs || now === loadedFor) return;
+        rest = loadRest();
+      }
+      loadedFor = (await rest).every(Boolean) ? now : null;
     }
 
     // whether songs are saved: a change on its way, and how many there were, so
