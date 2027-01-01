@@ -955,6 +955,11 @@ pub async fn leave(
     ] {
         sqlx::query(sql).bind(me.id()).execute(&mut *tx).await?;
     }
+    // what they saved for together was theirs, not the next partner's (NOD-98)
+    sqlx::query("DELETE FROM shared_goals WHERE household_id = $1")
+        .bind(me.household())
+        .execute(&mut *tx)
+        .await?;
     // a surprise of theirs isn't the next partner's to see (NOD-25)
     for sql in [
         "UPDATE requests SET gift = false WHERE requester_id = $1 AND gift",

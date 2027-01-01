@@ -562,6 +562,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["use_due"] = use_due;
     body["returns_due"] = json!(returns_due);
     body["goal"] = goals::load(&mut conn, me).await?;
+    body["shared_goal"] = goals::load_shared(&mut conn, me).await?;
     body["ended"] = ended;
     body["bought_for"] = bought_for;
     body["subs"] = subs;

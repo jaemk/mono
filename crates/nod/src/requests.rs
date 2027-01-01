@@ -2318,6 +2318,7 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
         // what letting it go would count toward (NOD-62)
         v["goal"] = crate::goals::load(&mut conn, me).await?;
     }
+    v["shared_goal"] = crate::goals::load_shared(&mut conn, me).await?;
     v["to_decide"] = json!(to_decide(&mut conn, me).await?);
     Ok(v)
 }

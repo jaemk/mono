@@ -75,7 +75,7 @@
     ["purchases", "Purchases", "bought or not, corrections, returns, and subscriptions", "purchases"],
     ["reminders", "Reminders", "about what you asked for, bought, or subscribed to", "reminders"],
     ["recap", "Monthly recap", "how last month went", "the monthly recap"],
-    ["rules", "Rules", "changes to your rules and categories, and no-buys", "rules"],
+    ["rules", "Rules", "changes to your rules and categories, no-buys, and your shared goal", "rules"],
   ];
   // offered to someone who has no quiet hours yet (NOD-51)
   const QUIET = { from: "22:00", to: "07:00" };
@@ -1936,12 +1936,13 @@
     }
 
     /** What I'm saving for, and how far what I didn't spend goes toward it
-     *  (NOD-62). */
-    function goalLine(g, here) {
+     *  (NOD-62), or with `shared`, both of us (NOD-98). `here` is on their
+     *  own page. */
+    function goalLine(g, { here, shared } = {}) {
       if (!g) return null;
       const pct = Math.min(100, (g.kept_cents / g.price_cents) * 100);
       return el("div", { class: "allow goal" },
-        el("div", { class: "allow-row" }, el("span", {}, "Saving for ", here ? g.title : nav(BASE + "/goal", g.title)),
+        el("div", { class: "allow-row" }, el("span", {}, shared ? "Saving together for " : "Saving for ", here ? g.title : nav(BASE + "/goal", g.title)),
           el("span", {}, el("b", {}, dollars(g.kept_cents)), ` of ${dollars(g.price_cents)}`)),
         el("div", { class: "allow-bar" }, el("span", { class: "more", style: `width:${pct.toFixed(1)}%` })),
         pct === 100 ? el("p", { class: "hint" }, "That's enough for it. ", nav(`${BASE}/ask?title=${encodeURIComponent(g.title)}`, "ask for it")) : null);
@@ -1982,11 +1983,18 @@
         el("p", { class: "hint" }, `Until ${n.day === n.days ? "tonight" : dayText(n.last_on)}, ${boughtText(n)} so far.`));
     }
 
-    /** What not buying my request puts toward what I'm saving for, as
-     *  "$180 toward A trip"; null without a goal, or when it is the goal. */
+    /** What not buying a request puts toward what I'm saving for, if it's
+     *  mine, and what both of us are, as "$180 toward A trip"; null without a
+     *  goal, or when it is the goal. */
     function toward(r) {
-      if (!r.goal || sameThing([r.goal], r.title)) return null;
-      return `${dollars(yearCents(r.price_cents, r.every))} toward ${r.goal.title}`;
+      const goals = [r.goal, r.shared_goal].filter((g) => g && !sameThing([g], r.title)).map((g) => g.title);
+      return goals.length ? `${dollars(yearCents(r.price_cents, r.every))} toward ${goals.join(" and ")}` : null;
+    }
+
+    /** That, as a line on its card. */
+    function towardLine(r) {
+      const text = toward(r);
+      return text ? el("p", { class: "sub toward" }, `Not buying it puts ${text}.`) : null;
     }
 
     /** Mark a subscription cancelled, with a way back (NOD-56). */
@@ -2098,10 +2106,10 @@
         worth,
         // absent from a server a deploy hasn't reached yet
         worth.length ? null : howOften(d.use_due || []),
-        d.no_buy || d.kept_year_cents || d.goal || d.allowance || d.buys ? el("section", { class: "group summary" },
+        d.no_buy || d.kept_year_cents || d.goal || d.shared_goal || d.allowance || d.buys ? el("section", { class: "group summary" },
           noBuyLine(d.no_buy),
           d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
-          goalLine(d.goal), allowanceLine(d.allowance), buysLine(d.buys)) : null,
+          goalLine(d.goal), goalLine(d.shared_goal, { shared: true }), allowanceLine(d.allowance), buysLine(d.buys)) : null,
         holding ? group("Approved", "good until after your no-buy", approved) : group("Go buy it", "approved", approved),
         group("To do first", null, toDo),
         group(`Waiting on ${p}`, null, waiting),
@@ -2128,7 +2136,7 @@
           row("/bought", "Already bought something?", "record it, or add a subscription you have"),
           row("/stats", "Stats", "spending by month and by category"),
           row("/gifts", `Gift ideas for ${p}`, `what ${p} wants, or asked for and didn't buy`),
-          row("/goal", "Saving for something", "what you don't buy counts toward it"),
+          row("/goal", "Saving for something", "a goal for you, or for both of you"),
           row("/no-buy", "No-buy", "days without buying, alone or together")),
         el("nav", { class: "panel", "aria-label": "Settings and account" },
           row("/settings", "Settings", "rules, notifications, and time zone"),
@@ -2597,7 +2605,7 @@
         el("h2", { class: "name" }, nav(`${BASE}/r/${r.id}`, r.title)),
         sub(r), giftUntil(r), offerLine(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
         shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
-        decisionControls(r, wrap, () => render(), mine)));
+        towardLine({ ...r, shared_goal: mine.shared_goal }), decisionControls(r, wrap, () => render(), mine)));
       return wrap;
     }
 
@@ -3817,7 +3825,7 @@
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
-        open && toward(r) ? el("p", { class: "sub toward" }, `Not buying it puts ${toward(r)}.`) : null,
+        open ? towardLine(r) : null,
         worth,
         used,
         requestActions(r, wrap, reload)));
@@ -4313,16 +4321,16 @@
           "Mark what you had to do first as done.",
           "Mark things bought, not bought, or returned, correct what they cost or when you bought them, say whether they were worth it and how often you use them, and look after your subscriptions.",
           "Note what you bought without asking, or a subscription you already have.",
-          "Log and change small buys, and keep your list of things you want and what you're saving for.",
+          "Log and change small buys, and keep your list of things you want and what you're saving for, alone or together.",
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
           "Look through your history, your stats, and each payment behind them, and find and mark gift ideas.",
           "Set your quiet hours, and what you're notified of.",
         ]), el("p", {}, "It can't approve what needs your partner's yes, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
-        el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you."),
+        el("p", {}, "It's told to keep gifts and what you alone are saving for from your partner. Check what it writes before it comments for you."),
         el("p", {}, "If you're in more than one household, it acts in the one you pick when you allow it, and sees nothing of the others.")),
         part("Keeping an eye on it", list("ul", [
           "What it does is done as you. Your partner hears of it as usual, and the request's history names the app.",
-          "You always get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules or categories, sets or ends a no-buy, or changes what you're notified of.",
+          "You always get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules or categories, sets or ends a no-buy, sets, changes, or removes your shared goal, or changes what you're notified of.",
           ["Let it check with you before it changes anything, as Gemini always does. In Claude, pick ", b("Allow always"), " only for what looks things up, and turn nod off for Research, which doesn't check with you."],
           "What it reads in nod, your partner's requests included, goes to the company behind the app.",
           "Only allow an app if you just added nod to it yourself.",
@@ -4800,45 +4808,68 @@
       return f;
     }
 
-    /** What I'm saving for: what I ask for and don't buy counts toward it
-     *  from the day it's set (NOD-62). */
+    /** What I'm saving for (NOD-62), and below it what both of us are
+     *  (NOD-98): what isn't bought counts toward each from the day it's
+     *  set. */
     async function goalPage() {
       const d = await load("/goal");
       if (!d) return undefined;
-      const g = d.goal;
-      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. a weekend away", value: g ? g.title : "" });
-      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: g ? priceInput(g.price_cents) : "" });
-      const save = el("button", { class: "btn yes", type: "submit" }, "save");
-      const f = el("form", { class: "form" }, field("What are you saving for?", title),
-        field("Price", el("span", { class: "price-in" }, priceBox)), el("div", { class: "form-actions" }, save));
-      f.addEventListener("input", () => unsaved(f));
-      f.addEventListener("submit", (e) => {
-        e.preventDefault();
-        if (!title.value.trim()) return wrong("Say what you're saving for.", title);
-        const cents = parseDollars(priceBox.value);
-        if (cents === null) return wrong("Type its price, like 300 or 299.99.", priceBox);
-        return act(async () => {
-          await api("POST", "/goal", { title: title.value, price_cents: cents });
-          f.removeAttribute("data-unsaved");
-          say(`Saving for ${title.value.trim()}.`);
-          await render();
-        }, save);
-      });
-      const remove = g ? el("button", { class: "btn small quiet", type: "button" }, "stop saving for it") : null;
-      if (remove) remove.addEventListener("click", () => {
-        if (win.confirm && !win.confirm(`Stop saving for ${g.title}? What counted toward it isn't kept for the next one.`)) return undefined;
-        return act(async () => {
-          await api("POST", "/goal/remove");
-          f.removeAttribute("data-unsaved");
-          say(`Not saving for ${g.title} anymore.`);
-          await render();
-        }, remove);
-      });
-      return show(pageTop("Saving for something"),
-        el("p", {}, g ? `What you ask for and don't buy counts toward it, since ${dateText(g.started)}.`
-          : "What you ask for and don't buy counts toward it, from the day you set it."),
-        goalLine(g, true), f, remove ? el("p", { class: "center" }, remove) : null,
-        el("p", { class: "hint" }, `Only you see this, not ${partnerName()}.`));
+      clearNotes(BASE + "/goal");
+      const p = partnerName();
+      /** One of the two: what it's for, with the form to set or change it,
+       *  folded away once it's set. */
+      const part = (g, shared) => {
+        const title = input({ name: "title", maxlength: "120", placeholder: shared ? "e.g. a new couch" : "e.g. a weekend away", value: g ? g.title : "" });
+        const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: g ? priceInput(g.price_cents) : "" });
+        const save = el("button", { class: "btn yes", type: "submit" }, "save");
+        const f = el("form", { class: "form", hidden: Boolean(g), "aria-label": shared ? "Together" : "Just you" },
+          field(shared ? "What are you both saving for?" : "What are you saving for?", title),
+          field("Price", el("span", { class: "price-in" }, priceBox)), el("div", { class: "form-actions" }, save));
+        const path = shared ? "/goal/shared" : "/goal";
+        // only this part is drawn again, so what is typed in the other stays
+        const redraw = (v) => {
+          const next = part(shared ? v.shared_goal : v.goal, shared);
+          section.replaceWith(next);
+          next.querySelector("button").focus();
+        };
+        f.addEventListener("input", () => unsaved(f));
+        f.addEventListener("submit", (e) => {
+          e.preventDefault();
+          if (!title.value.trim()) return wrong(shared ? "Say what you're both saving for." : "Say what you're saving for.", title);
+          const cents = parseDollars(priceBox.value);
+          if (cents === null) return wrong("Type its price, like 300 or 299.99.", priceBox);
+          return act(async () => {
+            const v = await api("POST", path, { title: title.value, price_cents: cents });
+            say(`Saving ${shared ? "together " : ""}for ${title.value.trim()}.`);
+            redraw(v);
+          }, save);
+        });
+        const change = g ? el("button", { class: "btn small quiet", type: "button", "aria-expanded": "false" }, "change it") : null;
+        if (change) change.addEventListener("click", () => {
+          f.hidden = !f.hidden;
+          change.setAttribute("aria-expanded", String(!f.hidden));
+          if (!f.hidden) title.focus();
+        });
+        const remove = g ? el("button", { class: "btn small quiet", type: "button" }, "stop saving for it") : null;
+        if (remove) remove.addEventListener("click", () => {
+          if (win.confirm && !win.confirm(`Stop saving for ${g.title}? ${shared ? `It goes for ${p} too, and what` : "What"} counted toward it isn't kept for the next one.`)) return undefined;
+          return act(async () => {
+            const v = await api("POST", `${path}/remove`);
+            say(`Not saving ${shared ? "together " : ""}for ${g.title} anymore.`);
+            redraw(v);
+          }, remove);
+        });
+        const counts = `${shared ? "What either of you asks for and doesn't buy" : "What you ask for and don't buy"} counts toward it, `;
+        const section = el("section", { class: "group" },
+          el("h2", {}, shared ? "Together" : "Just you", el("small", {}, shared ? `${p} sees and can change it` : `${p} doesn't see it`)),
+          el("p", {}, counts + (g ? `since ${dateText(g.started)}.` : "from the day you set it.")),
+          goalLine(g, { here: true }), g ? el("div", { class: "actions" }, change, remove) : null, f);
+        return section;
+      };
+      // absent from a server a deploy hasn't reached yet
+      const both = Boolean(me.partner) && d.shared_goal !== undefined;
+      return show(pageTop("Saving for something"), part(d.goal, false), both ? part(d.shared_goal, true) : null,
+        el("p", { class: "hint" }, `${both ? "What you don't spend counts toward both. " : ""}nod only adds it up. It doesn't set any money aside.`));
     }
 
     /** The form that starts a no-buy, for whichever of us has none, with the
