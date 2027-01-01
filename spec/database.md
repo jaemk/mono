@@ -16,7 +16,9 @@ connected and keeps nobody out.
 The sites use the cluster's direct address and not its pooler: advisory locks, `LISTEN`, and statement
 timeouts belong to a session. Postgres takes 112 connections and needs about 20 itself; a machine's
 pools and dedicated connections are at most 36. A pool replaces a connection after 10 minutes and
-closes one that nothing used for 5, before Fly's proxy does.
+closes one that nothing used for 5, before Fly's proxy does. It asks a connection whether it still works as
+it comes back and before using one that lay unused for over 5 seconds, and not before every statement: each
+question is a round trip, which takes 60 ms from sjc.
 
 ### DB-7
 The program starts without its databases (`crates/mono/src/startup.rs`). For each site, all at the same
