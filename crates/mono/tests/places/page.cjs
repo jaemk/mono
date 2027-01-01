@@ -128,11 +128,34 @@ test("it opens with a search done, on the sign, in the list, and on the map", as
   }
 });
 
+test("the map is drawn once it has room, and nothing fails before", async () => {
+  await visit(async (page) => {
+    await said(page, "3 places found");
+    await page.waitForFunction(() => document.fonts.status === "loaded");
+    const room = (display) => page.locator("main").evaluate((main, display) => (main.style.display = display), display);
+    await room("none");
+    await page.emulateMedia({ colorScheme: "dark" });
+    // the page hears of both with the next frame
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await room("");
+    const dot = await ink(page, "--dot");
+    const drawn = async () => (await inks(page))[dot] > 1000;
+    for (let i = 0; i < 100 && !(await drawn()); i += 1) await page.waitForTimeout(100);
+    assert.ok(await drawn(), "the towns, in the colors that it has now");
+  });
+});
+
 test("typing searches once the keys stop, and an example searches at once", async () => {
   await visit(async (page, asked) => {
     await said(page, "3 places found");
+    // the page's clock stands still while the keys are pressed, however long that takes
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
     await page.locator("#q").fill("");
-    await page.locator("#q").pressSequentially("Newport, R", { delay: 10 });
+    await page.locator("#q").pressSequentially("Newport, R");
+    await page.clock.runFor(149);
+    assert.deepEqual(asked, ["?q=Newport"]);
+    await page.clock.runFor(1);
     await page.waitForFunction(() => document.querySelector("#request").textContent.endsWith("Newport,+R"));
     await page.getByRole("button", { name: "Provedence" }).click();
     await said(page, "No place found.");
