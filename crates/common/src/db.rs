@@ -14,6 +14,9 @@ pub const DEFAULT_MAX_CONNECTIONS: u32 = 5;
 const MAX_LIFETIME: Duration = Duration::from_secs(600);
 /// How long a pool keeps one that nothing uses.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a connection can lie unused before the pool asks whether it still works. It asks as a
+/// connection comes back too, and each question is a round trip, 60 ms from sjc (DB-5).
+const TRUSTED_FOR: Duration = Duration::from_secs(5);
 
 /// False for the cluster's standbys, and for a primary that is cut off from them.
 const TAKES_WRITES: &str = "SELECT current_setting('transaction_read_only') = 'off'";
@@ -26,6 +29,15 @@ fn pool_options(max_connections: u32) -> PgPoolOptions {
         .acquire_slow_threshold(crate::trace::SLOW)
         .max_lifetime(MAX_LIFETIME)
         .idle_timeout(IDLE_TIMEOUT)
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| {
+            Box::pin(async move {
+                if meta.idle_for > TRUSTED_FOR {
+                    conn.ping().await?;
+                }
+                Ok(true)
+            })
+        })
 }
 
 /// A pool for `url`. It connects when it is first used, so only a `url` that
@@ -119,6 +131,12 @@ mod tests {
         assert_eq!(options.get_max_connections(), 7);
         assert_eq!(options.get_max_lifetime(), Some(Duration::from_secs(600)));
         assert_eq!(options.get_idle_timeout(), Some(Duration::from_secs(300)));
+    }
+
+    /// sqlx would ask before each statement, which doubles how long one takes.
+    #[test]
+    fn a_pool_does_not_ask_before_each_use_whether_a_connection_works() {
+        assert!(!pool_options(1).get_test_before_acquire());
     }
 
     #[tokio::test]

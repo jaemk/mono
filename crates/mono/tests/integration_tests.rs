@@ -165,6 +165,31 @@ async fn test_asking_often_does_not_ask_the_databases_again() {
     assert!(!common::db::writable(&db, std::time::Duration::from_secs(1)).await);
 }
 
+/// DB-5
+#[tokio::test]
+async fn test_a_pool_replaces_a_connection_that_died_while_nothing_used_it() {
+    let url = threeway::Config::load().database_url;
+    let db = common::db::init_pool_sized(&url, 1).unwrap();
+    let other = common::db::init_pool_sized(&url, 1).unwrap();
+    let pid = || async {
+        sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    let first = pid().await;
+    assert_eq!(pid().await, first);
+    let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(first)
+        .fetch_one(&other)
+        .await
+        .unwrap();
+    assert!(ended);
+    // it is asked whether it works once it has lain unused for 5 seconds
+    tokio::time::sleep(Duration::from_millis(5_500)).await;
+    assert_ne!(pid().await, first);
+}
+
 const QUICK: Pace = Pace {
     away: Duration::from_millis(200),
     most: Duration::from_secs(60),
