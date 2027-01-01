@@ -354,7 +354,9 @@ async fn test_a_new_user_starts_with_their_recent_songs() {
 #[tokio::test]
 async fn test_recent_songs_are_saved_as_they_were() {
     let fake = Fake::new();
-    let start = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(60);
+    // to the millisecond, as Spotify tells it
+    let hour_ago = jiff::Timestamp::now().as_millisecond() - 3_600_000;
+    let start = jiff::Timestamp::from_millisecond(hour_ago).unwrap();
     // starting from when it ended, a song goes back by its length
     let entry = |id: &str, began_after: i64| {
         let ended = start + jiff::SignedDuration::from_secs(began_after + 200);
@@ -377,7 +379,8 @@ async fn test_recent_songs_are_saved_as_they_were() {
     assert_eq!(songs(&state).await, ["a", "b", "a", "b"]);
     assert_eq!(count(&state, "spot.tracks").await, 2);
     let (name, artists, began, heard): (String, Vec<String>, i64, bool) = sqlx::query_as(
-        "select name, artist_names, extract(epoch from played_at)::int8, last_known_listen is not null
+        "select name, artist_names, (extract(epoch from played_at) * 1000)::int8,
+            last_known_listen is not null
         from spot.plays order by played_at limit 1",
     )
     .fetch_one(&state.pool)
@@ -387,7 +390,7 @@ async fn test_recent_songs_are_saved_as_they_were() {
         (name.as_str(), artists),
         ("song a", vec!["Low Field".to_string()])
     );
-    assert_eq!((began, heard), (start.as_second(), false));
+    assert_eq!((began, heard), (hour_ago, false));
     let (artists, album, images): (Vec<String>, String, Value) =
         sqlx::query_as("select artist_ids, album_name, album_images from spot.tracks limit 1")
             .fetch_one(&state.pool)
