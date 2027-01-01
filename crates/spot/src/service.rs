@@ -29,8 +29,9 @@ const LOGIN_SECONDS: i64 = 600;
 macro_rules! user_or_redirect {
     ($state:expr, $jar:expr, $path:expr) => {{
         match get_auth_user(&$state.pool, &$jar, &$state.config).await {
-            Some(user) => user,
-            None => return to_login(&$state, $path),
+            Ok(Some(user)) => user,
+            Ok(None) => return to_login(&$state, $path),
+            Err(e) => return failed("looking up a session", e),
         }
     }};
 }
@@ -98,8 +99,16 @@ fn failed(doing: &str, e: impl std::fmt::Display) -> Response {
 /// The player, or what this is for someone who isn't signed in.
 async fn index(State(state): State<SpotState>, jar: CookieJar) -> Response {
     match get_auth_user(&state.pool, &jar, &state.config).await {
-        Some(_) => page(StatusCode::OK, "index.html", "").await,
-        None => welcome(StatusCode::OK, "").await,
+        Ok(Some(_)) => page(StatusCode::OK, "index.html", "").await,
+        Ok(None) => welcome(StatusCode::OK, "").await,
+        Err(e) => {
+            tracing::error!(error = %e, "error looking up a session");
+            welcome(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Something went wrong here. Try again in a minute.",
+            )
+            .await
+        }
     }
 }
 
@@ -280,9 +289,14 @@ async fn sign_in(state: &SpotState, code: &str) -> Result<String> {
     let is_new = user.created == user.modified;
     tracing::info!(user_id = %user.id, is_new = %is_new, "completing user login");
     if is_new {
-        if let Err(e) = load_history(state, &user).await {
-            tracing::error!(user_id = %user.id, error = %e, "error loading recently played for new user");
-        }
+        // it is only done once, so it goes on for a browser that left
+        let state = state.clone();
+        let loaded = common::trace::spawn(async move {
+            if let Err(e) = load_history(&state, &user).await {
+                tracing::error!(user_id = %user.id, error = %e, "error loading recently played for new user");
+            }
+        });
+        loaded.await.ok();
     }
     Ok(auth_token)
 }
@@ -719,6 +733,11 @@ async fn upsert_user(
         .begin()
         .await
         .map_err(|e| format!("error starting user transaction {:?}", e))?;
+    // sessions that ran out, anyone's
+    sqlx::query("delete from spot.auth_tokens where expires <= now()")
+        .execute(&mut *tr)
+        .await
+        .map_err(|e| format!("failed to delete old auth tokens {:?}", e))?;
     let user = sqlx::query_as::<_, models::User>(
         "insert into
         spot.users (
@@ -776,13 +795,17 @@ async fn upsert_user(
     Ok(user)
 }
 
+/// Who a browser is signed in as. That it can't be looked up is an error, as
+/// it says nothing about whether they are.
 async fn get_auth_user(
     pool: &PgPool,
     jar: &CookieJar,
     config: &crate::config::Config,
-) -> Option<models::User> {
-    let token = jar.get(AUTH_COOKIE)?.value();
-    let hash = crypto::hmac_sign(token, config.enc_key.as_key_ref().key);
+) -> Result<Option<models::User>> {
+    let Some(cookie) = jar.get(AUTH_COOKIE) else {
+        return Ok(None);
+    };
+    let hash = crypto::hmac_sign(cookie.value(), config.enc_key.as_key_ref().key);
     let user = sqlx::query_as::<_, models::User>(
         "select u.*
         from spot.users u
@@ -792,20 +815,8 @@ async fn get_auth_user(
     )
     .bind(&hash)
     .fetch_optional(pool)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "error looking up a session");
-        None
-    })?;
-    sqlx::query("delete from spot.auth_tokens where user_id = $1 and expires <= now()")
-        .bind(user.id)
-        .execute(pool)
-        .await
-        .map_err(|e| {
-            tracing::warn!(user_id = %user.id, error = %e, "error deleting expired auth tokens")
-        })
-        .ok();
-    Some(user)
+    .await?;
+    Ok(user)
 }
 
 // ---------------------------------------------------------------------------
@@ -866,13 +877,12 @@ impl Track {
     }
 }
 
-/// Save a play, along with its track. `listening` is whether it is still going.
+/// Save a play that is going on, along with its track.
 async fn insert_play(
     pool: &PgPool,
     user: &models::User,
     track: &Track,
     played_at: Timestamp,
-    listening: bool,
 ) -> Result<()> {
     sqlx::query(
         "insert into spot.tracks
@@ -900,10 +910,10 @@ async fn insert_play(
         "insert into spot.plays
         (user_id, spotify_id, played_at, played_at_minute, name, artist_names, last_known_listen)
         values
-        ($1, $2, $3, $4, $5, $6, case when $7 then now() end)
+        ($1, $2, $3, $4, $5, $6, now())
         on conflict (user_id, spotify_id, played_at_minute) do update set
         modified = now(),
-        last_known_listen = coalesce(excluded.last_known_listen, plays.last_known_listen)
+        last_known_listen = excluded.last_known_listen
         returning id, created, modified",
     )
     .bind(user.id)
@@ -912,7 +922,6 @@ async fn insert_play(
     .bind(utils::truncate_to_minute(played_at)?.to_sqlx())
     .bind(&track.name)
     .bind(track.artist_names.as_slice())
-    .bind(listening)
     .fetch_one(pool)
     .await
     .map_err(|e| format!("failed to insert play {e}"))?;
@@ -941,6 +950,7 @@ async fn load_history(state: &SpotState, user: &models::User) -> Result<()> {
     let items = recent["items"]
         .as_array()
         .ok_or_else(|| format!("items: unexpected shape {recent}"))?;
+    let mut plays: Vec<(Track, Timestamp)> = vec![];
     for item in items {
         let (track, played_at) = match parse_history_item(item) {
             Ok(Some(parsed)) => parsed,
@@ -951,25 +961,85 @@ async fn load_history(state: &SpotState, user: &models::User) -> Result<()> {
                 continue;
             }
         };
-        // the poll may have seen the end of it already
-        let around = track.duration * 9 / 10;
-        let exists: bool = sqlx::query_scalar(
-            "select exists (
-                select 1 from spot.plays
-                where user_id = $1 and spotify_id = $2 and played_at between $3 and $4
-            )",
-        )
-        .bind(user.id)
-        .bind(&track.spotify_id)
-        .bind((played_at - around).to_sqlx())
-        .bind((played_at + around).to_sqlx())
-        .fetch_one(&state.pool)
-        .await
-        .map_err(|e| format!("failed to look for a play {e}"))?;
-        if !exists {
-            insert_play(&state.pool, user, &track, played_at, false).await?;
+        let listed = plays.iter().any(|(other, at)| {
+            other.spotify_id == track.spotify_id
+                && played_at.duration_since(*at).abs() <= same_play(&track)
+        });
+        if !listed {
+            plays.push((track, played_at));
         }
     }
+    insert_history(&state.pool, user, &plays).await
+}
+
+/// Two starts of a song that are this close are of one play.
+fn same_play(track: &Track) -> SignedDuration {
+    track.duration * 9 / 10
+}
+
+/// Save plays from before, latest first, but those the poll has seen the end
+/// of already. In one statement, as the database is far from one of the servers.
+async fn insert_history(
+    pool: &PgPool,
+    user: &models::User,
+    plays: &[(Track, Timestamp)],
+) -> Result<()> {
+    let mut items = vec![];
+    for (track, played_at) in plays {
+        items.push(serde_json::json!({
+            "spotify_id": track.spotify_id,
+            "name": track.name,
+            "artist_names": track.artist_names,
+            "artist_ids": track.artist_ids,
+            "album_name": track.album_name,
+            "album_id": track.album_id,
+            "album_images": track.album_images,
+            "played_at": played_at,
+            "played_at_minute": utils::truncate_to_minute(*played_at)?,
+            "since": *played_at - same_play(track),
+            "until": *played_at + same_play(track),
+        }));
+    }
+    sqlx::query(
+        "with items as (
+            select * from jsonb_to_recordset($2) as item(
+                spotify_id text, name text, artist_names text[], artist_ids text[],
+                album_name text, album_id text, album_images jsonb,
+                played_at timestamptz, played_at_minute timestamptz,
+                since timestamptz, until timestamptz
+            )
+        ), fresh as (
+            select * from items where not exists (
+                select 1 from spot.plays
+                where plays.user_id = $1
+                    and plays.spotify_id = items.spotify_id
+                    and plays.played_at between items.since and items.until
+            )
+        ), saved as (
+            insert into spot.tracks
+            (spotify_id, name, artist_names, artist_ids, album_name, album_id, album_images)
+            select distinct on (spotify_id)
+                spotify_id, name, artist_names, artist_ids, album_name, album_id, album_images
+            from fresh
+            order by spotify_id, played_at desc
+            on conflict (spotify_id) do update set
+            name = excluded.name, artist_names = excluded.artist_names,
+            artist_ids = excluded.artist_ids,
+            album_name = excluded.album_name, album_id = excluded.album_id,
+            album_images = excluded.album_images,
+            modified = now()
+        )
+        insert into spot.plays
+        (user_id, spotify_id, played_at, played_at_minute, name, artist_names)
+        select $1, spotify_id, played_at, played_at_minute, name, artist_names
+        from fresh
+        on conflict (user_id, spotify_id, played_at_minute) do nothing",
+    )
+    .bind(user.id)
+    .bind(serde_json::Value::Array(items))
+    .execute(pool)
+    .await
+    .map_err(|e| format!("failed to insert recently played {e}"))?;
     Ok(())
 }
 
@@ -1077,7 +1147,7 @@ async fn poll_user(state: &SpotState, user: &models::User) -> Result<()> {
             Timestamp::from_millisecond(millis)?
         }
     };
-    insert_play(pool, user, &track, played_at, true).await
+    insert_play(pool, user, &track, played_at).await
 }
 
 /// Save what everyone is playing. Returns how long to hold off when Spotify

@@ -352,6 +352,128 @@ async fn test_a_new_user_starts_with_their_recent_songs() {
 }
 
 #[tokio::test]
+async fn test_recent_songs_are_saved_as_they_were() {
+    let fake = Fake::new();
+    let start = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(60);
+    // starting from when it ended, a song goes back by its length
+    let entry = |id: &str, began_after: i64| {
+        let ended = start + jiff::SignedDuration::from_secs(began_after + 200);
+        json!({ "played_at": ended.to_string(), "track": track(id, 200) })
+    };
+    fake.answer(
+        HISTORY,
+        200,
+        json!({ "items": [
+            entry("b", 900),
+            // begun again after 20 seconds, which is one play
+            entry("a", 420),
+            entry("a", 400),
+            entry("b", 200),
+            entry("a", 0),
+        ] }),
+    );
+    let state = spot(&fake).await;
+    sign_in(&browser(&state), "/spot").await;
+    assert_eq!(songs(&state).await, ["a", "b", "a", "b"]);
+    assert_eq!(count(&state, "spot.tracks").await, 2);
+    let (name, artists, began, heard): (String, Vec<String>, i64, bool) = sqlx::query_as(
+        "select name, artist_names, extract(epoch from played_at)::int8, last_known_listen is not null
+        from spot.plays order by played_at limit 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (name.as_str(), artists),
+        ("song a", vec!["Low Field".to_string()])
+    );
+    assert_eq!((began, heard), (start.as_second(), false));
+    let (artists, album, images): (Vec<String>, String, Value) =
+        sqlx::query_as("select artist_ids, album_name, album_images from spot.tracks limit 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(artists, ["a1"]);
+    assert_eq!((album.as_str(), images), ("Salt Pond", json!([])));
+}
+
+#[tokio::test]
+async fn test_recent_songs_are_saved_for_a_browser_that_leaves() {
+    let fake = Fake::new();
+    let ended = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(10);
+    fake.answer(
+        HISTORY,
+        200,
+        json!({ "items": [{ "played_at": ended.to_string(), "track": track("a", 200) }] }),
+    );
+    let state = spot(&fake).await;
+    let browser = browser(&state);
+    let token = start_sign_in(&browser, "/spot").await;
+    // the browser is gone once Spotify is asked for the songs
+    let signing_in = async {
+        browser
+            .get("/spot/auth")
+            .add_query_param("code", "code-1")
+            .add_query_param("state", token)
+            .await
+    };
+    let asked = async {
+        while fake.calls(HISTORY).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = asked => {}
+        _ = signing_in => {}
+    }
+    for _ in 0..100 {
+        if count(&state, "spot.plays").await == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the songs were never saved");
+}
+
+#[tokio::test]
+async fn test_sessions_that_ran_out_are_cleaned_up() {
+    let state = spot(&Fake::new()).await;
+    let here = browser(&state);
+    sign_in(&here, "/spot").await;
+    sign_in(&browser(&state), "/spot").await;
+    assert_eq!(count(&state, "spot.auth_tokens").await, 2);
+    run(
+        &state,
+        "update spot.auth_tokens set expires = now() - interval '1 second'",
+    )
+    .await;
+    here.get("/spot/api/top")
+        .await
+        .assert_status(StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(count(&state, "spot.auth_tokens").await, 2);
+    sign_in(&here, "/spot").await;
+    assert_eq!(count(&state, "spot.auth_tokens").await, 1);
+}
+
+#[tokio::test]
+async fn test_a_session_that_cant_be_looked_up_isnt_signed_out() {
+    let state = spot(&Fake::new()).await;
+    let browser = browser(&state);
+    sign_in(&browser, "/spot").await;
+    run(&state, "alter table spot.auth_tokens rename to gone").await;
+    let answer = browser.get("/spot/api/top").await;
+    let page = browser.get("/spot").await;
+    run(&state, "alter table spot.gone rename to auth_tokens").await;
+
+    answer.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    answer.assert_json(&json!({ "error": "error looking up a session" }));
+    page.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(page.text().contains("Something went wrong here."));
+    browser.get("/spot/api/top").await.assert_status_ok();
+}
+
+#[tokio::test]
 async fn test_a_sign_in_that_fails_says_why() {
     let fake = Fake::new();
     let state = spot(&fake).await;

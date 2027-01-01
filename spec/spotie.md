@@ -16,7 +16,9 @@ the same. Looking at the page saves nothing. The scripts and styles are under `/
 Each route under `/spot/api` but `token`, `settings`, and `songs` also exists without the `api` part, as it did before the
 page used them. A request for a user's data without a session is redirected (307) to `/spot/login`, which the
 page takes for being signed out. A failure answers 500 with `{"error": ...}` and no details, which
-are logged.
+are logged. So does a session that can't be looked up: that isn't taken for being signed out, and
+`GET /spot` then shows the page of someone who isn't signed in, with `Something went wrong here. Try
+again in a minute.`
 
 ## Signing in
 
@@ -30,8 +32,8 @@ one `/`, and is not a sign in itself.
 Spotify sends the browser back to `/spot/auth`. The token is used up, the code is exchanged, the
 user is saved under their email (their name when Spotify has one, or else the email), and the
 browser gets a session cookie: http only, secure, `SameSite=Lax`, for 30 days
-(`SPOT_AUTH_EXPIRATION_SECONDS`), as long as the session. A sign in that doesn't work shows the page
-of SPOT-1 with the reason:
+(`SPOT_AUTH_EXPIRATION_SECONDS`), as long as the session. Sessions past that are deleted at the next
+sign in, anyone's. A sign in that doesn't work shows the page of SPOT-1 with the reason:
 
 | What happened | Status | Reason |
 |---|---|---|
@@ -65,8 +67,9 @@ Calls to Spotify give up after 15 seconds. When it answers 429, the poll stops t
 long as it says, an hour at most.
 
 ### SPOT-9
-A new user starts with the last 50 songs Spotify remembers. Repeats are kept, and an entry that can't
-be read is skipped.
+A new user starts with the last 50 songs Spotify remembers, which are there when the page opens and
+are saved even when the browser leaves meanwhile. Repeats are kept, and an entry that can't be read is
+skipped.
 
 ### SPOT-10
 - `GET /spot/api/current`: the last play and whether it is still going, or 404 with none
@@ -137,8 +140,9 @@ names it with its count; otherwise the total shows.
 The last 5 songs with when they were played, the most played songs, and the most played artists.
 
 ### SPOT-22
-It is loaded again every minute while the page is visible. A part that fails to load keeps what it
-had.
+Every minute while the page is visible, the last songs and the setting of SPOT-23 are loaded again.
+The chart and the other lists are only loaded again when the last songs changed, a day began, or a
+part is missing. A part that fails to load keeps what it had.
 
 ### SPOT-23
 A `Save the songs I play` box under the history turns saving on and off for the account, from the

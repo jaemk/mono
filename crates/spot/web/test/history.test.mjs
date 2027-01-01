@@ -103,6 +103,44 @@ test("is loaded again each minute, and keeps what it has when that fails", async
   assert.equal(p.calls.filter((c) => c.path === "/spot/api/top").length, 3);
 });
 
+test("the chart and the lists are loaded again when there is something new", async () => {
+  const play = (played_at) => ({ name: "Ebb", played_at, spotify_id: "t2", artist_names: ["Ana Ferreira"] });
+  const p = await boot({ site: { "/spot/api/recent": { recent: [play("2026-12-24T17:42:10Z")] } } });
+  const asked = () => {
+    const paths = p.calls.splice(0).map((c) => c.path);
+    return paths.filter((path) => path.startsWith("/spot/api/") && !path.endsWith("/token")).sort();
+  };
+  const few = ["/spot/api/recent", "/spot/api/settings"];
+  const all = ["/spot/api/recent", "/spot/api/settings", "/spot/api/songs", "/spot/api/summary", "/spot/api/top"];
+  assert.deepEqual(asked(), all);
+  await p.advance(65000);
+  assert.deepEqual(asked(), few);
+
+  p.answers["/spot/api/recent"] = { recent: [play("2026-12-24T18:01:30Z"), play("2026-12-24T17:42:10Z")] };
+  await p.advance(60000);
+  assert.deepEqual(asked(), all);
+  await p.advance(60000);
+  assert.deepEqual(asked(), few);
+
+  // one that failed is missing until it works
+  p.answers["/spot/api/recent"] = { recent: [play("2026-12-24T18:04:00Z")] };
+  p.answers["/spot/api/summary"] = broken;
+  await p.advance(60000);
+  assert.deepEqual(asked(), all);
+  p.answers["/spot/api/summary"] = { summary: [] };
+  await p.advance(60000);
+  assert.deepEqual(asked(), all);
+  await p.advance(60000);
+  assert.deepEqual(asked(), few);
+
+  // the days move on at midnight
+  await p.hide(true);
+  await p.advance(11 * 3600000);
+  assert.deepEqual(asked(), []);
+  await p.hide(false);
+  assert.deepEqual(asked(), all);
+});
+
 const SETTINGS = "/spot/api/settings";
 const sent = (p) => p.calls.filter((c) => c.path === SETTINGS && c.method === "POST").map((c) => c.body.save_plays);
 const broken = () => new Response("{}", { status: 500 });
