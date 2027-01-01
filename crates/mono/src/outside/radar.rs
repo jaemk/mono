@@ -124,7 +124,13 @@ fn frames(seen: Option<Timestamp>, run: Option<Timestamp>, now: Timestamp) -> Ve
     was.chain(will_be).collect()
 }
 
-/// The time at `field` of the json at `url`, which says what is newest.
+/// `url` with a query that the source's cache hasn't answered yet.
+fn unanswered(url: &str) -> String {
+    format!("{url}?again={}", Timestamp::now().as_millisecond())
+}
+
+/// The time at `field` of the json at `url`, which says what is newest. The
+/// source's cache can answer `url` itself with what was so two hours ago (OUT-14).
 #[cached(
     ttl_secs = 120,
     max_size = 10,
@@ -133,7 +139,7 @@ fn frames(seen: Option<Timestamp>, run: Option<Timestamp>, now: Timestamp) -> Ve
     convert = r#"{ url.to_string() }"#
 )]
 async fn get_newest_cached(url: &str, field: &str) -> Result<Timestamp, String> {
-    let said: serde_json::Value = fetch(url).await.map_err(|e| {
+    let said: serde_json::Value = fetch(&unanswered(url)).await.map_err(|e| {
         let e = anyhow::Error::from(e);
         tracing::error!("failed to look up the newest radar: {e:#}");
         e.to_string()
@@ -267,8 +273,7 @@ async fn get_tile(url: &str, laps: &Laps) -> anyhow::Result<Bytes> {
         // minutes. It makes the tile anew for an address it doesn't know (OUT-12).
         Err(e) if (e.status()).is_some_and(|s| s != StatusCode::TOO_MANY_REQUESTS) => {
             laps.next("second try after an error");
-            let now = Timestamp::now().as_millisecond();
-            ask(format!("{url}?again={now}"), patient).await
+            ask(unanswered(url), patient).await
         }
         answer => answer,
     };
