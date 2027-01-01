@@ -1514,11 +1514,14 @@ pub async fn history(
     Ok((jar, Json(body)).into_response())
 }
 
-/// The member's goal, for its page (NOD-62).
+/// The member's goal (NOD-62) and the shared one (NOD-98), for their page.
 async fn goal_response(state: &State, me: &Me, jar: CookieJar) -> Result<Response> {
     let mut conn = state.db.acquire().await?;
-    let goal = goals::load(&mut conn, me).await?;
-    Ok((jar, Json(json!({ "goal": goal }))).into_response())
+    let body = json!({
+        "goal": goals::load(&mut conn, me).await?,
+        "shared_goal": goals::load_shared(&mut conn, me).await?,
+    });
+    Ok((jar, Json(body)).into_response())
 }
 
 pub async fn goal(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
@@ -1543,6 +1546,28 @@ pub async fn remove_goal(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     goals::remove(&state.db, &me).await?;
+    goal_response(&state, &me, jar).await
+}
+
+pub async fn set_shared_goal(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Json(req): Json<Goal>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    goals::set_shared(&state.db, &me, &req).await?;
+    state.kick();
+    goal_response(&state, &me, jar).await
+}
+
+pub async fn remove_shared_goal(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    goals::remove_shared(&state.db, &me).await?;
+    state.kick();
     goal_response(&state, &me, jar).await
 }
 

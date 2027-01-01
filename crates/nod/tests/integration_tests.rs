@@ -7392,6 +7392,112 @@ async fn test_what_isnt_spent_counts_toward_a_goal_from_when_it_is_set() {
     assert_eq!(v["goal"]["kept_cents"], 0);
 }
 
+#[tokio::test]
+async fn test_both_save_for_one_thing_and_the_same_money_counts_toward_their_own() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let early = id(&ask(&alex, "early", 5_000).await);
+    act(&alex, early, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["shared_goal"], Value::Null);
+    let bad = json!({ "title": " ", "price_cents": 100 });
+    let resp = post(&james, "/api/goal/shared", bad).await;
+    assert_eq!(code(&resp), "invalid");
+    let trip = json!({ "title": "A trip", "price_cents": 120_000 });
+    post(&james, "/api/goal", trip).await.assert_status_ok();
+    notes(&alex).await;
+    notes(&james).await;
+
+    let couch = json!({ "title": " A couch ", "price_cents": 90_000 });
+    let v: Value = post(&james, "/api/goal/shared", couch.clone()).await.json();
+    assert_eq!(v["goal"]["title"], "A trip");
+    assert_eq!(v["shared_goal"]["title"], "A couch");
+    assert_eq!(v["shared_goal"]["kept_cents"], 0);
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "James set a goal for both of you");
+    assert_eq!(
+        n[0]["body"],
+        "A couch, $900. What either of you asks for and doesn't buy counts toward it."
+    );
+    assert_eq!(n[0]["url"], "/nod/goal");
+    assert!(notes(&james).await.is_empty());
+    // the same again is no news
+    post(&james, "/api/goal/shared", couch)
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+
+    // what either of them doesn't spend counts, and toward james's own only his
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    for (who, own) in [(&james, json!("A trip")), (&alex, Value::Null)] {
+        let v = view(who, hat).await;
+        assert_eq!(v["shared_goal"]["title"], "A couch");
+        assert_eq!(v["goal"]["title"], own);
+    }
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let bag = id(&ask(&alex, "bag", 3_000).await);
+    act(&alex, bag, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    for who in [&james, &alex] {
+        assert_eq!(home(who).await["shared_goal"]["kept_cents"], 5_000);
+    }
+    assert_eq!(home(&james).await["goal"]["kept_cents"], 2_000);
+    let theirs: Value = alex.get("/api/goal").await.json();
+    assert_eq!(theirs["goal"], Value::Null, "james's own is still secret");
+
+    // alex may change it, which keeps what counted, and remove it
+    notes(&james).await;
+    let sofa = json!({ "title": "A sofa", "price_cents": 80_000 });
+    let v: Value = post(&alex, "/api/goal/shared", sofa).await.json();
+    assert_eq!(v["shared_goal"]["kept_cents"], 5_000);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex changed your shared goal");
+    assert_eq!(n[0]["body"], "It's now A sofa, $800.");
+    let copy: Value = james.get("/api/export.json").await.json();
+    assert_eq!(copy["saving_for"]["title"], "A trip");
+    assert_eq!(copy["saving_for_together"]["title"], "A sofa");
+    for _ in 0..2 {
+        let v: Value = post(&alex, "/api/goal/shared/remove", json!({}))
+            .await
+            .json();
+        assert_eq!(v["shared_goal"], Value::Null);
+    }
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1, "once");
+    assert_eq!(n[0]["title"], "Alex removed your shared goal");
+    assert_eq!(n[0]["body"], "It was A sofa, $800.");
+    assert_eq!(home(&james).await["goal"]["title"], "A trip");
+}
+
+#[tokio::test]
+async fn test_a_shared_goal_takes_two_and_ends_when_one_leaves() {
+    let state = get_state().await;
+    let alone = client(&state);
+    create_household(&alone, "robin", "Robin").await;
+    let couch = json!({ "title": "A couch", "price_cents": 90_000 });
+    post(&alone, "/api/goal/shared", couch.clone())
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    let (james, alex) = household(&state).await;
+    let trip = json!({ "title": "A trip", "price_cents": 120_000 });
+    post(&james, "/api/goal", trip).await.assert_status_ok();
+    post(&james, "/api/goal/shared", couch)
+        .await
+        .assert_status_ok();
+    let v: Value = alone.get("/api/goal").await.json();
+    assert_eq!(v["shared_goal"], Value::Null, "not another household's");
+    leave(&alex, "password2").await.assert_status_ok();
+    let v: Value = james.get("/api/goal").await.json();
+    assert_eq!(v["shared_goal"], Value::Null);
+    assert_eq!(v["goal"]["title"], "A trip");
+}
+
 /// The member's own id.
 async fn me(server: &TestServer) -> i64 {
     id(&server.get("/api/me").await.json::<Value>()["member"])
@@ -12292,6 +12398,30 @@ async fn test_an_agent_sees_gift_ideas_the_goal_and_stats_of_its_member_alone() 
     assert_eq!(o["not_spent_this_year"], 100.0);
     let o = claude.does("overview", json!({})).await;
     assert!(!o.to_string().contains("canoe"));
+    // the goal of both is no secret, and is told of
+    notes(&james).await;
+    notes(&alex).await;
+    let couch = json!({ "title": "couch", "price": 1_400, "shared": true });
+    let g = gemini.does("set_goal", couch).await;
+    assert_eq!(g["saving_for_together"]["price"], 1_400.0);
+    assert_eq!(g.get("saving_for"), None);
+    assert_eq!(
+        notes(&alex).await[0]["title"],
+        "James set a goal for both of you"
+    );
+    let own = notes(&james).await;
+    assert_eq!(own[0]["title"], "An agent set your shared goal for you");
+    assert!(own[0]["body"]
+        .as_str()
+        .unwrap()
+        .starts_with("couch, $1,400, through \"Gemini\"."));
+    let o = claude.does("overview", json!({})).await;
+    assert_eq!(o["saving_for_together"]["title"], "couch");
+    claude.does("remove_goal", json!({ "shared": true })).await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o.get("saving_for_together"), None);
+    assert_eq!(o["saving_for"]["title"], "canoe");
+
     gemini.does("remove_goal", json!({})).await;
     let o = gemini.does("overview", json!({})).await;
     assert_eq!(o.get("saving_for"), None);

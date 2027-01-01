@@ -204,7 +204,9 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 :is(.goal, .no-buy) .allow-row span:last-child { flex: none; }
 .goal { margin-bottom: 14px; }
 .goal a { padding: 10px 0; }
-.goal + .form { margin-top: 22px; }
+.goal + .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.goal + .actions + .form { margin-top: 18px; }
+.group + .hint { margin-top: 24px; }
 /* a no-buy, and on its own page the button that ends it */
 .no-buy a { padding: 10px 0; }
 .no-buy .hint { margin-top: 4px; }

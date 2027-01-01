@@ -223,12 +223,15 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
     .bind(me.account)
     .fetch_one(&mut *conn)
     .await?;
-    let goal: Option<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('title', title, 'price_cents', price_cents, 'started', started)
-         FROM goals WHERE member_id = $1",
+    let (goal, shared_goal): (Option<Value>, Option<Value>) = sqlx::query_as(
+        "SELECT (SELECT jsonb_build_object('title', title, 'price_cents', price_cents,
+                 'started', started) FROM goals WHERE member_id = $1),
+             (SELECT jsonb_build_object('title', title, 'price_cents', price_cents,
+                 'started', started) FROM shared_goals WHERE household_id = $2)",
     )
     .bind(me.id())
-    .fetch_optional(&mut *conn)
+    .bind(me.household())
+    .fetch_one(&mut *conn)
     .await?;
     let partner = match &me.partner {
         Some(p) => {
@@ -250,6 +253,7 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
         },
         "partner": partner,
         "saving_for": goal,
+        "saving_for_together": shared_goal,
     })
     .to_string();
     // the lists go on in the same object

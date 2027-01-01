@@ -167,6 +167,11 @@ where
         .route("/api/gifts", get(handlers::gifts))
         .route("/api/goal", get(handlers::goal).post(handlers::set_goal))
         .route("/api/goal/remove", post(handlers::remove_goal))
+        .route("/api/goal/shared", post(handlers::set_shared_goal))
+        .route(
+            "/api/goal/shared/remove",
+            post(handlers::remove_shared_goal),
+        )
         .route(
             "/api/no-buy",
             get(handlers::no_buy).post(handlers::set_no_buy),

@@ -900,6 +900,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   await c.json("GET", "/nod/api/spent?who=me&month=2026-12", {}, 401);
   await c.json("POST", "/nod/api/requests/1/correct", { json: { actual_cents: 100 } }, 401);
   await c.json("POST", "/nod/api/requests/1/use", { json: { used: "weekly" } }, 401);
+  await c.json("POST", "/nod/api/goal/shared", { json: { title: "a couch", price_cents: 90000 } }, 401);
   await c.json("POST", "/nod/api/small-buys/1/edit", { json: { title: "Acceptance", price_cents: 100, category: "other" } }, 401);
   // what was bought without asking, or is a subscription already
   await nodPage(c, "/nod/bought?every=month", "nod bought page");

@@ -75,8 +75,8 @@ pub const TOPICS: [(&str, &str, &[&str]); 7] = [
     ("recap", "the monthly recap", &["recap"]),
     (
         "rules",
-        "rules, categories, and no-buys",
-        &["rules", "categories", "no_buy"],
+        "rules, categories, no-buys, and your shared goal",
+        &["rules", "categories", "no_buy", "goal"],
     ),
 ];
 

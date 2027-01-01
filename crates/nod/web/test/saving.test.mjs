@@ -1,5 +1,5 @@
-// Returning a purchase in time (NOD-61), saving for something (NOD-62), and
-// finding what was asked for (NOD-63).
+// Returning a purchase in time (NOD-61), saving for something, alone (NOD-62)
+// and together (NOD-98), and finding what was asked for (NOD-63).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { D, H, at, boot, fakePush, flush, home, req, theirs } from "../helpers.mjs";
@@ -94,6 +94,11 @@ test("a server a deploy hasn't reached yet has no return days or goals", async (
   const h = await boot();
   t.after(h.stop);
   assert.doesNotMatch(h.text(), /Saving for/);
+  const g = await boot({ path: "/nod/goal", routes: { "GET /nod/api/goal": [200, { goal: null }] } });
+  t.after(g.stop);
+  assert.equal(g.qa("#view form").length, 1, "no shared one to set");
+  assert.match(g.text(), /^back Saving for something Just you Alex doesn't see it .*nod only adds it up/);
+  assert.doesNotMatch(g.text(), /both/);
 });
 
 test("keeping it? is answered from home, the soonest first", async (t) => {
@@ -154,6 +159,15 @@ test("a goal is set, shown on home, and removed", async (t) => {
   assert.equal(p.toast(), "Saving for A weekend away.");
   assert.match(p.text(), /counts toward it, since Dec 7\. Saving for A weekend away \$225 of \$900/);
   assert.equal(p.q('[name="price"]').value, "900");
+  // the form is folded away until it's to be changed
+  assert.equal(p.q("#view form").hidden, true);
+  assert.equal(p.doc.activeElement, p.button("change it"));
+  await p.click("change it");
+  assert.equal(p.q("#view form").hidden, false);
+  assert.equal(p.doc.activeElement, p.q('[name="title"]'));
+  assert.equal(p.button("change it").getAttribute("aria-expanded"), "true");
+  await p.click("change it");
+  assert.equal(p.q("#view form").hidden, true);
 
   await p.click("back");
   await p.wentBack();
@@ -181,6 +195,68 @@ test("a goal that isn't saved isn't lost without asking, nor removed", async (t)
   assert.equal(p.path(), "/nod/goal");
 });
 
+const COUCH = { title: "A new couch", price_cents: 140000, started: at(-2 * D), kept_cents: 61000 };
+
+test("a goal of both is set next to one's own, changed, and removed", async (t) => {
+  const d = { goal: TRIP, shared_goal: null };
+  const p = await boot({ path: "/nod/goal", routes: {
+    "GET /nod/api/home": () => [200, home(d)],
+    "GET /nod/api/goal": () => [200, d],
+    "POST /nod/api/goal/shared": (body) => {
+      d.shared_goal = { ...COUCH, ...body };
+      return [200, d];
+    },
+    "POST /nod/api/goal/shared/remove": () => {
+      d.shared_goal = null;
+      return [200, d];
+    },
+  } });
+  t.after(p.stop);
+  const together = () => p.q("#view .group:last-of-type");
+  const form = () => p.q('form[aria-label="Together"]');
+  assert.match(p.text("#view"), /Together Alex sees and can change it What either of you asks for and doesn't buy counts toward it, from the day you set it\./);
+  assert.match(p.text("#view"), /What you don't spend counts toward both\. nod only adds it up\. It doesn't set any money aside\.$/);
+  await p.submit('form[aria-label="Together"]');
+  assert.equal(p.toast(), "Say what you're both saving for.");
+  // what is typed in the other form is still there once this one is saved
+  await p.click("change it");
+  await p.type('form[aria-label="Just you"] [name="price"]', "950");
+  await p.type(form().querySelector('[name="title"]'), "A new couch");
+  await p.type(form().querySelector('[name="price"]'), "1400");
+  await p.submit('form[aria-label="Together"]');
+  assert.deepEqual(p.last("POST /nod/api/goal/shared").body, { title: "A new couch", price_cents: 140000 });
+  assert.equal(p.callsTo("POST /nod/api/goal").length, 0);
+  assert.equal(p.toast(), "Saving together for A new couch.");
+  assert.match(together().textContent, /since Dec 14\.Saving for A new couch\$610 of \$1,400/);
+  assert.equal(p.q('form[aria-label="Just you"] [name="price"]').value, "950");
+
+  await p.click("stop saving for it", together());
+  assert.equal(p.confirms.at(-1), "Stop saving for A new couch? It goes for Alex too, and what counted toward it isn't kept for the next one.");
+  assert.equal(p.toast(), "Not saving together for A new couch anymore.");
+  assert.equal(form().hidden, false);
+  assert.equal(p.callsTo("POST /nod/api/goal/remove").length, 0);
+});
+
+test("home has both goals, and what can be decided says what it puts toward the shared one", async (t) => {
+  const r = theirs();
+  const p = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ goal: TRIP, shared_goal: COUCH, decide: [r] })],
+    [`GET /nod/api/requests/${r.id}`]: [200, { ...r, shared_goal: COUCH }],
+  } });
+  t.after(p.stop);
+  assert.match(p.text(".summary"), /Saving for A weekend away \$225 of \$900 Saving together for A new couch \$610 of \$1,400/);
+  await p.click(p.q('#tabs [href="/nod/decide"]'));
+  assert.match(p.text(".toward"), /^Not buying it puts \$[\d.,]+ toward A new couch\.$/, "and nothing of one's own");
+  await p.click(p.q(".card .name a"));
+  assert.match(p.text(".toward"), /toward A new couch\.$/);
+});
+
+test("a goal of both alone is on home too", async (t) => {
+  const p = await boot({ routes: { "GET /nod/api/home": [200, home({ shared_goal: COUCH })] } });
+  t.after(p.stop);
+  assert.equal(p.text(".summary"), "Saving together for A new couch $610 of $1,400");
+});
+
 test("a goal that's reached is asked for", async (t) => {
   const p = await boot({ routes: { "GET /nod/api/home": [200, home({ goal: { ...TRIP, kept_cents: 95000 } })] } });
   t.after(p.stop);
@@ -201,11 +277,12 @@ test("an open request says what not buying it puts toward the goal", async (t) =
   assert.equal(p.toast(), "Withdrawn. $180 toward A weekend away.");
   p.stop();
   // by the year, and not for the goal itself or the partner's
-  const cases = [[req({ goal: TRIP, price_cents: 1500, every: "month" }), true], [req({ goal: TRIP, title: "Weekend away" }), false], [theirs(), false]];
+  const cases = [[req({ goal: TRIP, price_cents: 1500, every: "month" }), true], [req({ goal: TRIP, title: "Weekend away" }), false], [theirs(), false],
+    [req({ goal: TRIP, shared_goal: COUCH }), true]];
   for (const [other, says] of cases) {
     const q = await boot({ path: `/nod/r/${other.id}`, routes: { [`GET /nod/api/requests/${other.id}`]: [200, other] } });
     assert.equal(q.qa(".toward").length, says ? 1 : 0);
-    if (says) assert.match(q.text(".toward"), /\$180 toward/);
+    if (says) assert.match(q.text(".toward"), other.shared_goal ? /\$180 toward A weekend away and A new couch\.$/ : /\$180 toward/);
     q.stop();
   }
 });

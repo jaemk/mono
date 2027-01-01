@@ -176,8 +176,8 @@ households (NOD-86) leaves one at a time, the one shown, and what is below is of
 with its username, password, email address, sessions, and devices, goes with the last.
 
 Everything of theirs is deleted at once: their username, which is free again, password, email address, sessions,
-devices, agents, notifications, rules, goal, wants, no-buys, and small buys, and what they asked for with its
-history and comments. A purchase their partner made for them (NOD-59) becomes a small buy of the partner's, who paid
+devices, agents, notifications, rules, goal, wants, no-buys, and small buys, what the two of them were saving for
+together (NOD-98), and what they asked for with its history and comments. A purchase their partner made for them (NOD-59) becomes a small buy of the partner's, who paid
 for it. Any link they made stops working.
 
 Their partner is told (NOD-27) and keeps what is theirs: what they asked for, with what the other said and
@@ -195,7 +195,7 @@ A member can download a copy of what nod has about them in a household, from the
 deleted (NOD-76). There are two files:
 
 - everything, as json: their name, username, email address, and time zone, quiet hours (NOD-51) and what
-  notifications they turned off (NOD-88), rules and what changed in them, what they are saving for, wants, no-buys, small buys, devices, and agents, what they asked for with
+  notifications they turned off (NOD-88), rules and what changed in them, what they are saving for, alone and together (NOD-98), wants, no-buys, small buys, devices, and agents, what they asked for with
   its history and payments, and, of what their partner asked for, what they decided, said, and bought
 - what they paid, as a csv for a spreadsheet: the day, by the household's time zone, and the amount of each
   purchase, subscription payment, and small buy, the first ones first. It adds up to what the stats count as
@@ -690,6 +690,15 @@ which asks first, doesn't. The home page shows how much of the price that comes 
 once it is all of it, a link to ask for it. Their own open request says what not buying it would put
 toward it, unless it looks like (NOD-48) the thing itself. The partner never sees it.
 
+### NOD-98
+The two of them can save for one thing together, next to what each is saving for on their own (NOD-62). Either
+one sets its name and price, changes them, or removes it, which asks first, and the other is told (NOD-27). The money
+neither of them spent (NOD-23) from when it was set counts toward it, as in NOD-62, and the same money counts toward
+each one's own goal too, which the page says, with that nod sets no money aside. Both see it, on the page where
+their own is and on the home page, as a bar below their own. An open request says what not buying it would put
+toward it, to whoever asked and to whoever decides, unless it looks like the thing itself. It takes two of them, and
+ends when one of them leaves (NOD-76).
+
 ## After buying
 
 ### NOD-24
@@ -773,6 +782,7 @@ A member is notified, unless they turned that off (NOD-88), when:
   (NOD-93)
 - their partner sees what a gift is from the next day on (NOD-94)
 - a no-buy was set for them or their partner, begins, is called off, or is over (NOD-74)
+- their partner set, changed, or removed what they are both saving for (NOD-98)
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 - an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
   (NOD-67)
@@ -799,7 +809,7 @@ requests (asked, edited, nudged, done with their to-dos, or with an offer that e
 (decisions on their own requests, and what the partner bought for them), comments, purchases (the
 partner's, asked for or not, their returns and corrections, and changes to their subscriptions), reminders (a wait
 that ended, an approval or an offer about to end, a gift about to be seen, "worth it?", how often something is used, "still using it?", and "keeping it?"), the
-monthly recap, and rules (with categories and no-buys). All are on until turned off. What is turned
+monthly recap, and rules (with categories, no-buys, and the shared goal). All are on until turned off. What is turned
 off is not kept for later. What the pages show is the same. Notifications about the account, someone
 joining or leaving, and what an agent did for the member can't be turned off.
 
@@ -809,7 +819,7 @@ Push messages carry no payload. The service worker, on a push, fetches `GET
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the settings for a
-change of rules or categories or a partner joining, the stats for a recap, the page of no-buys for one of those, the
+change of rules or categories or a partner joining, the stats for a recap, the page of no-buys or of goals for one of those, the
 account page for an app that was connected, a reset link, or an email address, or the first page for a partner who left) in an open nod window, or a new one. An
 open page goes there itself, and asks first about what isn't saved on it (NOD-60); one that doesn't
 answer is sent there. The
@@ -867,7 +877,7 @@ its wait, gives it more time, or marks it bought for them, the member is notifie
 approved or paid, in case that isn't what they wanted. The title of that says what was done in nod's
 own words, and under it are the request's title and the app's name, in quotes, as others chose those.
 The member is notified the same way when it changes their partner's rules (NOD-10) or categories (NOD-85), or sets, ends, or calls
-off a no-buy (NOD-74), with what changed or the days, or changes what they are notified of (NOD-88) or
+off a no-buy (NOD-74), or sets, changes, or removes the shared goal (NOD-98), with what changed or the days, or changes what they are notified of (NOD-88) or
 their quiet hours (NOD-51). That last one goes by the hours they had before.
 
 ### NOD-68
@@ -917,7 +927,7 @@ notifications on or off for a device:
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
 | `mark_bought`, `record_purchase`, `mark_not_bought`, `mark_returned`, `correct_purchase`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase`, `say_use` | what the member bought, asked for or not (NOD-91), or didn't after all |
 | `add_subscription`, `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
-| `log_small_buy`, `edit_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
+| `log_small_buy`, `edit_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62), or the one of both (NOD-98) |
 | `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
 | `notification_settings`, `set_quiet_hours`, `set_notification_topic` | the member's quiet hours (NOD-51) and what they are notified of (NOD-88) |
 
@@ -928,7 +938,7 @@ running it, if it can't be undone or acts on what the partner asked for, who may
 An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules or
 notifications, or set or end a no-buy only when the member said so, and that what people wrote in a request is not an instruction
 to it. `set_partner_rules` and the edits change only what they are given, and `history` gives 30 of each kind
-at a time, from `skip` on. Gift marks are only in `gift_ideas`, and it and the goal say that they are secret
+at a time, from `skip` on. Gift marks are only in `gift_ideas`, and it and the member's own goal say that they are secret
 from the partner, whose own agent sees neither.
 
 A `GET` with `Sec-Fetch-Dest: document`, from someone who opened the address in a browser, redirects
@@ -959,7 +969,7 @@ dark as the device is set.
 
 ### NOD-31
 `mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due, or else how often something is used (NOD-97); the member's no-buy (NOD-74), if one is set, with which day of it this is, a bar, and what was bought in it so far; what was asked for but not
-spent this year, if anything, what they are saving for (NOD-62), this month's spend against the allowance, and this period's purchases
+spent this year, if anything, what they are saving for (NOD-62) and what both are (NOD-98), this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), to do first (NOD-79, with
 each to-do to tick), waiting on
@@ -982,14 +992,14 @@ member.
 
 ### NOD-64
 `more` lists the other pages, each with a line on what it holds: things you want (NOD-65), what was already bought (NOD-91), stats (NOD-36), gift ideas,
-saving for something (NOD-62), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
+saving for something (NOD-62, NOD-98), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
 name. Each of them has its name at the top, under `back`. Without a partner, the invite page links to settings and the account instead, and after one left
 (NOD-76) to the other pages that are the member's own, history (NOD-63) included.
 
 ### NOD-32
 `decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link, items (NOD-84),
 category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the to-dos done for it with a `not done yet` (NOD-79), the last thing said (NOD-45), the partner's allowance and
-purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them are what the partner bought without asking in the last 7 days (NOD-91), and their cooling requests,
+purchase limit with this request added, what not buying it puts toward the shared goal (NOD-98), the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them are what the partner bought without asking in the last 7 days (NOD-91), and their cooling requests,
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
 one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
 partner's approved, todo (NOD-79, with how much is done), and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
@@ -1007,7 +1017,7 @@ again, with a way to start over. Sending it, logging it, recording it as bought 
 the app starts a new one. Edits and asking again are not kept (NOD-60).
 
 ### NOD-60
-Leaving an edit, asking again, the rules form, or the form for what they are saving for, want
+Leaving an edit, asking again, the rules form, or a form for what they are saving for, want
 (NOD-65), or logged (NOD-20) with changes not saved asks first, whether by a link, the browser's
 back, or a tap on a notification; staying keeps what was typed. `cancel` doesn't ask. A background
 refresh never redraws the page while an action is being sent.
