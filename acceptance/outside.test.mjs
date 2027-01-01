@@ -79,27 +79,29 @@ const locate = (page, { position, code, allowed = false, after = 10 }) =>
   );
 
 /**
- * Keep the page to its own site: what it asks of others (Google Fonts) is answered with nothing, so
- * that a slow or missing connection to them can't change how long a page takes to load.
+ * Keep the page to its own site: what it asks of others is answered with nothing. `answer` can give
+ * the answer to a request of its path instead of the site.
  */
-async function ownSiteOnly(page) {
+async function ownSiteOnly(page, answer) {
   const own = new URL(base).host;
   await page.setRequestInterception(true);
   page.on("request", (request) => {
     if (request.isInterceptResolutionHandled()) return;
     const url = request.url();
     const other = /^https?:/.test(url) && new URL(url).host !== own;
+    const answered = answer?.(new URL(url).pathname);
     if (other) request.abort("blockedbyclient");
+    else if (answered) request.respond(answered);
     else request.continue();
   });
 }
 
-/** Open the page in a browser of its own; see `locate`. */
-async function open(t, where) {
+/** Open the page in a browser of its own; see `locate` and `ownSiteOnly`. */
+async function open(t, where, answer) {
   const context = await browser.createBrowserContext();
   t.after(() => context.close());
   const page = await context.newPage();
-  await ownSiteOnly(page);
+  await ownSiteOnly(page, answer);
   await page.setViewport(PHONE);
   await locate(page, where);
   await page.goto(`${base}/`, { waitUntil: "load" });
@@ -1182,6 +1184,84 @@ test("outside says when there is no radar", async (t) => {
   await radar(page, "^Radar at");
   assert.match(await page.$eval("#radar .trouble", (p) => p.textContent), /couldn't be loaded/);
   assert.equal(await controls(), true);
+});
+
+// OUT-12
+test("outside shows a radar picture with a part missing, and goes on playing", async (t) => {
+  const at = (minutes) => new Date(Date.now() + minutes * 60 * 1000).toISOString();
+  const frames = [-30, -15, 0].map((m, i) => ({ time: at(m), forecast: false, tiles: `/outside/radar/seen-${i}` }));
+  // one pixel, which the page stretches over the tile
+  const rain = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPgbuH7DwAC2AGdx8MCQgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let gone = (x) => x === "18";
+  const asked = [];
+  const page = await open(t, {}, (path) => {
+    if (path === "/outside/radar") return { contentType: "application/json", body: JSON.stringify({ frames }) };
+    const tile = /^\/outside\/radar\/seen-(\d)\/6\/(\d+)\//.exec(path);
+    if (!tile) return null;
+    asked.push(tile[1]);
+    return gone(tile[2]) ? { status: 502 } : { contentType: "image/png", body: rain };
+  });
+  await toRadar(page);
+  await radar(page, "^Radar at");
+  const trouble = () => page.$eval("#radar .trouble", (p) => p.textContent);
+  assert.match(await trouble(), /^Part of this picture is missing/);
+  /** How much of the map's left and right edge is the color of the rain. */
+  const wet = () =>
+    page.$eval("#radar canvas", (c) =>
+      [0, 0.9].map((from) => {
+        const { data } = c.getContext("2d").getImageData(c.width * from, 0, c.width / 10, c.height);
+        const pixels = [...new Uint32Array(data.buffer)];
+        return pixels.filter((p) => p === 0xff0e840b).length / pixels.length;
+      }),
+    );
+  const [left, right] = await wet();
+  assert.equal(left, 0);
+  assert.ok(right > 0.5, `${right} of the right edge`);
+
+  const shows = (i) => page.waitForFunction((i) => document.querySelector("#radar input").value === i, {}, String(i));
+  await page.click("#radar .play");
+  for (const i of [0, 1, 2, 0]) await shows(i);
+  assert.equal(await page.$eval("#radar .play", (b) => b.textContent), "Pause");
+  assert.equal(await trouble(), "");
+  await page.click("#radar .play");
+  assert.match(await trouble(), /^Part of this picture is missing/);
+  assert.ok(asked.length < 20, `${asked.length} tiles were asked for, also those that failed just before`);
+
+  // later it is asked for again
+  gone = () => false;
+  await wait(10500);
+  await slideTo(page, 2);
+  await page.waitForFunction(() => !document.querySelector("#radar .trouble").textContent);
+  assert.ok((await wet())[0] > 0.5);
+});
+
+// OUT-13
+test("outside stays in place while it loads", async (t) => {
+  const page = await open(t, { code: 1 });
+  const asked = [];
+  page.on("request", (r) => asked.push(r.url()));
+  await page.evaluateOnNewDocument(() => {
+    window.moved = 0;
+    new PerformanceObserver((list) => {
+      for (const shift of list.getEntries()) window.moved += shift.value;
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  await page.reload({ waitUntil: "networkidle0" });
+  await toRadar(page);
+  await radar(page, "^Radar at");
+  const moved = await page.evaluate(() => window.moved);
+  assert.ok(moved < 0.02, `moved by ${moved}`);
+  assert.deepEqual(asked.filter((url) => !url.startsWith(base) && !url.startsWith("data:")), [], "only this site is asked");
+  assert.ok(await page.evaluate(() => document.fonts.check('500 15px "Barlow Condensed"')));
+
+  // without scripts there is neither a button nor a radar that can't be used
+  await page.setJavaScriptEnabled(false);
+  await page.reload({ waitUntil: "load" });
+  const boxes = await Promise.all(["#locate", "#radar"].map(async (part) => (await page.$(part)).boundingBox()));
+  assert.deepEqual(boxes, [null, null]);
 });
 
 test("outside loads again when it is installed and come back to after an hour", async (t) => {
