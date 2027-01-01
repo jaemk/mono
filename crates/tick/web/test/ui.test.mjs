@@ -3,7 +3,7 @@
 // files, folding settings, keys, and the status live region.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakeAudio, settle, texts, sets, tick, D } from "../helpers.mjs";
+import { boot, fakeAudio, settle, texts, sets, tick, unbooted, D } from "../helpers.mjs";
 
 /** A screen wake lock whose requests resolve, or reject with `deny`. */
 function fakeWakeLock(win, { deny, hold } = {}) {
@@ -522,6 +522,13 @@ test("settings fold away on a narrow screen and open on a wide one (TICK-33)", (
   assert.equal(p.$("settings-box").open, true);
   // no matchMedia: left open
   assert.equal(boot().$("settings-box").open, true);
+});
+
+test("the settings are folded on a phone before app.js is there (TICK-33)", () => {
+  const open = (media) => unbooted(media).getElementById("settings-box").open;
+  assert.equal(open((q) => q === "(max-width: 640px)"), false);
+  assert.equal(open(() => false), true);
+  assert.equal(open(), true);
 });
 
 test("keys start and stop the mic and record (TICK-34)", async () => {

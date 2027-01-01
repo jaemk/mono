@@ -96,6 +96,10 @@
         </div>
       </div>
       </details>
+      <script>
+        // before the first paint, so that nothing moves when app.js has loaded (TICK-33)
+        if (window.matchMedia && matchMedia("(max-width: 640px)").matches) document.getElementById("settings-box").open = false;
+      </script>
     </section>
 
     <p id="error" class="error" role="alert" hidden></p>

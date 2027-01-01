@@ -37,7 +37,7 @@
       <div class="place" id="place" aria-hidden="true"></div>
       <ul class="key" id="key" aria-label="The lines">
         <li class="treble" id="key-treble">Bell 1, the treble</li>
-        <li class="followed" id="key-followed"></li>
+        <li class="followed" id="key-followed">Bell 2, followed</li>
       </ul>
       <canvas id="lines" aria-hidden="true"></canvas>
       <p class="year" id="year" hidden></p>
@@ -67,14 +67,15 @@
           </div>
         </div>
         <label class="field speed">
-          <span>Speed <output id="speed-out"></output></span>
+          <span>Speed <output id="speed-out">3.9 s for two rows</output></span>
           <input type="range" id="speed" min="3" max="8" step="0.1" value="3.9">
         </label>
         <div class="field follow" role="radiogroup" aria-labelledby="follow-label">
           <span id="follow-label">Follow a bell</span>
-          <div class="plates" id="follow"></div>
+          <!-- as app.js makes them for the defaults, so that nothing moves when it has loaded (BELLS-27) -->
+          <div class="plates" id="follow"><label><input type="radio" name="follow" value="1" aria-label="Bell 1, the treble"><span>1</span></label><label><input type="radio" name="follow" value="2" aria-label="Bell 2" checked><span>2</span></label><label><input type="radio" name="follow" value="3" aria-label="Bell 3"><span>3</span></label><label><input type="radio" name="follow" value="4" aria-label="Bell 4"><span>4</span></label><label><input type="radio" name="follow" value="5" aria-label="Bell 5"><span>5</span></label><label><input type="radio" name="follow" value="6" aria-label="Bell 6, the tenor"><span>6</span></label></div>
         </div>
-        <label class="switch"><input type="checkbox" id="hand"><span id="hand-text">Ring this bell yourself</span></label>
+        <label class="switch"><input type="checkbox" id="hand"><span id="hand-text">Ring bell 2 yourself</span></label>
         <button type="button" class="sound" id="sound" aria-pressed="true" aria-label="Sound" title="Turn the sound off">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path class="horn" d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path class="waves" d="M15 9a4.200 4.200 0 0 1 0 6M17.500 6.500a7.800 7.800 0 0 1 0 11"/><path class="cross" d="M15.500 9.500l5 5M20.500 9.500l-5 5"/></svg>
         </button>

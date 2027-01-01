@@ -42,6 +42,14 @@ export const texts = (ctx) => frameCalls(ctx).filter((c) => c[0] === "fillText")
 export const callsOf = (ctx, name) => frameCalls(ctx).filter((c) => c[0] === name);
 export const sets = (ctx, prop) => frameCalls(ctx).filter((c) => c[0] === "set" && c[1] === prop).map((c) => c[2]);
 
+/** The document of the page before `app.js` runs, with only the scripts that the page itself holds. */
+export function unbooted(media) {
+  const beforeParse = (win) => {
+    if (media) win.matchMedia = (q) => ({ matches: media(q) });
+  };
+  return new JSDOM(html, { url: "https://example.test/tick", runScripts: "dangerously", beforeParse }).window.document;
+}
+
 /**
  * Boot the page. `storage` seeds localStorage (a string, or "throw" for a
  * storage that throws), `canvas: false` makes getContext return null, and

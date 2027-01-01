@@ -288,6 +288,8 @@ to the browser.
 ### TICK-33
 The settings sit in a section that, below 640px wide, folds under a `settings` toggle and
 starts folded. Growing past 640px opens it (not in full screen mode, where they stay folded).
+A script in the page folds it before the first paint, so that what is below doesn't move up when
+`app.js` has loaded.
 The buttons are grouped as `live` (the run button and full screen) and `offline` (record,
 analyze file, save); simulate is in the settings (TICK-5).
 
