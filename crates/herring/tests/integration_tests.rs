@@ -307,6 +307,53 @@ async fn each_year_has_its_own_rows_in_order() {
 }
 
 #[tokio::test]
+async fn a_page_that_has_some_rows_asks_for_the_later_ones() {
+    let (server, state, _) = site().await;
+    sqlx::query(
+        "INSERT INTO hours (starts, temp_at, temp)
+         SELECT at, at, extract(hour FROM at AT TIME ZONE 'UTC')
+         FROM generate_series('2027-02-01T00:00:00Z'::timestamptz, '2027-02-01T05:00:00Z', '1 hour') at",
+    )
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let hour = |time: &str| time.parse::<Timestamp>().unwrap().as_second() / 3600;
+    let later = |after: i64| {
+        let server = &server;
+        async move {
+            let response = server.get(&format!("/api/hours/2027?after={after}")).await;
+            response.assert_status_ok();
+            response.json::<Value>()
+        }
+    };
+    let third = hour("2027-02-01T03:00:00Z");
+    let body = later(third).await;
+    let row = |hour: i64, temp: f64| json!([hour, temp, null, null, null, null, null]);
+    assert_eq!(
+        body["hours"],
+        json!([row(third + 1, 4.0), row(third + 2, 5.0)])
+    );
+    assert_eq!(body["latest"]["temp"], (third + 2) * 3600);
+    // All of them, and none.
+    assert_eq!(
+        later(hour("2026-12-31T00:00:00Z")).await,
+        hours_of(&server, 2027).await
+    );
+    assert_eq!(
+        later(third + 2).await,
+        json!({ "hours": [], "latest": { "temp": null, "flow": null, "weather": null } })
+    );
+    assert_eq!(later(i64::from(u32::MAX)).await["hours"], json!([]));
+    for after in ["-1", "x", "", "4294967296"] {
+        let response = server.get(&format!("/api/hours/2027?after={after}")).await;
+        response.assert_status_bad_request();
+        assert_eq!(response.header("cache-control"), "no-store", "{after}");
+        let body: Value = response.json();
+        assert!(body["error"].as_str().unwrap().contains("after"), "{after}");
+    }
+}
+
+#[tokio::test]
 async fn years_that_cannot_have_rows_are_refused() {
     let (server, _, _) = site().await;
     for year in ["2025", "0", "10000", "-1", "abc", "2026.5"] {

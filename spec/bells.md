@@ -201,6 +201,10 @@ when to pull. The page works from 320 px wide, by
 keyboard, and with a screen reader: what is being rung, the calls, and the results are text.
 Rows are not read out.
 
+### BELLS-26
+The picture is drawn at the screen's rate while bells ring and for 6 s after something changed, so
+that the bells come to rest. After that it is drawn twice a second, as nothing in it moves.
+
 ## Ringing a bell yourself
 
 ### BELLS-18

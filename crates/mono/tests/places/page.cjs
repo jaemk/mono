@@ -268,6 +268,8 @@ test("nothing is cut off on a phone, and what can be pressed is large enough", a
       }
       const cut = await page.locator("pre.wrap").evaluateAll((all) => all.map((p) => p.scrollWidth - p.clientWidth));
       assert.deepEqual(cut, [0, 0, 0], "the addresses are whole");
+      const unreachable = await page.locator("pre").evaluateAll((all) => all.filter((p) => p.scrollWidth > p.clientWidth && p.tabIndex < 0).map((p) => p.textContent));
+      assert.deepEqual(unreachable, [], "the keys reach what has to be scrolled");
       const heights = await page.locator(".examples button, #list button, #copy").evaluateAll((all) => all.map((b) => b.getBoundingClientRect().height));
       assert.ok(heights.every((h) => h >= 40), `${heights}`);
       await page.setViewportSize(PHONE);
@@ -282,6 +284,7 @@ test("without scripts the documentation is there, and the form still searches", 
   await visit(
     async (page, asked) => {
       assert.equal(await page.locator("h2").count(), 6);
+      assert.equal(await page.locator("pre", { hasText: "curl" }).innerText(), "curl 'https://kominick.com/places?q=Newport,+RI&limit=1'");
       await page.locator("#q").fill("02813");
       await page.locator("#q").press("Enter");
       await page.waitForURL("**/places?q=02813");

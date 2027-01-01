@@ -586,6 +586,58 @@ async fn many_drops_at_once_from_one_visitor_are_3_bottles() {
     assert_eq!(done.iter().filter(|ok| **ok).count(), 3);
 }
 
+/// More drops at once than the pool has connections: one that has its turn must not wait for a
+/// connection that the others keep while they wait for theirs.
+#[tokio::test]
+async fn many_visitors_can_drop_a_bottle_at_once() {
+    let site = site().await;
+    let (lat, lon) = open_sea();
+    let began = std::time::Instant::now();
+    let drops = (0..20).map(|i| {
+        let state = site.a.clone();
+        tokio::spawn(async move {
+            let new = drift::drops::New {
+                lat: Some(lat),
+                lon: Some(lon),
+                glass: "blue".into(),
+                name: "Quiet Heron".into(),
+            };
+            let dropped = state.drop_bottle(&new, &format!("10.0.0.{i}")).await;
+            dropped.map_err(|problem| problem.message)
+        })
+    });
+    for (i, dropped) in futures_collect(drops).await.into_iter().enumerate() {
+        assert!(dropped.is_ok(), "visitor {i}: {dropped:?}");
+    }
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn a_database_that_fails_is_not_shown_as_a_limit() {
+    let site = site().await;
+    let (lat, lon) = open_sea();
+    sqlx::query("ALTER TABLE drops RENAME TO lost")
+        .execute(&site.a.db)
+        .await
+        .unwrap();
+    let drop = site.drop_at(lat, lon, "9.9.9.9").await;
+    let preview = site
+        .server
+        .get(&format!("/api/preview?lat={lat}&lon={lon}"))
+        .await;
+    sqlx::query("ALTER TABLE lost RENAME TO drops")
+        .execute(&site.a.db)
+        .await
+        .unwrap();
+    for answer in [drop, preview] {
+        answer.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(answer.json::<Value>()["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Something went wrong."));
+    }
+}
+
 #[tokio::test]
 async fn a_bottle_is_not_dropped_on_land_or_near_it_and_a_place_is_suggested() {
     let site = site().await;

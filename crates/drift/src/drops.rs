@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::PgExecutor;
 use std::sync::OnceLock;
 
 /// Bottles that a visitor may drop in a day, bottles at sea in all, and previews in an hour.
@@ -82,21 +83,35 @@ pub struct New {
     pub name: String,
 }
 
+fn wrong(e: sqlx::Error) -> Problem {
+    tracing::error!("drift could not look at or drop a bottle: {e}");
+    bad(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Something went wrong. Try again in a moment.",
+    )
+}
+
 impl Resources {
     /// Who a visitor is, for the limits: a hash of the address (of its /64 for IPv6) and a salt that
     /// only the database knows. What is kept under it is deleted after a day.
-    pub async fn visitor(&self, ip: &str) -> Vec<u8> {
+    async fn visitor(&self, ip: &str) -> Result<Vec<u8>, Problem> {
         let salt: String = sqlx::query_scalar("SELECT value FROM salt")
             .fetch_one(&self.db)
             .await
-            .unwrap_or_default();
+            .map_err(wrong)?;
         let mut context = digest::Context::new(&digest::SHA256);
         context.update(salt.as_bytes());
         context.update(common::auth::limit_key(ip).as_bytes());
-        context.finish().as_ref().to_vec()
+        Ok(context.finish().as_ref().to_vec())
     }
 
-    async fn count(&self, visitor: &[u8], kind: &str, secs: i64) -> i64 {
+    async fn count(
+        &self,
+        db: impl PgExecutor<'_>,
+        visitor: &[u8],
+        kind: &str,
+        secs: i64,
+    ) -> Result<i64, Problem> {
         sqlx::query_scalar(
             "SELECT count(*) FROM drops WHERE visitor = $1 AND kind = $2
                 AND at > to_timestamp($3::bigint)",
@@ -104,20 +119,27 @@ impl Resources {
         .bind(visitor)
         .bind(kind)
         .bind(self.now().as_second() - secs)
-        .fetch_one(&self.db)
+        .fetch_one(db)
         .await
-        .unwrap_or(i64::MAX)
+        .map_err(wrong)
     }
 
-    async fn record(&self, visitor: &[u8], kind: &str) {
-        let _ = sqlx::query(
+    async fn record(
+        &self,
+        db: impl PgExecutor<'_>,
+        visitor: &[u8],
+        kind: &str,
+    ) -> Result<(), Problem> {
+        sqlx::query(
             "INSERT INTO drops (visitor, kind, at) VALUES ($1, $2, to_timestamp($3::bigint))",
         )
         .bind(visitor)
         .bind(kind)
         .bind(self.now().as_second())
-        .execute(&self.db)
-        .await;
+        .execute(db)
+        .await
+        .map_err(wrong)?;
+        Ok(())
     }
 
     /// The current at a place now: Ok(None) where there is none, Err where the water cannot be had.
@@ -174,9 +196,10 @@ impl Resources {
     /// sentence for the visitor. A visitor who looked at 30 places in the hour gets no more water:
     /// only the land is checked then.
     async fn fit(&self, lat: f64, lon: f64, visitor: &[u8]) -> Result<Option<Now>, Problem> {
-        let ask = self.count(visitor, "preview", 3600).await < PREVIEWS_AN_HOUR;
+        let looked = self.count(&self.db, visitor, "preview", 3600).await?;
+        let ask = looked < PREVIEWS_AN_HOUR;
         if ask {
-            self.record(visitor, "preview").await;
+            self.record(&self.db, visitor, "preview").await?;
         }
         let land = Land::bundled();
         let why = if land.is_land(lat, lon) {
@@ -206,7 +229,7 @@ impl Resources {
     }
 
     pub async fn preview(&self, lat: f64, lon: f64, ip: &str) -> Result<Value, Problem> {
-        let visitor = self.visitor(ip).await;
+        let visitor = self.visitor(ip).await?;
         let now = self.fit(lat, lon, &visitor).await?;
         let current = now.map(|n| json!({"u": n.u / 1000.0, "v": n.v / 1000.0}));
         Ok(json!({"lat": lat, "lon": lon, "current": current}))
@@ -221,16 +244,9 @@ impl Resources {
                 "Choose a glass and a name from the lists.",
             ));
         }
-        let wrong = |e: sqlx::Error| {
-            tracing::error!("drift could not drop a bottle: {e}");
-            bad(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong. Try again in a moment.",
-            )
-        };
-        let visitor = self.visitor(ip).await;
+        let visitor = self.visitor(ip).await?;
         // looked at before the place, which can cost a call, and again when nobody else drops one
-        self.may_drop(&visitor).await?;
+        self.may_drop(&self.db, &visitor).await?;
         self.fit(lat, lon, &visitor).await?;
         let now = self.now().as_second();
         let hour = now.div_euclid(3600);
@@ -242,11 +258,11 @@ impl Resources {
             .execute(&mut *tx)
             .await
             .map_err(wrong)?;
-        self.may_drop(&visitor).await?;
+        self.may_drop(&mut *tx, &visitor).await?;
         let at_sea: i64 = sqlx::query_scalar("SELECT count(*) FROM bottles WHERE state = 'sea'")
             .fetch_one(&mut *tx)
             .await
-            .unwrap_or(i64::MAX);
+            .map_err(wrong)?;
         if at_sea >= AT_SEA {
             return Err(bad(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -281,21 +297,14 @@ impl Resources {
         .execute(&mut *tx)
         .await
         .map_err(wrong)?;
-        sqlx::query(
-            "INSERT INTO drops (visitor, kind, at) VALUES ($1, 'drop', to_timestamp($2::bigint))",
-        )
-        .bind(&visitor)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(wrong)?;
+        self.record(&mut *tx, &visitor, "drop").await?;
         tx.commit().await.map_err(wrong)?;
         *self.sea.lock().unwrap() = None;
         Ok(json!({"id": id}))
     }
 
-    async fn may_drop(&self, visitor: &[u8]) -> Result<(), Problem> {
-        if self.count(visitor, "drop", 86_400).await >= DROPS_A_DAY {
+    async fn may_drop(&self, db: impl PgExecutor<'_>, visitor: &[u8]) -> Result<(), Problem> {
+        if self.count(db, visitor, "drop", 86_400).await? >= DROPS_A_DAY {
             return Err(bad(
                 StatusCode::TOO_MANY_REQUESTS,
                 "You can drop 3 bottles a day. Come back tomorrow for more.",

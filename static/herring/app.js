@@ -71,8 +71,8 @@ const known = {
   notBefore: 0,
 };
 
-async function getJson(path) {
-  const response = await fetch(path, { cache: "no-cache", signal: AbortSignal.timeout(REQUEST_LIMIT) });
+async function getJson(path, cache = "default") {
+  const response = await fetch(path, { cache, signal: AbortSignal.timeout(REQUEST_LIMIT) });
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response.json();
 }
@@ -93,6 +93,15 @@ function knownUntil() {
   return known.hours?.last == null ? 0 : (known.hours.last + 1) * HOUR;
 }
 
+/** The path of a year's rows: all of them, or those after the last one the page has, as a row never changes. */
+function hoursPath(year) {
+  const end = utcYearStart(year + 1) / HOUR;
+  let last = utcYearStart(year) / HOUR - 1;
+  const none = last;
+  for (const hour of known.rows.keys()) if (hour > last && hour < end) last = hour;
+  return `api/hours/${year}${last > none ? `?after=${last}` : ""}`;
+}
+
 /** Asks the server for the hours of the years. What it had stays when there is no answer. */
 async function loadHours() {
   const asked = now();
@@ -102,7 +111,7 @@ async function loadHours() {
   const answers = await Promise.all(
     years.map(async (year) => {
       try {
-        const answer = await getJson(`api/hours/${year}`);
+        const answer = await getJson(hoursPath(year));
         if (!Array.isArray(answer?.hours)) throw new Error("no hours");
         return { year, answer };
       } catch {
@@ -129,7 +138,7 @@ async function loadHours() {
 }
 
 async function load() {
-  known.file = await getJson("days.json");
+  known.file = await getJson("days.json", "no-cache");
   known.inputs = makeInputs(known.file);
   await loadHours();
 }
@@ -432,8 +441,9 @@ const hourInput = $("hour");
 let yearChart;
 let countChart;
 
-function buildYears() {
-  const nowYear = localParts(now()).y;
+/** The years to choose from, built again when a year begins while the page is open. */
+function buildYears(nowYear) {
+  if (yearSelect.options[0]?.value === String(nowYear)) return;
   yearSelect.replaceChildren();
   for (let y = nowYear; y >= 2018; y--) {
     const { kind } = yearCount(y);
@@ -474,11 +484,13 @@ function yearData(year, shownDay) {
 
 function syncControls(st) {
   const { p } = st;
+  const nowYear = localParts(now()).y;
+  buildYears(nowYear);
   yearSelect.value = String(p.y);
   hourInput.value = String(p.h);
   $("hour-text").textContent = clock(p.h);
   yearChart.update(yearData(p.y, st.day));
-  countChart.update(p.y);
+  countChart.update(p.y, nowYear);
   // Now shows only while another time is shown.
   $("go-now").hidden = st.present;
   if (!playing) $("play").textContent = playText(st);
@@ -640,9 +652,10 @@ function closeBoard() {
 // ---------------------------------------------------------------------------
 
 function wire() {
-  buildYears();
+  const nowYear = localParts(now()).y;
+  buildYears(nowYear);
   yearChart = createYearChart($("year-chart"), { onPick: pickDay });
-  countChart = createCountChart($("count-chart"), { last: localParts(now()).y, onPick: pickYear });
+  countChart = createCountChart($("count-chart"), { last: nowYear, onPick: pickYear });
   $("go-now").addEventListener("click", setNow);
   $("play").addEventListener("click", play);
   yearSelect.addEventListener("change", () => pickYear(Number(yearSelect.value)));
@@ -684,6 +697,12 @@ function refresh(force) {
   render();
 }
 
+/** The arrow keys move the picture where it is wider than the window. */
+function reachStage() {
+  const stage = $("stage");
+  stage.tabIndex = stage.scrollWidth > stage.clientWidth ? 0 : -1;
+}
+
 function scrollToLadder() {
   const stage = $("stage");
   const scale = canvas.getBoundingClientRect().height / H;
@@ -703,7 +722,11 @@ async function start() {
   readHash();
   render();
   scrollToLadder();
-  window.addEventListener("resize", () => refresh(false));
+  reachStage();
+  window.addEventListener("resize", () => {
+    reachStage();
+    refresh(false);
+  });
   if (reduced) setInterval(render, 5000);
   else {
     const frame = () => {

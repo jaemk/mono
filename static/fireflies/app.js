@@ -27,8 +27,7 @@ function clock() {
   }
   return Date.now();
 }
-const nowMs = clock();
-const year = dateInRhodeIsland(new Date(nowMs)).y;
+const year = dateInRhodeIsland(new Date(clock())).y;
 
 const storage = (() => {
   try {
@@ -586,7 +585,7 @@ $("later").addEventListener("click", () => {
 
 $("tonight").addEventListener("click", async () => {
   $("tonight-note").textContent = "Asking tidepool.";
-  const info = await tonight(new Date(nowMs), (url) =>
+  const info = await tonight(new Date(clock()), (url) =>
     fetch(url).then((r) => {
       if (!r.ok) throw new Error(String(r.status));
       return r.json();

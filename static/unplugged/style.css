@@ -153,6 +153,12 @@ footer {
   z-index: 1;
 }
 
+/* Shown once the script has filled it, so that nothing moves while the page loads (UNPLUGGED-23). */
+
+body:not(.ready, .stopped) :is(.app, footer) {
+  visibility: hidden;
+}
+
 /* The top of the page and the plug. */
 
 .top {

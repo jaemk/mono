@@ -31,6 +31,11 @@ body {
   border-bottom: 1px solid var(--edge);
 }
 
+.bar h1 {
+  margin: 0;
+  font: inherit;
+}
+
 .brand {
   color: var(--phosphor);
   font: 700 22px var(--mono);
@@ -380,7 +385,6 @@ canvas.pointable {
   text-transform: none;
   letter-spacing: 0;
   margin-left: 6px;
-  opacity: 0.8;
 }
 
 .hint i {

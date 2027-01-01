@@ -308,7 +308,7 @@ mod tests {
             found
         };
 
-        let (_, example) = page.split_once("<pre><code>{").unwrap();
+        let (_, example) = page.split_once("<code>{\n").unwrap();
         let (example, _) = example.split_once("</code>").unwrap();
         let example: Value = serde_json::from_str(&format!("{{{example}")).unwrap();
         assert_eq!(example, ask("?q=02813".to_string()).await);

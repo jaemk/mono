@@ -50,6 +50,46 @@ test("the number at sea follows the sea when it is read again", async () => {
   });
 });
 
+test("a hidden page does not ask for the sea again until it is looked at", async () => {
+  const before = (page) =>
+    page.addInitScript(() => {
+      // the timer that reads the sea again is kept for the test to fire
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = (f, ms, ...args) => (ms > 60_000 ? ((window.due = f), 0) : later(f, ms, ...args));
+    });
+  await visit(
+    desktop,
+    async (page) => {
+      const asks = () => state.asked.filter((path) => path === "/api/sea").length;
+      const look = (hidden) =>
+        page.evaluate((hidden) => {
+          Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+          document.dispatchEvent(new Event("visibilitychange"));
+        }, hidden);
+      const again = async (doing) => {
+        const asked = page.waitForResponse((r) => r.url().endsWith("/api/sea"));
+        await doing();
+        await asked;
+      };
+      assert.equal(asks(), 1);
+      await again(() => page.evaluate(() => window.due()));
+      assert.equal(asks(), 2, "a page that is looked at reads the sea again");
+      await look(true);
+      await page.evaluate(() => window.due());
+      await page.waitForTimeout(300);
+      assert.equal(asks(), 2, "a hidden page waits");
+      await again(() => look(false));
+      assert.equal(asks(), 3);
+      // and goes on from there
+      await again(() => page.evaluate(() => window.due()));
+      await look(false);
+      await page.waitForTimeout(300);
+      assert.equal(asks(), 4, "looking at it is no reason to ask by itself");
+    },
+    { before },
+  );
+});
+
 /** The boxes of what stands over the chart: [[name, { x, y, w, h }]], those that are shown. */
 const boxes = (page) =>
   page.evaluate(() => {

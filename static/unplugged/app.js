@@ -1064,4 +1064,5 @@ async function main() {
 
 main().catch((error) => {
   $("say").textContent = `The database could not start: ${error.message}`;
+  document.body.classList.add("stopped");
 });

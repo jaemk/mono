@@ -19,6 +19,7 @@ const TIMEOUT_MS = 60000;
 const RUNS = [1, 2, 3, 4, 5];
 const CORS = { "access-control-allow-origin": "*" };
 const TILES = /tile\.openstreetmap\.org|nationalmap\.gov/;
+const SEARCH = "https://nominatim.openstreetmap.org/search";
 
 let browser;
 let close;
@@ -53,6 +54,10 @@ function stub(req, { photon = "found", routes = true, tiles = false }) {
   if (url.includes("/route/v1/driving/")) {
     const coords = new URL(url).pathname.split("/driving/")[1].split(";").map((p) => p.split(",").map(Number));
     const body = { code: "Ok", routes: [{ geometry: { coordinates: coords } }], waypoints: coords.map(() => ({ distance: 1 })) };
+    return req.respond({ headers: CORS, status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  }
+  if (url.startsWith(SEARCH)) {
+    const body = [{ lat: "41.41", lon: "-71.66", display_name: "12, Coral Drive, Charlestown, Rhode Island" }];
     return req.respond({ headers: CORS, status: 200, contentType: "application/json", body: JSON.stringify(body) });
   }
   if (!tiles && TILES.test(url)) return req.respond({ status: 404, body: "" });
@@ -269,6 +274,29 @@ test("santa-run lists runs nearest first once a location is set, and marks the c
   // clearing the location restores the run-number order
   await page.click("#btnClearPin");
   assert.deepEqual(await list(), { order: RUNS, closest: [], distances: 0, card: null });
+  assert.deepEqual(errors, []);
+});
+
+test("santa-run looks up an address in southern Rhode Island, and its markers have names", async (t) => {
+  const { page, errors } = await open(t);
+  const asked = [];
+  page.on("request", (r) => {
+    if (r.url().startsWith(SEARCH)) asked.push(new URL(r.url()).searchParams);
+  });
+  for (const [typed, sent] of [
+    ["12 Coral Drive", "12 Coral Drive, Charlestown, RI"],
+    ["12 Coral Dr, Charlestown", "12 Coral Dr, Charlestown"],
+    ["12 Coral Dr RI", "12 Coral Dr RI"],
+  ]) {
+    await page.evaluate((text) => searchAddressOrStreet(text), typed);
+    assert.equal(asked.at(-1)?.get("q"), sent);
+    assert.equal(asked.at(-1).get("bounded"), "1");
+    assert.equal(asked.at(-1).get("viewbox"), "-71.9,41.6,-71.35,41.3");
+  }
+  assert.equal(await page.$eval("#resultAddressLabel", (l) => l.textContent), "12, Coral Drive");
+  const markers = await page.$$eval(".leaflet-marker-icon[role='button']", (all) => all.map((m) => m.title));
+  assert.equal(markers.length, 3, `${markers}`);
+  assert.ok(markers.every(Boolean) && markers.includes("Your location"), `${markers}`);
   assert.deepEqual(errors, []);
 });
 

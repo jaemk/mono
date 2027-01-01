@@ -64,3 +64,9 @@ and underneath the checked runs.
 ### SANTA-6
 A run's time estimate is its routed length at a parade pace of 10-12 mph (5-6 min per mile),
 with no allowance for stops.
+
+## Finding an address
+
+### SANTA-12
+A street of the runs is found on the page itself. Anything else is looked up at Nominatim, in southern
+Rhode Island only, and in Charlestown unless the text names the town or the state.

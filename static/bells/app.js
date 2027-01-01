@@ -46,6 +46,9 @@ const DRIFT = 0.25;
 const START_HIDDEN = 130;
 const START_SHOWN = 12;
 const LEAD_MS = 600;
+/** How long the page is still drawn at full rate after something changed, and how often once it rests (BELLS-26). */
+const SETTLE_MS = 6000;
+const REST_MS = 500;
 const NOTE_FALLBACK = "Enter the place notation of a method.";
 
 let state = address.parse(location.hash);
@@ -60,6 +63,8 @@ let wakeLock = null;
 let ready = null;
 let grip = null;
 let lastCall = "";
+let stirredAt = performance.now();
+let resting = 0;
 
 /* what is chosen */
 
@@ -291,6 +296,7 @@ function announce(text) {
 }
 
 function updateButtons() {
+  stir();
   const on = running();
   els.ring.textContent = on ? "Stop" : "Ring";
   els.ring.classList.toggle("on", on);
@@ -391,7 +397,7 @@ function frame() {
       lines.draw({ rows: [], marks: [], n: view.n, follow, pos: 0, place: -1, reduced });
       els.place.innerHTML = "";
     }
-    requestAnimationFrame(frame);
+    nextFrame();
     return;
   }
   let hand = null;
@@ -434,6 +440,21 @@ function frame() {
   showKey(follow, run.kind === "touch");
   setText(els["board-method"], run.label);
   setText(els["board-detail"], run.detail);
+  nextFrame();
+}
+
+/** Nothing moves while no bell rings, so the page is then drawn twice a second. */
+function nextFrame() {
+  if (running() || performance.now() - stirredAt < SETTLE_MS) requestAnimationFrame(frame);
+  else resting = setTimeout(stir, REST_MS, false);
+}
+
+/** Draws at once, and at full rate for a while if something `changed`. */
+function stir(changed = true) {
+  if (changed) stirredAt = performance.now();
+  if (!resting) return;
+  clearTimeout(resting);
+  resting = 0;
   requestAnimationFrame(frame);
 }
 
@@ -789,6 +810,7 @@ function connect() {
     // the browser lets go of the wake lock when the page is hidden
     if (!document.hidden && !wakeLock && (waiting || programme || running())) keepAwake();
   });
+  for (const type of ["input", "change", "click", "resize", "hashchange"]) window.addEventListener(type, () => stir());
   window.addEventListener("hashchange", () => {
     const next = address.parse(location.hash);
     if (address.format(next) === address.format(state)) return;

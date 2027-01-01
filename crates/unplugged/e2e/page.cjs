@@ -162,6 +162,37 @@ test("the page opens on the first puzzle and lists seven", async () => {
   });
 });
 
+/** Adds up how far things move while the page loads, as the browser measures it (0 is nothing), with a slow engine. */
+function watchMoves() {
+  window.moves = [];
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (!e.hadRecentInput) window.moves.push({ value: e.value, what: e.sources.map((s) => s.node?.id || s.node?.className || s.node?.nodeName) });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
+  const ask = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    await new Promise((done) => setTimeout(done, 400));
+    return ask(...args);
+  };
+}
+
+test("nothing moves while the page loads", async () => {
+  for (const size of [DESKTOP, PHONE]) {
+    await visit(
+      size,
+      async (page) => {
+        await page.waitForTimeout(300);
+        const moves = await page.evaluate(() => window.moves);
+        assert.ok(moves.reduce((sum, m) => sum + m.value, 0) < 0.03, `at ${size}: ${JSON.stringify(moves)}`);
+        assert.equal(await page.locator("footer").isVisible(), true);
+      },
+      "",
+      { first: watchMoves },
+    );
+  }
+});
+
 /** The button that is filled in as the one to press next. */
 const pressNext = (page) => page.locator("#controls .press:visible");
 
