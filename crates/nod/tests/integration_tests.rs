@@ -4577,10 +4577,8 @@ async fn test_what_was_bought_without_asking_is_recorded_and_told() {
     assert_eq!(said(&n), [("James bought Tent without asking", &*told)]);
     assert!(notes(&james).await.is_empty());
 
-    // it counts as any purchase does, and as asked for nowhere
-    let h = home(&james).await;
-    assert_eq!(h["buys"]["bought"], 1);
-    assert_eq!(h["mine"], json!([]));
+    // it's spent as any purchase is, and asked for nowhere
+    assert_eq!(home(&james).await["mine"], json!([]));
     let h = home(&alex).await;
     assert_eq!(titles(&h["partner_unasked"]), ["Tent"]);
     assert_eq!((&h["decide"], &h["decided"]), (&json!([]), &json!([])));
@@ -4640,6 +4638,8 @@ async fn test_what_was_bought_without_asking_is_recorded_and_told() {
         said(&notes(&alex).await),
         [("James bought Lamp without asking", "$50.")]
     );
+    // bought today, so in the year that the limit counts
+    assert_eq!(home(&james).await["buys"]["bought"], 1);
     let old = "UPDATE requests SET ended_at = now() - interval '25 hours' WHERE id = $1";
     exec(&state, old, r).await;
     let late = act(&james, r, "not-bought", json!({})).await;
@@ -5774,8 +5774,9 @@ async fn test_a_subscription_counts_each_time_it_renews() {
     assert_eq!(s["mine"]["categories"][0]["spent_cents"], 3_000);
 
     // each payment missed while the server was down is made on its own day
-    let old = "UPDATE requests SET renews_on = (now() AT TIME ZONE 'America/New_York')::date
-         - interval '70 days' WHERE id = $1";
+    let old = "UPDATE requests SET renews_on = d, renew_day = extract(day FROM d)
+         FROM (SELECT (now() AT TIME ZONE 'America/New_York')::date - 70 AS d) AS back
+         WHERE id = $1";
     exec(&state, old, r).await;
     assert_eq!(sweep(&state).await.renewed, 3);
     let next = view(&james, r).await["renews_on"]
