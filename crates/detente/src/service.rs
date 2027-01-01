@@ -201,6 +201,7 @@ pub fn router(state: State) -> Router {
         .route("/api/thread/{id}/reply", post(reply))
         .route("/api/thread/{id}/resolve", post(resolve))
         .route("/api/viewed", post(mark_viewed))
+        .route("/api/viewed/all", post(mark_all_viewed))
         .route(
             "/api/pull/{owner}/{repo}/{number}/suggestions",
             post(suggestions),
@@ -2545,6 +2546,60 @@ async fn mark_viewed(
         jar,
         done.map(|_| json!({ "viewed": marked.viewed })),
     )
+}
+
+#[derive(Deserialize)]
+struct AllViewed {
+    pull: String,
+    paths: Vec<String>,
+    viewed: bool,
+    /// The commit whose changes were listed.
+    commit: Option<String>,
+}
+
+/// The most files marked by one request.
+const MARKED_AT_ONCE: usize = 25;
+
+/// Marking several files viewed, or not (DWEB-158). Answers with those that were, and why the
+/// others were not.
+async fn mark_all_viewed(
+    AxumState(state): AxumState<State>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(marked): Json<AllViewed>,
+) -> Response {
+    let AllViewed {
+        pull,
+        paths,
+        viewed,
+        commit,
+    } = marked;
+    let some = (1..=MARKED_AT_ONCE).contains(&paths.len()) && paths.iter().all(|p| !p.is_empty());
+    if !id_ok(&pull) || !some {
+        return bad(jar, "Not files of a pull request.");
+    }
+    let token = &session.token;
+    let (done, error) = match github::mark_all(&state, token, &pull, &paths, viewed).await {
+        Ok(done) => done,
+        Err(error) => return refused(&state, jar, error),
+    };
+    // GitHub marks the files of the newest commit, whichever was listed.
+    let moved = viewed && (commit.iter()).any(|read| done.iter().any(|(_, head)| head != read));
+    let done: Vec<String> = done.into_iter().map(|(path, _)| path).collect();
+    if moved {
+        let back = github::mark_all(&state, token, &pull, &done, false).await;
+        let said = match back {
+            Ok((_, None)) => {
+                "New commits were pushed, so these were not marked. Reload to see them."
+            }
+            _ => {
+                "New commits were pushed, and some files are marked viewed as they have them. \
+                 Reload to see them."
+            }
+        };
+        return refused(&state, jar, github::Error::Held(said.into()));
+    }
+    let error = error.map(|error| told(error).2);
+    (jar, Json(json!({ "marked": done, "error": error }))).into_response()
 }
 
 #[derive(Deserialize)]

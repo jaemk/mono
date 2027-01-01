@@ -18,11 +18,52 @@ fn login_ok(login: &str) -> bool {
     !login.is_empty() && login.len() <= 100 && !login.starts_with('-') && login.chars().all(plain)
 }
 
-/// An account's GitHub path, as when only the host of its link is changed.
-async fn github_account_path(Path(login): Path<String>) -> Response {
-    match login_ok(&login) {
-        true => Redirect::to(&format!("/user/{login}")).into_response(),
-        false => StatusCode::NOT_FOUND.into_response(),
+/// Pages of GitHub's own, which no account is named.
+const GITHUBS_OWN: &[&str] = &[
+    "account",
+    "apps",
+    "codespaces",
+    "collections",
+    "contact",
+    "copilot",
+    "customer-stories",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "join",
+    "marketplace",
+    "mobile",
+    "new",
+    "organizations",
+    "orgs",
+    "pricing",
+    "projects",
+    "security",
+    "sessions",
+    "site",
+    "sponsors",
+    "stars",
+    "team",
+    "topics",
+    "trending",
+    "watching",
+];
+
+/// An account's GitHub path, as when only the host of its link is changed. The lists of one's own
+/// pull requests and issues are on the first page, or in the search with a filter (DWEB-143), and
+/// the settings are there too.
+async fn github_account_path(Path(login): Path<String>, Query(filter): Query<Filter>) -> Response {
+    let name = login.to_ascii_lowercase();
+    let sought = encoded(filter.q.trim());
+    match name.as_str() {
+        "pulls" | "issues" | "dashboard" if sought.is_empty() => Redirect::to("/").into_response(),
+        "pulls" => Redirect::to(&format!("/search?q={sought}")).into_response(),
+        "issues" => Redirect::to(&format!("/search?q={sought}&issues=true")).into_response(),
+        "settings" => Redirect::to("/#settings").into_response(),
+        own if GITHUBS_OWN.contains(&own) => StatusCode::NOT_FOUND.into_response(),
+        _ if login_ok(&login) => Redirect::to(&format!("/user/{login}")).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

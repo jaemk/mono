@@ -2359,6 +2359,7 @@ test("files a tool wrote start closed, and the steps through the files skip them
   button(bar, "Previous file").click();
   assert.equal(scrolled.at(-1), c, "from the end");
   // Marking all is of all of them.
+  given["/api/viewed/all"] = { marked: ["Cargo.lock", "b.rs", "c.rs", "dist/d.js"], error: null };
   button(view, "Mark all viewed").click();
   await settle(window);
   assert.match(view.querySelector(".files summary").textContent, /4 viewed/);
@@ -3508,9 +3509,10 @@ test("a reply goes with resolving its thread, marking all files says how far it 
   assert.deepEqual([sent.length, text.value], [count + 1, "again"]);
 
   const files = view.querySelector(".files");
+  given["/api/viewed/all"] = { marked: ["a.rs", "b.rs"], error: null };
   button(files, "Mark all viewed").click();
-  assert.match(files.querySelector("[role=status]").textContent, /^1 of 2\.\.\.$/);
   await settle(window);
+  assert.equal(files.querySelector("[role=status]").textContent, "2 files marked viewed.");
   assert.match(files.querySelector("summary").textContent, /2 viewed/);
 
   const out = await page("/pr/o/r/7#discussion_r12", { "/api/pull/o/r/7": [401, { error: "signed out" }] });
@@ -6234,16 +6236,127 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   assert.deepEqual(open(), ["false", "false", "false"]);
   button(index, "Expand all").click();
   assert.deepEqual(open(), ["true", "true", "true"]);
-  // Marking all viewed marks those that are not, one by one.
+  // Marking all viewed marks those that are not, in one request.
   index.open = true;
+  given["/api/viewed/all"] = { marked: ["a.rs", "b.rs"], error: null };
   button(index, "Mark all viewed").click();
   await settle(window);
-  await settle(window);
-  assert.deepEqual(sent.map((s) => [s.url, s.body.path, s.body.viewed]), [["/api/viewed", "a.rs", true], ["/api/viewed", "b.rs", true]]);
+  assert.deepEqual(sent.map((s) => [s.url, s.body.paths, s.body.viewed]), [["/api/viewed/all", ["a.rs", "b.rs"], true]]);
   const now = view.querySelector("details.files");
   assert.equal(now.querySelector("summary").textContent, "Files (3), 3 viewed");
   assert.ok(now.open && button(now, "Mark all viewed").disabled);
   assert.ok(c.querySelector(".ln"), "made when opened");
+});
+
+test("the files listed alone are marked viewed and stepped through, and marking them is undone", async () => {
+  const names = [...Array(30).keys()].map((n) => `src/f${n}.rs`);
+  const quiet = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
+  const given = answers(pull(quiet), [...names, "docs/a.md", "docs/b.md"].map((path) => file(path)), ["docs/a.md"]);
+  const { view, bar, window, sent, scrolled } = await page("/pr/o/r/7", given);
+  const index = view.querySelector("details.files");
+  const [input, status] = [index.querySelector("input"), index.querySelector("[role=status]")];
+  const look = (words) => {
+    input.value = words;
+    input.dispatchEvent(new window.Event("input"));
+  };
+  const answer = (marked, error = null) => { given["/api/viewed/all"] = { marked, error }; };
+  const press = async (name) => {
+    button(index, name).click();
+    await settle(window);
+  };
+  assert.equal(button(index, "Undo").hidden, true);
+  look("docs/");
+  assert.equal(index.querySelectorAll(".to").length, 2);
+  assert.match(bar.textContent, /Files 1/);
+  // j and k go to the files listed, and around among them.
+  const key = (key) => window.document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+  const [a, b] = [...view.querySelectorAll(".file")].slice(-2);
+  key("j");
+  assert.equal(scrolled.at(-1), b);
+  key("k");
+  assert.ok([a, b].includes(scrolled.at(-1)));
+  answer(["docs/b.md"]);
+  await press("Mark 1 listed viewed");
+  assert.deepEqual(sent.pop().body, { pull: "P1", paths: ["docs/b.md"], viewed: true, commit: COMMIT });
+  assert.equal(status.textContent, "1 file marked viewed.");
+  assert.match(index.querySelector("summary").textContent, /, 2 viewed/);
+  assert.equal(button(index, "Mark listed viewed").disabled, true);
+  // Only what was marked then is taken back.
+  await press("Undo");
+  assert.deepEqual(sent.pop().body, { pull: "P1", paths: ["docs/b.md"], viewed: false });
+  assert.match(index.querySelector("summary").textContent, /, 1 viewed/);
+  assert.deepEqual([status.textContent, button(index, "Undo").hidden], ["1 file marked not viewed.", true]);
+
+  // Of many, 25 go in a request. What fails on the way leaves those before it marked.
+  look("src/");
+  answer(names.slice(0, 20), "GitHub refused: no such file");
+  const before = sent.length;
+  await press("Mark 30 listed viewed");
+  assert.deepEqual(sent.slice(before).map(({ body }) => body.paths.length), [25]);
+  assert.equal(status.textContent, "GitHub refused: no such file");
+  assert.match(index.querySelector("summary").textContent, /, 21 viewed/);
+  answer(names);
+  await press("Mark 10 listed viewed");
+  assert.match(index.querySelector("summary").textContent, /, 31 viewed/);
+  // With nothing listed the steps are through all.
+  look("nowhere");
+  assert.equal(button(index, "Mark listed viewed").disabled, true);
+  key("j");
+  assert.equal(scrolled.at(-1), b);
+});
+
+test("beside the files the list marks the one on the screen", async () => {
+  const quiet = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
+  const { view, window } = await page("/pr/o/r/7", answers(pull(quiet), ["a.rs", "b.rs", "c.rs"].map((path) => file(path))), (w) => {
+    wide(w);
+    w.requestAnimationFrame = (f) => w.setTimeout(f, 0);
+  });
+  const index = view.querySelector("details.files");
+  const at = async (top) => {
+    [...view.querySelectorAll(".file")].forEach((f, i) => { f.getBoundingClientRect = () => ({ top: top + 1000 * i, bottom: top + 1000 * i + 900, height: 900 }); });
+    window.dispatchEvent(new window.Event("scroll"));
+    window.dispatchEvent(new window.Event("scroll"));
+    await settle(window);
+    return [...index.querySelectorAll("[aria-current]")].map((row) => row.querySelector(".path").textContent);
+  };
+  assert.deepEqual(await at(5000), []);
+  assert.deepEqual(await at(0), ["a.rs"]);
+  assert.deepEqual(await at(-1100), ["b.rs"]);
+  assert.deepEqual(await at(-9000), ["c.rs"]);
+  index.open = false;
+  assert.deepEqual(await at(0), []);
+});
+
+test("a fold in Markdown is headed by its section", async () => {
+  const patch = "@@ -4,1 +4,1 @@ git's line\n-x\n+y\n@@ -12,1 +12,1 @@ follow [Semantic](x)\n-x\n+y";
+  const text = ["intro", "", "# One `two` #", "y", "```sh", "# not one", "```", "", "## [Three](https://x.example)", "", "z", "y", ""].join("\n");
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT }), [file("a.md", { patch }), file("gone.md", { patch, status: "removed" })]);
+  const { view, window } = await page("/pr/o/r/7", given, (w) => {
+    const fetch = w.fetch;
+    w.fetch = async (url, options) => (url === `/api/pull/o/r/7/raw?path=a.md&ref=${COMMIT}` ? { ok: true, status: 200, text: async () => text } : fetch(url, options));
+  });
+  await settle(window);
+  const [a, gone] = view.querySelectorAll(".file");
+  const heads = (f) => [...f.querySelectorAll(".gap .in")].map((e) => e.textContent);
+  assert.deepEqual(heads(a), ["One two", "Three"]);
+  assert.doesNotMatch(a.textContent + gone.textContent, /git's line|Semantic/);
+});
+
+test("what a file declares is read from its lines", async () => {
+  const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
+  const of = (path, ...lines) => made.outline(path, lines).map(({ line, kind, name, depth }) => `${line} ${"  ".repeat(depth)}${kind && `${kind} `}${name}`);
+  assert.deepEqual(of("a.rs", "pub(crate) const fn one() {", "    let x = 1;", "}", "impl<F: Fn() -> u8> Go<F> for Box<F> {", "    async fn two(&self) {}", "}", "pub const MOST: u8 = 1;", "// struct No"),
+    ["1 fn one", "4 impl Go<F> for Box<F>", "5   fn two", "7 const MOST"]);
+  assert.deepEqual(of("a.ts", "export default class Box {", "  async open(way: string): void {", "    if (way) {", "  }", "}", "const go = () => {", "  const x = 1;", "  const deep = async (a) => a;", "export type T = 1;"),
+    ["1 class Box", "2   open", "6 const go", "8   const deep", "9 type T"]);
+  assert.deepEqual(of("a.py", "class A:", "\tasync def b(self):", "def c():"), ["1 class A", "2   def b", "3 def c"]);
+  assert.deepEqual(of("a.go", "func (b *Box) Open() {", "type Box struct {", "\tvar x"), ["1 func Open", "2 type Box"]);
+  assert.deepEqual(of("a.c", "static int f(int a)", "{", "  return g(a);", "#define MOST 1", "struct box {", "int late(void);"), ["1 f", "4 define MOST", "5 struct box"]);
+  assert.deepEqual(of("A.java", "public final class A {", "  private static List<String> names(int n) {", "    call(1);"), ["1 class A", "2   names"]);
+  assert.deepEqual(of("a.sh", "go() {", "  echo"), ["1 go"]);
+  assert.deepEqual(of("a.md", "# A", "### B ##", "~~~", "# no", "~~~", "#no", "## **C**"), ["1 A", "2   B", "7   C"]);
+  assert.deepEqual(of("a.txt", "type of thing"), []);
+  assert.deepEqual(of("a.rs", `fn long${" ".repeat(400)}()`), []);
 });
 
 test("a tap on a line picks it to comment on, alone or with the lines to another", async () => {
@@ -9334,6 +9447,37 @@ test("the branches are listed with their pull requests, and found by name", asyn
   assert.equal(few.view.querySelector("form"), null);
   const none = await page("/branches/o/r", { "/api/repo/o/r/branches": { base: null, branches: [], more: false } });
   assert.match(none.view.textContent, /No branches\./);
+});
+
+test("a file's symbols are listed, found by name, and gone to", async () => {
+  const text = ["struct Box {", "}", "impl Box {", ...Array.from({ length: 12 }, (_, n) => `    fn of${n}() {}`), "}"].join("\n");
+  const given = { ...code(), "/api/repo/o/r/tree?path=src%2Flib.rs": { file: { path: "src/lib.rs", size: text.length, text } } };
+  const { view, window, scrolled } = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(window);
+  const box = view.querySelector(".symbols");
+  const names = () => [...box.querySelectorAll("a > :first-child")].map((a) => a.textContent);
+  const symbols = button(view, "Symbols");
+  assert.deepEqual([box.hidden, symbols.getAttribute("aria-expanded")], [true, "false"]);
+  symbols.click();
+  assert.deepEqual([box.hidden, symbols.getAttribute("aria-expanded"), names().length], [false, "true", 14]);
+  assert.deepEqual(names().slice(0, 3), ["struct Box", "impl Box", "fn of0"]);
+  const input = box.querySelector("input");
+  const look = (words) => { input.value = words; input.dispatchEvent(new window.Event("input")); };
+  look("nothing");
+  assert.match(box.textContent, /No symbol is named so\./);
+  look("OF1");
+  assert.deepEqual(names(), ["fn of1", "fn of10", "fn of11"]);
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.deepEqual([window.location.hash, scrolled.at(-1).id, box.hidden], ["#L5", "L5", true]);
+  symbols.click();
+  box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  assert.equal(box.hidden, true);
+  // Few need no box to find one, and a file without any has no button.
+  const few = await page("/code/o/r?path=src/lib.rs", { ...given, "/api/repo/o/r/tree?path=src%2Flib.rs": { file: { path: "src/lib.rs", size: 9, text: "fn a() {}" } } });
+  button(few.view, "Symbols").click();
+  assert.equal(few.view.querySelector(".symbols input").hidden, true);
+  const none = await page("/code/o/r?path=src/lib.rs", { ...given, "/api/repo/o/r/tree?path=src%2Flib.rs": { file: { path: "src/lib.rs", size: 9, text: "// a" } } });
+  assert.equal(none.view.querySelector("[aria-label=Symbols]"), null);
 });
 
 test("each run of a file's lines says who last changed it", async () => {

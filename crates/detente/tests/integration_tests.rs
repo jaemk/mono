@@ -751,6 +751,23 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     let name = *MUTATIONS.iter().find(|m| query.contains(*m)).unwrap();
     fake.asked
         .push(("mutation".into(), json!([name, variables])));
+    // Several in one, each under a name of its own; what it does not have is refused alone.
+    if query.contains("m0:") {
+        let (mut data, mut errors) = (json!({}), Vec::new());
+        for i in 0.. {
+            let path = &variables[format!("p{i}")];
+            if path.is_null() {
+                break;
+            }
+            let here = path != "gone.rs";
+            let of = json!({ "pullRequest": { "headRefOid": "c".repeat(40) } });
+            data[format!("m{i}")] = if here { of } else { Value::Null };
+            if !here {
+                errors.push(json!({ "message": "Could not find the file gone.rs" }));
+            }
+        }
+        return Json(json!({ "data": data, "errors": errors })).into_response();
+    }
     if variables["id"] == "app" {
         let said = "Resource not accessible by integration";
         let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
@@ -2768,6 +2785,51 @@ async fn a_file_that_changed_since_it_was_read_is_not_marked_viewed() {
     refused.assert_text_contains("so this was not marked");
     let last = asked(&github, "mutation").pop().unwrap();
     assert_eq!(last[0], "unmarkFileAsViewed");
+}
+
+/// DWEB-158
+#[tokio::test]
+async fn several_files_are_marked_viewed_in_one_request() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let mark = async |paths: &[&str], viewed: bool, commit: &str| {
+        let commit = commit.repeat(40);
+        let sent = json!({ "pull": "P_1", "paths": paths, "viewed": viewed, "commit": commit });
+        write(&server, "/api/viewed/all", sent).await
+    };
+    let done = mark(&["a.rs", "b.rs"], true, "c").await;
+    done.assert_json(&json!({ "marked": ["a.rs", "b.rs"], "error": null }));
+    let both = json!({ "id": "P_1", "p0": "a.rs", "p1": "b.rs" });
+    assert_eq!(
+        asked(&github, "mutation"),
+        [json!(["markFileAsViewed", both])]
+    );
+    mark(&["a.rs"], false, "b").await.assert_status_ok();
+    let last = asked(&github, "mutation").pop().unwrap();
+    assert_eq!(last[0], "unmarkFileAsViewed");
+
+    // Those that could be are marked, and it says why one was not.
+    let some = mark(&["a.rs", "gone.rs"], true, "c").await;
+    some.assert_status_ok();
+    let some = some.json::<Value>();
+    assert_eq!(some["marked"], json!(["a.rs"]));
+    let why = some["error"].as_str().unwrap();
+    assert!(why.contains("Could not find the file gone.rs"), "{why}");
+    let none = mark(&["gone.rs"], true, "c").await;
+    none.assert_status(StatusCode::BAD_GATEWAY);
+
+    // When commits were pushed since, the marks are taken back.
+    let moved = mark(&["a.rs", "b.rs"], true, "b").await;
+    moved.assert_status(StatusCode::CONFLICT);
+    moved.assert_text_contains("so these were not marked");
+    let last = asked(&github, "mutation").pop().unwrap();
+    assert_eq!(last, json!(["unmarkFileAsViewed", both]));
+
+    let many = vec!["a.rs"; 26];
+    for paths in [&[][..], &[""], &many] {
+        let refused = mark(paths, true, "c").await;
+        refused.assert_status_bad_request();
+    }
 }
 
 /// DWEB-17, DWEB-20
@@ -4881,6 +4943,20 @@ async fn an_account_is_read_with_its_repositories_and_repositories_are_found() {
     let path = server.get("/ann").await;
     assert_eq!(path.header("location"), "/user/ann");
     server.get("/robots.php").await.assert_status_not_found();
+    // GitHub's own pages are not accounts (DWEB-159).
+    for (path, to) in [
+        ("/pulls", "/"),
+        ("/issues", "/"),
+        ("/settings", "/#settings"),
+        (
+            "/pulls?q=is%3Aopen+author%3A%40me",
+            "/search?q=is%3Aopen%20author%3A%40me",
+        ),
+        ("/issues?q=bug", "/search?q=bug&issues=true"),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to, "{path}");
+    }
+    server.get("/marketplace").await.assert_status_not_found();
     // The pages of one segment are still themselves.
     server.get("/about").await.assert_status_ok();
 }
