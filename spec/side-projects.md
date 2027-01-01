@@ -319,3 +319,10 @@ the same page without it. Without the setting the pools are only at `/tidepool/`
 On the other hosts, `/tidepool` and all below it then redirect (308) to the same page there, with the query.
 Only `/tidepool/api/` still answers as before, for pages that were open during the move and for
 fireflies (`spec/fireflies.md`), which asks for the weather at Westerly.
+
+### SIDE-17
+On the page of every pool a button under the title box collapses it, and one over the timeline collapses
+that, each on its own, to leave more of the pool to see. The title box then has only the name of the pool,
+and a line that the pool is out of date when it is. The timeline has only the time that is shown, the way
+back to now during a replay, and in Porthleven the credit (SIDE-14). The same buttons bring them back, and
+the browser remembers both.
