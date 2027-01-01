@@ -760,6 +760,17 @@ footer {
   background: linear-gradient(90deg, var(--deep) 50%, var(--ink) 50%);
 }
 
+/* What the owners of the measurements ask for. It stays in sight, as no panel covers the footer. */
+#credit {
+  margin-top: 0.2rem;
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+#credit a {
+  color: var(--note);
+}
+
 #trouble {
   top: 40%;
   left: 50%;
@@ -779,6 +790,16 @@ footer {
 @media (max-width: 40rem) and (max-height: 46rem) {
   body:has(#card:not([hidden])) #elsewhere {
     display: none;
+  }
+
+  /* Room for the zoom buttons between the title and a footer that has the credit. */
+  body:has(#credit) :is(#sky, #north),
+  body:has(#credit):has(#replay:not([hidden])) #hint {
+    display: none;
+  }
+
+  body:has(#credit):has(#replay:not([hidden])) #card {
+    max-height: 20vh;
   }
 }
 
@@ -952,9 +973,11 @@ footer {
     margin-top: 0.15rem;
   }
 
+  /* The credit takes the room that the links to the other pools have, which are under "?" too. */
   #sky,
   #hint,
-  #news {
+  #news,
+  body:has(#credit) #elsewhere {
     display: none;
   }
 
@@ -1010,6 +1033,10 @@ footer {
   #clock {
     gap: 0 1.1rem;
     padding: 0 calc(var(--right) - var(--margin)) 0 calc(var(--left) - var(--margin));
+  }
+
+  #credit {
+    margin: 0 calc(var(--right) - var(--margin)) 0 calc(var(--left) - var(--margin));
   }
 
   #when {

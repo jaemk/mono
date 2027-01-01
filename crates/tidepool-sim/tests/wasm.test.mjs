@@ -157,8 +157,10 @@ test("every place has a page, and they are the same but for the words", async ()
     const page = readFileSync(at(`../../../static/tidepool/${path}`), "utf8");
     assert.ok(page.includes(`<body data-place="${place}">`), place);
     assert.equal(page.includes('<base href="../" />'), place !== "quonnie");
+    // What those who measure the waves there ask for.
+    assert.equal(page.includes('<p id="credit">'), place === "porthleven");
     return page
-      .replace(/<title>.*?<\/title>|<h1>.*?<\/h1>|<p>[^]*?<\/p>|<a [^]*?<\/a>|<!--.*?-->|<base .*?>/g, "")
+      .replace(/<title>.*?<\/title>|<h1>.*?<\/h1>|<p(?: id="credit")?>[^]*?<\/p>|<a [^]*?<\/a>|<!--.*?-->|<base .*?>/g, "")
       .replace(/ (content|data-place)="[^"]*"/g, "")
       .replace(/\s+/g, " ");
   });

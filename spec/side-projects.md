@@ -212,9 +212,10 @@ The coastal monitoring programmes ask for these, and the site keeps to them:
   `https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/`: "Real time data displayed on
   this page are from the National Network of Regional Coastal Monitoring Programmes, made freely available
   under the terms of the Open Government Licence. Please note that data are not quality-controlled in
-  real-time." The Environment Agency, which has the same licence, is credited there too: "This uses
-  Environment Agency flood and river level data from the real-time data API (Beta)". On the pool's page both
-  are under the readings, in the panel "Conditions".
+  real-time." On the pool's page it is under the timeline, in sight at all times, also on a phone and with a
+  panel open. The Environment Agency, which has the same licence, is credited under the readings, in the
+  panel "Conditions": "This uses Environment Agency flood and river level data from the real-time data API
+  (Beta)".
 - No logos, and nothing that looks as if they had a part in the page.
 
 What they send is not checked in advance, so the server checks it: the time of a record (`date`, in GMT),
