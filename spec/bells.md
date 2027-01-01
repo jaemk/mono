@@ -205,6 +205,10 @@ Rows are not read out.
 The picture is drawn at the screen's rate while bells ring and for 6 s after something changed, so
 that the bells come to rest. After that it is drawn twice a second, as nothing in it moves.
 
+### BELLS-27
+Nothing moves while the page loads: `index.html` holds the controls and the board as they are for the defaults (BELLS-9),
+with a plate for each of the six bells, and the script only changes them for other choices.
+
 ## Ringing a bell yourself
 
 ### BELLS-18

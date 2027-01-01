@@ -49,7 +49,7 @@ after(async () => {
  * Opens the page at `query` (and `hash`) and hands it to `use`. The test fails when the console
  * said anything bad.
  */
-async function visit(query, use, { viewport = DESKTOP, reduced = false, touch = false, hash = "" } = {}) {
+async function visit(query, use, { viewport = DESKTOP, reduced = false, touch = false, hash = "", first } = {}) {
   const context = await browser.newContext({
     viewport,
     reducedMotion: reduced ? "reduce" : "no-preference",
@@ -62,6 +62,7 @@ async function visit(query, use, { viewport = DESKTOP, reduced = false, touch = 
     if (message.type() === "error" || message.type() === "warning") bad.push(message.text());
   });
   page.on("pageerror", (error) => bad.push(error.message));
+  await first?.(page);
   await page.goto(`${base}?${query}${hash}`);
   await page.waitForFunction(() => window.bells);
   try {
@@ -104,6 +105,49 @@ test("it stands with Plain Bob Minor, and shows the start of the method", async 
     await waitText(page, "place", /^2nds place/);
     await page.waitForTimeout(300);
     await shot(page, "desktop-standing");
+  });
+});
+
+/** Keeps what moves by itself, and lets the page be painted before its script is there. */
+async function watchMoves(page) {
+  await page.addInitScript(() => {
+    window.moves = [];
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (!e.hadRecentInput) window.moves.push({ value: e.value, what: e.sources.map((s) => s.node?.id || s.node?.className || s.node?.nodeName) });
+      }
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  await page.route("**/app.js", async (route) => {
+    await new Promise((done) => setTimeout(done, 500));
+    await route.continue();
+  });
+}
+
+test("nothing moves while the page loads (BELLS-27)", async () => {
+  for (const viewport of [DESKTOP, { width: 1280, height: 800 }, { width: 800, height: 1000 }, PHONE]) {
+    await visit(DAY, async (page) => {
+      await page.waitForTimeout(300);
+      const moves = await page.evaluate(() => window.moves);
+      assert.ok(moves.reduce((sum, m) => sum + m.value, 0) < 0.02, `at ${viewport.width}: ${JSON.stringify(moves)}`);
+    }, { viewport, first: watchMoves });
+  }
+});
+
+test("the page's own controls are those that the script makes (BELLS-27)", async () => {
+  await visit(DAY, async (page) => {
+    const controls = () =>
+      page.evaluate(() => ({
+        follow: document.getElementById("follow").innerHTML.replace(' checked=""', ""),
+        texts: ["speed-out", "hand-text", "key-followed", "board-method", "board-detail"].map((id) => document.getElementById(id).textContent),
+      }));
+    const shown = await controls();
+    // more bells and back, so that the script makes them anew
+    const was = await page.locator("#method").inputValue();
+    await page.locator("#method").selectOption("plain-bob-major");
+    assert.equal(await page.locator("#follow input").count(), 8);
+    await page.locator("#method").selectOption(was);
+    assert.deepEqual(await controls(), shown);
   });
 });
 
