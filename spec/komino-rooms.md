@@ -94,3 +94,15 @@ The host can unban a removed member from a list of removed players in the room s
 If the host leaves the room (ROOM-15), the host role passes to the longest-standing present
 member. A host who is merely `away` keeps the role. A host who leaves an otherwise empty room
 keeps the role only until someone joins: the next member to join becomes host.
+
+## Empty rooms
+
+### ROOM-21
+A game in normal play pauses while no person in the room is present (ROOM-12); bots and
+observers don't count. Nothing moves while it is paused: no turn is skipped and no bot plays.
+It goes on within a second of someone coming back, or with a player's next action, and every
+clock that was running (turn limit, grace period, a card owed, a bot's step) has as much time
+left as when it paused. Matches still waiting for their window (RT-17) settle first. The
+opening peek, the final turns, and scoring end on their own and never pause. A paused game
+writes nothing, so its room goes idle and is deleted like any other (ROOM-11). The view says
+`paused`, without the turn and grace deadlines, and the status line shows it to observers.

@@ -136,6 +136,9 @@ button.link { background: none; border: 0; padding: 4px; color: var(--muted); te
   display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 24px 64px;
   padding: 24px 20px;
 }
+@media (max-width: 360px) {
+  .table.welcome { column-gap: 20px; }
+}
 .welcome h1 { margin: 0; font-size: clamp(38px, 9vw, 64px); line-height: 1; letter-spacing: -.02em; }
 .welcome p { margin: 12px 0 0; max-width: 24ch; font-size: 17px; }
 .welcome .slots { gap: 10px; flex: none; }

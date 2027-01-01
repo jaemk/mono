@@ -63,6 +63,15 @@ impl Hub {
         }
     }
 
+    /// Ping every room this machine has sockets in, for when it may have
+    /// missed what changed (RT-23).
+    pub fn ping_all(&self) {
+        let rooms: Vec<i64> = self.rooms.lock().unwrap().keys().copied().collect();
+        for room_id in rooms {
+            self.ping(room_id);
+        }
+    }
+
     /// The room's snapshot as of the newest ping, loading it if no socket
     /// has yet.
     pub async fn snapshot(

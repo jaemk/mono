@@ -144,6 +144,12 @@ hide card, `r` ready, `k` KOMINO. `1`-`9` tap your own card of that number (`0` 
 `?` opens the guide. Keys do nothing while typing in a field, with a modifier held, or while a
 dialog is open, where Enter confirms and Escape cancels.
 
+### UI-49
+The keyboard keeps its place. When an update redraws the button that has focus, its successor
+gets it: the same card, pile, player, or words, and for an action button that is gone, the first
+of the new ones. When the confirm or marks dialog closes, focus goes back to where it was
+opened from.
+
 ## Table look
 
 ### UI-36

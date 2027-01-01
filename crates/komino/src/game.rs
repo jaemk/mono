@@ -385,6 +385,9 @@ pub struct Game {
     /// bots take a step at a time at a human pace (BOT-4).
     #[serde(default)]
     pub bot_clock: Option<(u64, i64)>,
+    /// When the game paused because nobody was in the room (ROOM-21).
+    #[serde(default)]
+    pub paused: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -647,6 +650,7 @@ impl Game {
             match_over: false,
             minds: vec![],
             bot_clock: None,
+            paused: None,
         }
     }
 
@@ -1007,6 +1011,7 @@ impl Game {
                 "the turn moved on since you chose that; check the table and try again",
             ));
         }
+        self.resume(now);
         let before = self.turn_marker();
         let out = self.apply_inner(player, action, reaction_ms, now, rng)?;
         self.bump_turn_seq(before);
@@ -1535,6 +1540,7 @@ impl Game {
 
     /// Remove a player from the game. Their cards leave play.
     pub fn forfeit(&mut self, player: &str, now: i64) -> Outcome {
+        self.resume(now);
         let before = self.turn_marker();
         let out = self.forfeit_inner(player, now);
         self.bump_turn_seq(before);
@@ -1594,14 +1600,56 @@ impl Game {
         out
     }
 
+    /// Pause a game in normal play once nobody is in its room, and let it go
+    /// on once somebody is (ROOM-21). True when either happened.
+    pub fn attend(&mut self, somebody: bool, now: i64) -> bool {
+        if somebody {
+            return self.resume(now);
+        }
+        // the other phases end on their own, and a claim's waiter needs its
+        // window to close
+        let runs = self.status == Status::Playing && self.claims.is_empty();
+        if self.paused.is_some() || !runs {
+            return false;
+        }
+        self.paused = Some(now);
+        true
+    }
+
+    /// End a pause, moving every clock that was running by its length.
+    fn resume(&mut self, now: i64) -> bool {
+        let Some(since) = self.paused.take() else {
+            return false;
+        };
+        let by = (now - since).max(0);
+        let clocks = [
+            &mut self.turn_deadline,
+            &mut self.away_since,
+            &mut self.discard_at,
+        ];
+        for at in clocks.into_iter().flatten() {
+            *at += by;
+        }
+        for owed in self.owed.iter_mut() {
+            owed.deadline = owed.deadline.saturating_add(by);
+        }
+        if let Some((_, at)) = self.bot_clock.as_mut() {
+            *at += by;
+        }
+        true
+    }
+
     /// Advance timers: match claims, the ready deadline, away turns, turn
-    /// limits, and scoring.
+    /// limits, and scoring. A paused game has none.
     pub fn tick(
         &mut self,
         now: i64,
         present: &dyn Fn(&str) -> bool,
         rng: &mut impl rand::Rng,
     ) -> Outcome {
+        if self.paused.is_some() {
+            return Outcome::default();
+        }
         let before = self.turn_marker();
         let mut out = self.tick_inner(now, present, rng);
         self.bump_turn_seq(before);
@@ -1617,6 +1665,9 @@ impl Game {
     /// Bot choices depend only on the table and their memory, so a bot that
     /// has waited out its reaction is asked here whether it would match.
     pub fn next_due(&self, after: i64) -> Option<i64> {
+        if self.paused.is_some() {
+            return None;
+        }
         let mut due: Vec<i64> = vec![];
         due.extend(self.claim_deadline);
         due.extend(self.owed.iter().map(|o| o.deadline));
@@ -1660,9 +1711,10 @@ impl Game {
 
     /// The turn player whose presence a tick watches, and whether the game
     /// has them away. A tick changes the game once their presence differs
-    /// from that, so the sweep picks it up then (RT-14).
+    /// from that, so the sweep picks it up then (RT-14). A paused game waits
+    /// for anybody at all (ROOM-21).
     pub fn turn_watch(&self) -> Option<(&str, bool)> {
-        self.status.in_play().then(|| {
+        (self.status.in_play() && self.paused.is_none()).then(|| {
             (
                 self.seats[self.turn].player.as_str(),
                 self.away_since.is_some(),
@@ -1944,8 +1996,11 @@ impl Game {
                 json!({ "from": self.seat_of(&o.player), "seat": o.seat, "slot": o.slot, "deadline": o.deadline })
             })
             .collect();
+        // the clocks of a paused game stand still, so they have no end
+        let running = self.paused.is_none();
         json!({
             "status": self.status.as_str(),
+            "paused": !running,
             "seats": seats,
             "me": me,
             "turn": self.turn,
@@ -1968,8 +2023,8 @@ impl Game {
             // a mid turn call stays the caller's until the turn ends
             "calling": is_turn && self.calling,
             "ready_deadline": self.ready_deadline,
-            "away_deadline": self.away_since.map(|t| t + self.settings.away_grace_ms()),
-            "turn_deadline": self.turn_deadline,
+            "away_deadline": self.away_since.filter(|_| running).map(|t| t + self.settings.away_grace_ms()),
+            "turn_deadline": self.turn_deadline.filter(|_| running),
             "score_at": self.score_at,
             "hand_size": self.settings.hand_size,
         })
@@ -3890,6 +3945,113 @@ mod tests {
         assert_eq!(out.events[0].kind, "away_skip");
         assert_eq!(g.turn, 1);
         assert_eq!(g.seats[0].turns, 1);
+    }
+
+    /// A game with every clock that can run in normal play: p0 away on a
+    /// limited turn with a card owed to p1, and a bot's step.
+    fn ticking() -> Game {
+        let mut g = owing();
+        g.turn = 0;
+        g.turn_deadline = Some(60_000);
+        g.away_since = Some(1_000);
+        g.discard_at = Some(500);
+        g.bot_clock = Some((3, 700));
+        g.owed[0].deadline = 20_000;
+        g
+    }
+
+    #[test]
+    fn a_game_nobody_is_in_pauses_and_goes_on_with_the_time_it_had_left() {
+        let mut g = ticking();
+        assert!(!g.attend(true, 2_000), "somebody is here");
+        assert!(g.attend(false, 2_000));
+        assert!(!g.attend(false, 3_000), "it is paused already");
+        assert_eq!(g.paused, Some(2_000));
+        assert_eq!(g.next_due(2_000), None);
+        assert_eq!(g.turn_watch(), None);
+        // long after every deadline nothing has moved
+        let out = g.tick(10_000_000, &|_| false, &mut rng());
+        assert!(!out.changed && out.events.is_empty());
+        assert_eq!(g.turn, 0);
+
+        assert!(g.attend(true, 10_002_000));
+        assert_eq!(g.paused, None);
+        assert_eq!(g.turn_deadline, Some(10_060_000));
+        assert_eq!(g.away_since, Some(10_001_000));
+        assert_eq!(g.discard_at, Some(10_000_500));
+        assert_eq!(g.bot_clock, Some((3, 10_000_700)));
+        assert_eq!(g.owed[0].deadline, 10_020_000);
+        assert!(g.turn_watch().is_some());
+    }
+
+    #[test]
+    fn a_paused_view_has_no_turn_deadlines() {
+        let mut g = ticking();
+        let view = g.view("p1", 2_000);
+        assert_eq!(view["paused"], false);
+        assert_eq!(view["turn_deadline"], 60_000);
+        assert_eq!(view["away_deadline"], 1_000 + GRACE_MS);
+        g.attend(false, 2_000);
+        for view in [g.view("p1", 2_500), g.observer_view(2_500)] {
+            assert_eq!(view["paused"], true);
+            assert_eq!(view["turn_deadline"], Value::Null);
+            assert_eq!(view["away_deadline"], Value::Null);
+        }
+    }
+
+    #[test]
+    fn an_action_or_a_forfeit_ends_a_pause() {
+        let mut g = playing(&[[1; 4], [2; 4], [3; 4]], 5, &[9, 8]);
+        g.turn_deadline = Some(60_000);
+        g.attend(false, 10_000);
+        let seq = Some(g.turn_seq);
+        g.apply("p0", Action::Draw, seq, 110_000, &mut rng())
+            .unwrap();
+        assert_eq!(g.paused, None);
+        assert_eq!(g.turn_deadline, Some(160_000));
+
+        g.attend(false, 120_000);
+        g.forfeit("p2", 130_000);
+        assert_eq!(g.paused, None);
+        assert_eq!(g.turn_deadline, Some(170_000));
+    }
+
+    #[test]
+    fn only_normal_play_with_no_claim_pending_pauses() {
+        for status in [
+            Status::Peeking,
+            Status::Final,
+            Status::Scoring,
+            Status::Scored,
+        ] {
+            let mut g = playing(&[[1; 4], [2; 4]], 5, &[9]);
+            g.status = status;
+            assert!(!g.attend(false, 1_000), "{status:?} paused");
+        }
+        let mut g = playing(&[[1, 2, 3, 5], [2; 4]], 0, &[9]);
+        act(&mut g, "p0", Action::Draw);
+        act(&mut g, "p0", Action::Swap { slot: 3 }); // discards 5
+        g.seats[0].slots[0] = Some(5);
+        let seat = 0;
+        let claim = Action::Match {
+            seq: g.discard_seq,
+            seat,
+            slot: 0,
+            give_slot: None,
+        };
+        g.apply("p0", claim, None, 1_000, &mut rng()).unwrap();
+        assert!(!g.attend(false, 1_100), "a claim's waiter is waiting");
+        g.tick(1_000 + MATCH_WINDOW_MS, &|_| false, &mut rng());
+        assert!(g.attend(false, 2_000));
+    }
+
+    /// States saved before games paused still load.
+    #[test]
+    fn a_state_without_a_pause_loads_as_running() {
+        let mut state = serde_json::to_value(playing(&[[1; 4], [2; 4]], 5, &[9])).unwrap();
+        assert!(state.as_object_mut().unwrap().remove("paused").is_some());
+        let g: Game = serde_json::from_value(state).unwrap();
+        assert_eq!(g.paused, None);
     }
 
     #[test]

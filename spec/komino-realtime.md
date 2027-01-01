@@ -54,7 +54,9 @@ first view on connect loads its own.
 The client reconnects with backoff after a dropped socket and shows a `reconnecting` state
 while disconnected. Returning to the page or coming back online reconnects at once. A page or
 room that fails to load says why and offers another try, unless the code is wrong or the player
-was removed.
+was removed. A socket that closes without having opened may have been refused, so the page then
+asks for the room over http: it shows the same message when the room is gone or the player was
+removed or left, and keeps trying otherwise.
 
 ### RT-22
 A socket whose peer leaves 7 pings (RT-18) in a row unanswered, about 15 seconds, is closed,
@@ -103,6 +105,12 @@ unfinished games that are due or whose turn player's presence no longer matches,
 present players. It runs each one's tick on a copy, locks and ticks for real only the games
 whose copy changed, and stores the next due time of the rest. The sweep columns carry the
 version they were worked out for; a game saved without them (by an older build) is due at once.
+A paused game (ROOM-21) has neither a due time nor a watched player, and the sweep reads it only
+once a person in its room is present.
+
+### RT-23
+A machine whose notification connection (RT-6) drops misses what was sent while it was down, so
+once it listens again every room with a socket on that machine is pinged as if it had changed.
 
 ## Turn token
 

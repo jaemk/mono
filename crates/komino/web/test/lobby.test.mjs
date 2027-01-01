@@ -36,6 +36,18 @@ test("create a room goes to its page", async (t) => {
   assert.equal(page.location.href, "/komino/r/QWERTY");
 });
 
+test("pressing create twice makes one room", async (t) => {
+  const page = await boot({ path: "/komino", routes: { "POST /komino/api/rooms": [200, { room: { code: "QWERTY" } }] } });
+  t.after(page.stop);
+  page.$("create").click();
+  page.$("create").click();
+  await flush();
+  assert.equal(page.calls.filter((c) => c.key === "POST /komino/api/rooms").length, 1);
+  // the browser's back button can bring this page up as it was
+  page.w.dispatchEvent(new page.w.Event("pageshow"));
+  assert.equal(page.$("create").disabled, false);
+});
+
 test("a failed create shows why", async (t) => {
   const page = await boot({
     path: "/komino",
@@ -45,6 +57,7 @@ test("a failed create shows why", async (t) => {
   page.$("create").click();
   await flush();
   assert.equal(page.toast(), "could not allocate a room code");
+  assert.equal(page.$("create").disabled, false);
   assert.equal(page.location.href, "https://kominick.com/komino");
 });
 

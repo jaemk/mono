@@ -1200,20 +1200,33 @@ pub async fn claim_result(db: &DbPool, room_id: i64, id: &str, deadline: i64) ->
     }
 }
 
-/// Advance timers on every unfinished game that has something due: its
-/// `next_due` has passed, its turn player's presence moved off what the
-/// game has them as, or it was saved without its sweep columns. One read,
-/// without locks, tries each such game's tick on a copy; only the games it
-/// would change are locked and ticked for real, and the rest get their
-/// sweep columns without a lock (RT-14).
-pub async fn tick_all(db: &DbPool) -> Result<()> {
-    let now = now_ms();
-    let rows = sqlx::query(
+/// Who is in a room, for a query on its game: `present` lists its present
+/// members, bots among them, and `people` says whether any of them is a
+/// person (ROOM-21). `room` is the sql for the room's id.
+fn presence_columns(room: &str) -> String {
+    format!(
+        "coalesce(array(SELECT m.player_id FROM room_members m
+                        WHERE m.room_id = {room} AND m.present_until > now()),
+                  '{{}}') AS present,
+         {} AS people",
+        people_present(room)
+    )
+}
+
+/// The sql for whether a person, not a bot, is present in a room.
+fn people_present(room: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM room_members m JOIN players p ON p.id = m.player_id
+                 WHERE m.room_id = {room} AND m.present_until > now() AND NOT p.bot)"
+    )
+}
+
+/// What the sweep reads (RT-14). Only a paused game has neither a due time
+/// nor a watched player.
+static SWEEP_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
         "SELECT g.id, g.room_id, g.version, g.due_version, g.next_due, g.turn_player,
-                g.turn_away, g.state,
-                coalesce(array(SELECT m.player_id FROM room_members m
-                               WHERE m.room_id = g.room_id AND m.present_until > now()),
-                         '{}') AS present
+                g.turn_away, g.state, {}
          FROM games g
          WHERE g.status <> 'scored'
            AND (g.next_due <= $1
@@ -1221,22 +1234,54 @@ pub async fn tick_all(db: &DbPool) -> Result<()> {
                 OR (g.turn_player IS NOT NULL AND g.turn_away = EXISTS (
                         SELECT 1 FROM room_members m
                         WHERE m.room_id = g.room_id AND m.player_id = g.turn_player
-                          AND m.present_until > now())))",
+                          AND m.present_until > now()))
+                OR (g.next_due IS NULL AND g.turn_player IS NULL AND {}))",
+        presence_columns("g.room_id"),
+        people_present("g.room_id")
     )
-    .bind(now)
-    .fetch_all(db)
-    .await?;
+});
+
+/// One room's unfinished game and who is there, in one round trip.
+static TICK_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT id, state, {}
+         FROM games WHERE room_id = $1 AND status <> 'scored' FOR UPDATE",
+        presence_columns("$1")
+    )
+});
+
+/// Tick the game in a row with the [`presence_columns`], pausing it or
+/// letting it go on first (ROOM-21).
+fn tick_row(row: &sqlx::postgres::PgRow, now: i64) -> Result<(Game, Outcome)> {
+    let mut game: Game = serde_json::from_value(row.get::<Value, _>("state"))?;
+    let present: Vec<String> = row.get("present");
+    let moved = game.attend(row.get("people"), now);
+    let mut out = {
+        let mut rng = rand::rng();
+        game.tick(now, &|p| present.iter().any(|x| x == p), &mut rng)
+    };
+    out.changed |= moved;
+    Ok((game, out))
+}
+
+/// Advance timers on every unfinished game that has something due: its
+/// `next_due` has passed, its turn player's presence moved off what the
+/// game has them as, it is paused and somebody is back, or it was saved
+/// without its sweep columns. One read, without locks, tries each such
+/// game's tick on a copy; only the games it would change are locked and
+/// ticked for real, and the rest get their sweep columns without a lock
+/// (RT-14).
+pub async fn tick_all(db: &DbPool) -> Result<()> {
+    let now = now_ms();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(SWEEP_SQL.as_str()))
+        .bind(now)
+        .fetch_all(db)
+        .await?;
     let mut due = vec![];
     let mut passed = Passed::default();
     for row in rows {
-        let mut game: Game = serde_json::from_value(row.get::<Value, _>("state"))?;
-        let present: Vec<String> = row.get("present");
-        let changed = {
-            let mut rng = rand::rng();
-            game.tick(now, &|p| present.iter().any(|x| x == p), &mut rng)
-                .changed
-        };
-        if changed {
+        let (game, out) = tick_row(&row, now)?;
+        if out.changed {
             due.push(row.get::<i64, _>("room_id"));
             continue;
         }
@@ -1299,30 +1344,17 @@ struct Passed {
 pub async fn tick_room(db: &DbPool, room_id: i64) -> Result<Option<Game>> {
     let mut tx = db.begin().await?;
     let room = lock_room(&mut tx, room_id).await?;
-    // the game row and who is present, in one round trip
-    let row = sqlx::query(
-        "SELECT id, state,
-                coalesce(array(SELECT m.player_id FROM room_members m
-                               WHERE m.room_id = $1 AND m.present_until > now()),
-                         '{}') AS present
-         FROM games WHERE room_id = $1 AND status <> 'scored' FOR UPDATE",
-    )
-    .bind(room_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(TICK_SQL.as_str()))
+        .bind(room_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let game_id: i64 = row.get("id");
-    let mut game: Game = serde_json::from_value(row.get::<Value, _>("state"))?;
-    let present: Vec<String> = row.get("present");
     let now = now_ms();
-    let out = {
-        let mut rng = rand::rng();
-        game.tick(now, &|p| present.iter().any(|x| x == p), &mut rng)
-    };
+    let (game, out) = tick_row(&row, now)?;
     if out.changed {
-        save(&mut tx, &room, game_id, &game, &out, Some(now)).await?;
+        save(&mut tx, &room, row.get("id"), &game, &out, Some(now)).await?;
         tx.commit().await?;
     }
     Ok(Some(game))
