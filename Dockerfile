@@ -1,10 +1,10 @@
 # strata's page
-FROM node:24-bookworm-slim AS strata-page
+FROM node:24-trixie-slim AS strata-page
 WORKDIR /web
 COPY crates/strata/web/package.json crates/strata/web/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-FROM rust:1.100.1-bookworm AS builder
+FROM rust:1.101.0-trixie AS builder
 
 RUN apt-get update && apt-get install --yes ca-certificates curl pkg-config libssl-dev libpq-dev
 
@@ -53,12 +53,12 @@ RUN find crates -name '*.rs' -exec touch {} + && cargo build --release --bin mon
 # A stub exits at once without an error, so fail here if this is still one
 RUN grep -q "listening on" target/release/mono
 
-# make sure there's no trailing newline for commit_hash
-RUN git rev-parse HEAD | awk '{ printf "%s", substr($0, 0, 7) }' > commit_hash.txt
+# the first 7 characters, without a newline
+RUN git rev-parse HEAD | head -c 7 > commit_hash.txt
 
 # Final stage
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install --yes ca-certificates curl libssl3 libpq5 && rm -rf /var/lib/apt/lists/*
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install --yes ca-certificates curl libssl3t64 libpq5 && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/cargo/bin/migrant /usr/bin/migrant
 

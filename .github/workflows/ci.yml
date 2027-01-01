@@ -189,7 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # TIDEPOOL_RUST in the Makefile
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy
           targets: wasm32-unknown-unknown
@@ -274,7 +274,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # TIDEPOOL_RUST in the Makefile, which the wasm of unplugged is built with too
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy
           targets: wasm32-unknown-unknown
@@ -293,7 +293,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # TIDEPOOL_RUST in the Makefile, which the wasm of split-brain is built with too
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy
           targets: wasm32-unknown-unknown
