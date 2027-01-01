@@ -204,7 +204,7 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     await page.waitForFunction(() => document.title === "Bar Harbor tide pool");
     await page.locator("#meet").waitFor();
     await page.locator("#weather", { hasText: "Snow, 21" }).waitFor();
-    // Five hours ahead of the pond, with the buoy that stands in, and the credit that its owners ask for.
+    // Five hours ahead of the pond, with the buoy that stands in.
     await page.locator("#elsewhere a", { hasText: "Porthleven" }).click();
     await page.waitForFunction(() => document.title === "Porthleven tide pool");
     await page.locator("#meet").waitFor();
@@ -213,10 +213,6 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     const there = await page.locator("#conditions dl").innerText();
     for (const words of ["7 feet from the southwest", "Penzance buoy", "Culdrose airfield", "Newlyn"])
       assert.ok(there.includes(words), `${words} in ${there}`);
-    const credit = page.locator("#conditions p", { hasText: "National Network of Regional Coastal Monitoring Programmes" });
-    assert.match(await credit.innerText(), /^Real time data displayed on this page are from .* not quality-controlled in real-time\.$/s);
-    const licence = "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/";
-    assert.equal(await credit.locator("a").getAttribute("href"), licence);
     await page.locator("#conditions .close").click();
     await page.locator("#elsewhere a", { hasText: "Quonnie" }).click();
     await page.waitForFunction(() => document.title === "Quonnie tide pool");
@@ -226,6 +222,63 @@ test("each pool leads to the others, and has its own clock and sources", () =>
     const links = await page.locator("#elsewhere a").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
     assert.deepEqual(links, ["monterey/", "oahu/", "bar-harbor/", "porthleven/"]);
   }, "monterey/"));
+
+/** The words under the timeline that cannot be read, as they are off the screen or under a box. */
+const covered = (page) =>
+  page.evaluate(async () => {
+    for (let i = 0; i < 2; i++) await new Promise((ready) => requestAnimationFrame(ready));
+    const credit = document.getElementById("credit");
+    const words = document.createRange();
+    words.selectNodeContents(credit);
+    return [...words.getClientRects()].flatMap((line) =>
+      [line.left + 2, line.right - 2].flatMap((x) => {
+        const hit = document.elementFromPoint(x, line.top + line.height / 2);
+        return credit.contains(hit) ? [] : [`${Math.round(x)},${Math.round(line.top)} under ${hit?.id || hit?.tagName}`];
+      }),
+    );
+  });
+
+/** The boxes that lie on each other. */
+const crossed = (page) =>
+  page.evaluate(() => {
+    const boxes = ["header", "#zoom", "#card", "footer"]
+      .map((name) => [name, document.querySelector(name).getBoundingClientRect()])
+      .filter(([, box]) => box.width);
+    return boxes.flatMap(([name, a], i) =>
+      boxes
+        .slice(i + 1)
+        .filter(([, b]) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)
+        .map(([other]) => `${name} and ${other}`),
+    );
+  });
+
+for (const size of [[1280, 720], [390, 844], [360, 640], [667, 375]])
+  test(`what the owners of the buoys ask for is in sight at ${size.join("x")}`, () =>
+    visit(size, async (page) => {
+      const words =
+        "Real time data displayed on this page are from the National Network of Regional Coastal Monitoring Programmes, " +
+        "made freely available under the terms of the Open Government Licence. " +
+        "Please note that data are not quality-controlled in real-time.";
+      assert.equal((await page.locator("#credit").innerText()).replace(/\s+/g, " ").trim(), words);
+      const licence = "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/";
+      assert.equal(await page.locator("#credit a").getAttribute("href"), licence);
+      assert.deepEqual(await covered(page), []);
+      assert.deepEqual(await crossed(page), []);
+      for (const [opener, panel] of [["weather", "conditions"], ["open-log", "log"], ["open-about", "about"]]) {
+        await page.locator(`#${opener}`).click();
+        await page.locator(`#${panel}`).waitFor();
+        assert.deepEqual(await covered(page), [], `with the panel ${panel}`);
+        await page.locator(`#${panel} .close`).click();
+      }
+      await page.locator("#meet").click();
+      await page.locator("#card h2").waitFor();
+      assert.deepEqual(await covered(page), [], "with an animal chosen");
+      assert.deepEqual(await crossed(page), [], "with an animal chosen");
+      await page.locator("#play").click();
+      await page.locator("#pause").waitFor();
+      assert.deepEqual(await covered(page), [], "in a replay");
+      assert.deepEqual(await crossed(page), [], "in a replay");
+    }, "porthleven/"));
 
 /** Waits until the chosen animal is in the open, not under a box. */
 const marked = (page) =>
