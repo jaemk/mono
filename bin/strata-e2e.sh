@@ -18,7 +18,7 @@ OUT="${ROOT}/local/strata-e2e"
 mkdir -p "${OUT}"
 
 if [ ! -d "${OUT}/node_modules/playwright-core" ]; then
-    npm install --silent --no-save --prefix "${OUT}" playwright-core@1.55.1
+    npm install --silent --no-save --prefix "${OUT}" playwright-core@1.66.1
 fi
 
 builtin cd "${ROOT}"

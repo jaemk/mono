@@ -19,7 +19,7 @@ OUT="${ROOT}/local/places-e2e"
 mkdir -p "${OUT}"
 
 if [ ! -d "${OUT}/node_modules/playwright-core" ]; then
-    npm install --silent --no-save --prefix "${OUT}" playwright-core@1.55.1
+    npm install --silent --no-save --prefix "${OUT}" playwright-core@1.66.1
 fi
 
 OUT="${OUT}" NODE_PATH="${OUT}/node_modules" node --test "$@" "${ROOT}/crates/mono/tests/places/page.cjs"

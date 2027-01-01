@@ -18,7 +18,7 @@ OUT="${ROOT}/local/detente-shots"
 mkdir -p "${OUT}"
 
 if [ ! -d "${OUT}/node_modules/playwright-core" ]; then
-    npm install --silent --no-save --prefix "${OUT}" playwright-core@1.55.1
+    npm install --silent --no-save --prefix "${OUT}" playwright-core@1.66.1
 fi
 
 NODE_PATH="${OUT}/node_modules" node "${ROOT}/crates/detente/web/shots/shots.cjs" "${OUT}" "${1:-light}" "${2:-phone}"

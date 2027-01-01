@@ -36,6 +36,8 @@ async function page(path, answers, prepare = () => {}) {
   window.Element.prototype.scrollIntoView = function () { scrolled.push(this); };
   window.scrollTo = (_, top) => { scrolled.push(top); };
   window.CSS = { escape: (name) => name };
+  // Narrow and with a mouse, unless the test says otherwise: jsdom's own window is 1024 wide.
+  window.matchMedia = () => ({ matches: false });
   prepare(window);
   const made = app(window);
   await made.started;
