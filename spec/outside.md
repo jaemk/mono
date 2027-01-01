@@ -112,3 +112,8 @@ after that.
 What is on the page stays where it is while the page loads. What only works with scripts (`Use my location`, the radar) has
 its place from the start when they run, and the fonts are the site's own (`static/outside`, SIL OFL), so no other
 service is asked for anything by the browser.
+
+### OUT-14
+The radar's source is behind a cache that can answer an address for two hours with what it was told first. A tile's
+address has its time, so that does no harm. The two files that say what is newest (the last picture and the last run of
+the model) keep their address, so each time they are asked for with a query that the cache hasn't answered yet.

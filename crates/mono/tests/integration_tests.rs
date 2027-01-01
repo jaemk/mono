@@ -2205,7 +2205,8 @@ fn radar_tile() -> Vec<u8> {
 
 /// Run a stand-in for the radar's source, and have outside ask it. Its tiles
 /// are 30 dBZ all over. If the first one asked for is in row 24 the answer is
-/// an error, and in row 25 there is none.
+/// an error, and in row 25 there is none. Without a query, what it says is
+/// newest was so two hours ago (OUT-14).
 /// Returns how many tiles it was asked for, and when its radar is from.
 async fn fake_radar() -> (Arc<AtomicUsize>, jiff::Timestamp) {
     let five_minutes = jiff::TimestampRound::new()
@@ -2217,19 +2218,27 @@ async fn fake_radar() -> (Arc<AtomicUsize>, jiff::Timestamp) {
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
     let images = "/data/gis/images/4326";
+    let newest = move |query: Option<String>| {
+        let old = if query.is_some() { 0 } else { 2 };
+        seen - jiff::SignedDuration::from_hours(old)
+    };
     let source = axum::Router::new()
         .route(
             &format!("{images}/USCOMP/n0q_0.json"),
-            axum::routing::get(move || async move {
-                axum::Json(serde_json::json!({"meta": {"valid": seen}}))
-            }),
+            axum::routing::get(
+                move |axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                    axum::Json(serde_json::json!({"meta": {"valid": newest(query)}}))
+                },
+            ),
         )
         .route(
             &format!("{images}/hrrr/refd_1080.json"),
-            axum::routing::get(move || async move {
-                let run = seen - jiff::SignedDuration::from_hours(1);
-                axum::Json(serde_json::json!({"model_init_utc": run}))
-            }),
+            axum::routing::get(
+                move |axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                    let run = newest(query) - jiff::SignedDuration::from_hours(1);
+                    axum::Json(serde_json::json!({"model_init_utc": run}))
+                },
+            ),
         )
         .route(
             "/cache/tile.py/1.0.0/{layer}/{z}/{x}/{y}",
