@@ -303,8 +303,9 @@ test("stats show each month and category for both of us", async (t) => {
     mine: {
       months: months({ 12: { bought_cents: 17500, small_cents: 850, kept_cents: 40000, approved: 1, refused: 2, withdrawn: 1 } }),
       categories: [{ category: "tech", spent_cents: 17500, worth_avg: 4.5, worth_n: 2 }, { category: "food and drink", spent_cents: 850, worth_avg: null, worth_n: 0 }],
+      uses: { n: 5, less: 2 },
     },
-    partner: { months: months({}), categories: [] },
+    partner: { months: months({}), categories: [], uses: { n: 1, less: 1 } },
   }] } });
   t.after(page.stop);
   const [mine, partner] = page.qa(".group");
@@ -323,6 +324,8 @@ test("stats show each month and category for both of us", async (t) => {
     ["tech$1754.5 of 5", "food and drink$9-"]);
   assert.equal(partner.querySelector("h2").textContent, "Alex");
   assert.match(partner.textContent, /Nothing decided in the last year/);
+  assert.match(mine.textContent, /You use 2 of 5 buys less often than expected\.$/);
+  assert.match(partner.textContent, /Alex uses a buy less often than expected\.$/);
   // twelve months of nothing aren't listed
   assert.equal(partner.querySelectorAll("table").length, 0);
 });

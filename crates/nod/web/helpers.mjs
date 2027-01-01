@@ -64,12 +64,17 @@ export function req(extra = {}) {
     worth_rating: null,
     worth_note: null,
     worth_dismissed: false,
+    used: null,
+    used_at: null,
+    used_dismissed: false,
+    use_cents: null,
     prior_id: null,
     next_id: null,
     gift: null,
     said: null,
     comments: 0,
     rated: null,
+    uses: null,
     events: [],
     allowance: null,
     buys: null,
@@ -85,13 +90,13 @@ export function theirs(extra = {}) {
 }
 
 export function home(extra = {}) {
-  return { ...JAMES, mine: [], worth_due: [], ended: [], subs: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
+  return { ...JAMES, mine: [], worth_due: [], use_due: [], ended: [], subs: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
     partner_allowance: null, buys: null, partner_buys: null, decided: [], ...extra };
 }
 
 export function rules(extra = {}) {
   return { mine: RULES, mine_text: { tiers: "1 day from $50, 3 days from $200, 7 days from $1,000" }, changes: [],
-    partner: RULES, allowance: null, buys: null, rated: {}, earlier: [], ...extra };
+    partner: RULES, allowance: null, buys: null, rated: {}, uses: {}, earlier: [], ...extra };
 }
 
 const BLOCKS = new Set(["P", "DIV", "LI", "DT", "DD", "H1", "H2", "H3", "SECTION", "NAV", "FORM", "BUTTON", "SMALL",

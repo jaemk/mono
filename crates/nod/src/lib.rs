@@ -32,6 +32,7 @@ pub mod surprise;
 pub mod sweep;
 pub mod test_utils;
 pub mod todos;
+pub mod uses;
 pub mod wants;
 
 pub use config::Config;

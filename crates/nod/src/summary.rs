@@ -10,6 +10,7 @@ use crate::no_buy;
 use crate::requests::{decided_by, parked_until, REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
 use crate::subs;
+use crate::uses;
 use crate::wants;
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
@@ -361,7 +362,7 @@ pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
              'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
              'auto_approved', r.auto_approved, 'parked_until', ",
         parked_until!(),
-        ", 'worth_rating', r.worth_rating) ORDER BY r.id DESC), '[]')
+        ", 'worth_rating', r.worth_rating, 'used', r.used) ORDER BY r.id DESC), '[]')
          FROM (SELECT * FROM requests q WHERE q.requester_id = $1
                    AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)
                ORDER BY q.id DESC LIMIT $2) r"
@@ -469,6 +470,20 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         me.id(),
     )
     .await?;
+    // what was bought long enough ago to say how often it's used (NOD-97)
+    let use_due = list(
+        &mut conn,
+        me,
+        &format!(
+            "{} AND r.used IS NULL AND NOT r.used_dismissed
+             AND r.bought_at <= now() - make_interval(days => {})",
+            uses::ASKED_OF,
+            uses::ASK_DAYS
+        ),
+        "r.bought_at",
+        me.id(),
+    )
+    .await?;
     // what ended lately without the requester doing it (NOD-31)
     let ended = list(
         &mut conn,
@@ -544,6 +559,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["start"] = start(&mut conn, me).await?;
     body["mine"] = mine;
     body["worth_due"] = worth_due;
+    body["use_due"] = use_due;
     body["returns_due"] = json!(returns_due);
     body["goal"] = goals::load(&mut conn, me).await?;
     body["ended"] = ended;
@@ -856,7 +872,8 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
     .bind(end.to_sqlx())
     .fetch_one(&mut *conn)
     .await?;
-    Ok(json!({ "months": months, "categories": categories }))
+    let uses = uses::of_all(conn, member, start, end).await?;
+    Ok(json!({ "months": months, "categories": categories, "uses": uses }))
 }
 
 pub async fn stats(db: &DbPool, me: &Me) -> Result<Value> {

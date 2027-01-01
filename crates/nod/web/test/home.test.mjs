@@ -149,6 +149,36 @@ test("worth it? is answered with a tap, or skipped", async (t) => {
   assert.equal(page.toast(), "Back to rating Rain shell.");
 });
 
+test("how often something is used is answered with a tap, or skipped", async (t) => {
+  const due = [7, 8].map((id) => req({ id, title: "Thing " + id, state: "bought", actual_cents: 18900, bought_at: "2026-09-10T17:00:00Z", use: "weekly" }));
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ use_due: due })],
+    "POST /nod/api/requests/7/use": [200, due[0]],
+  } });
+  t.after(page.stop);
+  assert.equal(page.qa(".worth").length, 1);
+  assert.match(page.text(".worth"), /^Thing 7, bought Sep 10 for \$189\. You said you'd use it weekly\. How often do you\? .* 1 more to say after this\.$/);
+  assert.deepEqual(page.qa(".use-pick button").map((b) => b.textContent), ["daily", "weekly", "monthly", "rarely", "never", "skip"]);
+  await page.click("monthly", ".worth");
+  assert.deepEqual(page.last("POST /nod/api/requests/7/use").body, { used: "monthly" });
+  assert.equal(page.toast(), "Saved.");
+  await page.click("undo", "#toast");
+  assert.deepEqual(page.last("POST /nod/api/requests/7/use").body, { undo: true });
+  assert.equal(page.toast(), "Back to how often you use Thing 7.");
+  await page.click("skip", ".worth");
+  assert.deepEqual(page.last("POST /nod/api/requests/7/use").body, { dismiss: true });
+  assert.equal(page.toast(), "Skipped.");
+  // whether it was worth it comes first
+  page.route("GET /nod/api/home", [200, home({ use_due: due.slice(1), worth_due: due.slice(1) })]);
+  await page.app.go("/nod");
+  assert.equal(page.qa(".worth").length, 1);
+  assert.match(page.text(".worth"), /Worth it\?/);
+  // a server a deploy hasn't reached yet doesn't say
+  page.route("GET /nod/api/home", [200, home({ use_due: undefined })]);
+  await page.app.go("/nod");
+  assert.equal(page.qa(".worth").length, 0);
+});
+
 test("more time is given from the list of what was decided", async (t) => {
   const asked = theirs({ state: "expired", ended_at: at(-D), approved_cents: 43000, time_asked: true, can_give_time: true });
   const page = await boot({ path: "/nod/decide", routes: {

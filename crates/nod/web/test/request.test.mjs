@@ -183,6 +183,8 @@ test("the ask form says when the same thing was asked for or bought before", asy
     ["approved", {}, "Alex already said yes to Mechanical keyboards."],
     ["bought", { bought_at: at(-3 * D), actual_cents: 17500 }, "You bought Mechanical keyboards Dec 13 for $175."],
     ["bought", { bought_at: at(-3 * D), actual_cents: 17500, worth_rating: 2 }, "You bought Mechanical keyboards Dec 13 for $175, and rated it 2 of 5."],
+    ["bought", { bought_at: at(-95 * D), actual_cents: 17500, used: "never" }, "You bought Mechanical keyboards Sep 12 for $175. You never use it."],
+    ["bought", { bought_at: at(-95 * D), buyer_id: 2, buyer: "Alex", worth_rating: 2, used: "monthly" }, "Alex bought you Mechanical keyboards Sep 12, and you rated it 2 of 5. You use it monthly."],
     ["returned", {}, "You bought Mechanical keyboards and returned it Dec 13."],
     ["refused", {}, "You asked for Mechanical keyboards, and Alex said no Dec 13."],
     ["withdrawn", {}, "You asked for Mechanical keyboards, and let it go Dec 13."],
@@ -209,7 +211,7 @@ test("the ask form says when the same thing was asked for or bought before", asy
   await page.click("edit");
   assert.equal(page.text("#before"), "");
   // a server a deploy hasn't reached yet doesn't say
-  page.route("GET /nod/api/rules", [200, { ...rules(), earlier: undefined, rated: undefined }]);
+  page.route("GET /nod/api/rules", [200, { ...rules(), earlier: undefined, rated: undefined, uses: undefined }]);
   await page.app.go("/nod/ask");
   await page.type("[name=price]", "180");
   assert.match(page.text("#wait"), /1 day/);
@@ -240,6 +242,31 @@ test("what was bought in a category says how it was rated", async (t) => {
   await page.app.go("/nod/decide");
   assert.match(page.text(".card"), /Alex rated a buy in home 2 of 5\./);
   assert.equal(page.button("asked for before").getAttribute("href"), "/nod/r/4");
+});
+
+test("what was bought in a category says how often it's used", async (t) => {
+  const page = await boot({ path: "/nod/ask?title=Hat", routes: {
+    "GET /nod/api/rules": [200, rules({ uses: { tech: { n: 5, less: 3 }, books: { n: 1, less: 0 }, home: { n: 2, less: 0 } } })],
+    "GET /nod/api/requests/20": [200, theirs({ rated: { n: 1, avg: 2 }, uses: { n: 1, less: 1 } })],
+    "GET /nod/api/home": [200, home({ decide: [theirs({ uses: { n: 4, less: 4 } })] })],
+  } });
+  t.after(page.stop);
+  const pick = async (category) => {
+    const i = page.q(`input[name=category][value="${category}"]`);
+    i.checked = true;
+    i.dispatchEvent(new page.w.Event("change", { bubbles: true }));
+  };
+  await page.type("[name=price]", "180");
+  for (const [category, words] of [["tech", "You use 3 of 5 buys in tech less often than expected."],
+    ["books", "You use a buy in books at least as often as expected."],
+    ["home", "You use 2 buys in home at least as often as expected."], ["hobby", ""]]) {
+    await pick(category);
+    assert.equal(page.text("#ask-month"), words);
+  }
+  await page.app.go("/nod/r/20");
+  assert.match(page.text(".card"), /Alex rated a buy in home 2 of 5\. Alex uses a buy in home less often than expected\./);
+  await page.app.go("/nod/decide");
+  assert.match(page.text(".card"), /Alex uses 4 of 4 buys in home less often than expected\./);
 });
 
 test("asking checks each answer, posts the draft, and opens the request", async (t) => {
@@ -1000,6 +1027,57 @@ test("a rating is changed, and a skipped one given after all", async (t) => {
   r = theirs({ id: 10, state: "bought", actual_cents: 18000, bought_at: at(-40 * D), worth_rating: 4 });
   await page.app.go("/nod/r/10");
   assert.equal(page.text(".worth-line"), "Worth it: 4 of 5");
+});
+
+test("how often it's used is said on its page, and changed there", async (t) => {
+  const had = (extra) => req({ state: "bought", actual_cents: 18000, bought_at: at(-95 * D), worth_rating: 4, ...extra });
+  let r = had({ bought_at: at(-89 * D) });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": () => [200, r],
+    "POST /nod/api/requests/10/use": () => [200, r],
+  } });
+  t.after(page.stop);
+  const shows = async (next) => {
+    r = next;
+    await page.app.go("/nod/r/10");
+  };
+  assert.equal(page.q(".use-pick"), null);
+  await shows(had());
+  assert.match(page.text(".card"), /You said you'd use it daily\. How often do you\?/);
+  await page.click("skip", ".use-pick");
+  assert.deepEqual(page.last("POST /nod/api/requests/10/use").body, { dismiss: true });
+  assert.equal(page.toast(), "Skipped.");
+  await shows(had({ used_dismissed: true }));
+  assert.equal(page.q(".use-pick"), null);
+  await page.click("say how often you use it");
+  await page.click("weekly", ".use-pick");
+  assert.deepEqual(page.last("POST /nod/api/requests/10/use").body, { used: "weekly" });
+  assert.equal(page.toast(), "Saved.");
+
+  const line = () => page.qa(".worth-line").map((l) => l.textContent).at(-1);
+  await shows(had({ used: "weekly", use_cents: 1385, events: [event("used", { used: "never", expected: "daily" }), event("unsaid", {}),
+    event("used", { used: "monthly", expected: "daily" }), { ...event("used", { used: "daily", expected: "daily" }), by: "Alex", by_id: 2 }, { ...event("unsaid", {}), by: "Alex", by_id: 2 }] }));
+  assert.equal(line(), "Used weekly, not daily. About $13.85 a use.change it");
+  assert.match(page.text(".history"), /You never use it(?!,)/);
+  assert.match(page.text(".history"), /You use it monthly, not daily/);
+  assert.match(page.text(".history"), /You took back how often you use it/);
+  assert.match(page.text(".history"), /Alex uses it daily, as expected/);
+  assert.match(page.text(".history"), /Alex took back how often they use it/);
+  await page.click("change it");
+  assert.deepEqual(page.qa(".use-pick [aria-pressed=true]").map((b) => b.textContent), ["weekly"]);
+  assert.throws(() => page.button("skip", ".use-pick"));
+  await shows(had({ used: "daily", use_cents: 189 }));
+  assert.equal(line(), "Used daily, as expected. About $1.89 a use.change it");
+
+  // the partner only reads it
+  await shows(theirs({ id: 10, state: "bought", actual_cents: 18000, bought_at: at(-95 * D), used: "never" }));
+  assert.equal(line(), "Never used.");
+  // nothing is asked of what can't be said to be used, or by an older server
+  for (const other of [had({ use: null }), had({ every: "month", renews_on: "2027-01-10", renew_cents: 1500 }), had({ state: "returned" }),
+    had({ used: undefined }), theirs({ id: 10, state: "bought", actual_cents: 18000, bought_at: at(-95 * D) })]) {
+    await shows(other);
+    assert.equal(page.q(".use-pick"), null);
+  }
 });
 
 test("a comment being written is still there after deciding or leaving", async (t) => {

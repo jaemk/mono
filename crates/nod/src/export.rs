@@ -67,7 +67,8 @@ const LISTS: [List; 9] = [
                   'bought_by', (SELECT name FROM members WHERE id = r.buyer_id),
                   'return_by', r.return_by, 'renews_on', r.renews_on, 'renew_cents', r.renew_cents,
                   'cancelled_at', r.cancelled_at, 'worth_rating', r.worth_rating,
-                  'worth_note', r.worth_note, 'ended_at', r.ended_at,
+                  'worth_note', r.worth_note, 'used', r.used, 'used_at', r.used_at,
+                  'ended_at', r.ended_at,
                   'todos', (SELECT json_agg(json_build_object('what', t.what, 'done_at', t.done_at)
                           ORDER BY t.id)
                       FROM todos t WHERE t.request_id = r.id),

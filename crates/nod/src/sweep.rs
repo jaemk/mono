@@ -12,6 +12,7 @@ use crate::returns;
 use crate::subs::{self, cost, Every};
 use crate::summary::{self, WORTH_DAYS};
 use crate::surprise::{self, TITLES};
+use crate::uses;
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -37,6 +38,8 @@ pub struct Swept {
     pub expired: u64,
     pub ending: u64,
     pub worth: u64,
+    /// Purchases old enough to say how often they're used (NOD-97).
+    pub uses: u64,
     /// Subscription payments made, and "still using it?" asked (NOD-55,
     /// NOD-57).
     pub renewed: u64,
@@ -60,6 +63,7 @@ impl Swept {
             + self.expired
             + self.ending
             + self.worth
+            + self.uses
             + self.renewed
             + self.still
             + self.keeping
@@ -348,6 +352,9 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         .await?;
     }
     count(&mut swept.worth, &rows);
+
+    let rows = uses::sweep(conn, now).await?;
+    count(&mut swept.uses, &rows);
     Ok(more)
 }
 

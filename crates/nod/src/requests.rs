@@ -18,6 +18,7 @@ use crate::rules::{self, Rules};
 use crate::subs::{self, cost, per, year_cents, Every};
 use crate::surprise;
 use crate::todos;
+use crate::uses::{use_cents, used_less};
 use crate::wants;
 use axum::http::StatusCode;
 use common::db::DbPool;
@@ -156,7 +157,7 @@ pub fn optional(raw: Option<&str>, what: &str, max: usize, lines: bool) -> Resul
     Ok((!s.is_empty()).then_some(s))
 }
 
-fn one_of(raw: &str, options: &[&str], what: &str) -> Result<String> {
+pub fn one_of(raw: &str, options: &[&str], what: &str) -> Result<String> {
     let s = raw.trim();
     options
         .iter()
@@ -304,7 +305,10 @@ pub(crate) use parked_until;
 /// may nudge: two days since it began to wait, or since the last nudge
 /// (NOD-44). `said` is the latest comment, or note with a decision
 /// (NOD-45). `rated` is how the requester rated what else they bought in its
-/// category, or null with none rated or once this one ended (NOD-49).
+/// category, or null with none rated or once this one ended (NOD-49), and
+/// `uses` how many of those they use less often than they expected (NOD-97).
+/// `used` is how often they use it a while after buying it, and `use_cents`
+/// about what each use has cost.
 /// `can_ask_time` is whether the requester may ask for more time to buy it,
 /// and `can_give_time` whether their partner may give it (NOD-52). A
 /// subscription has its next payment and what was paid so far (NOD-55), and
@@ -358,6 +362,13 @@ pub const REQUEST_JSON: &str = concat!(
             jsonb_build_object('n', count(*), 'avg', round(avg(o.worth_rating), 1)::float8) END
         FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
             AND o.state = 'bought' AND o.worth_rating IS NOT NULL) END,
+    'uses', CASE WHEN r.ended_at IS NULL AND r.hidden IS NULL THEN (
+        SELECT CASE WHEN count(*) > 0 THEN
+            jsonb_build_object('n', count(*), 'less', count(*) FILTER (WHERE ",
+    used_less!("o"),
+    ")) END
+        FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
+            AND o.state = 'bought' AND o.used IS NOT NULL) END,
     'time_asked', r.time_asked,
     'can_ask_time', r.requester_id = $1 AND NOT r.time_asked AND NOT r.auto_approved AND (
         (r.state = 'approved' AND r.approval_ends <= now() + interval '2 days')
@@ -390,6 +401,9 @@ pub const REQUEST_JSON: &str = concat!(
     'todos', (SELECT jsonb_agg(jsonb_build_object('id', t.id, 'what', t.what,
         'done', t.done_at IS NOT NULL) ORDER BY t.id) FROM todos t WHERE t.request_id = r.id),
     'todo_check', r.todo_check,
+    'used', r.used, 'used_at', r.used_at, 'used_dismissed', r.used_dismissed, 'use_cents', ",
+    use_cents!(),
+    ",
     'decided_by', ",
     decided_by!("r"),
     ",
@@ -435,7 +449,7 @@ pub struct Req {
     link: Option<String>,
     why: String,
     replaces: Option<String>,
-    use_freq: String,
+    pub use_freq: String,
     checked: String,
     items: Vec<Item>,
     offer_ends: Option<Date>,
@@ -443,6 +457,8 @@ pub struct Req {
     pub approved_cents: Option<i64>,
     pub asked_at: Timestamp,
     worth_rating: Option<i32>,
+    /// How often they said they use it (NOD-97).
+    pub used: Option<String>,
     has_next: bool,
     /// Whether the approver checks that its to-dos are done (NOD-79).
     pub todo_check: bool,
@@ -570,6 +586,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         approved_cents: row.get("approved_cents"),
         asked_at: row.get::<jiff_sqlx::Timestamp, _>("asked_at").to_jiff(),
         worth_rating: row.get("worth_rating"),
+        used: row.get("used"),
         has_next: row.get("has_next"),
         todo_check: row.get("todo_check"),
         unasked: row.get("unasked"),
@@ -837,16 +854,16 @@ async fn insert(
         Some(until) => surprise::near(me, until)?,
         None => false,
     };
-    // whether a gift was worth it isn't for who gave it to say
+    // whether a gift was worth it, or is used, isn't for who gave it to say
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
              prior_id, every, items, offer_ends, hidden, hidden_until, hidden_told,
-             worth_dismissed, worth_notified, auto_approved, gift)
+             worth_dismissed, worth_notified, used_dismissed, used_notified, auto_approved, gift)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
              greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15, $16,
-             $17, $18, $19, $17 IS NOT NULL, $17 IS NOT NULL, $20,
+             $17, $18, $19, $17 IS NOT NULL, $17 IS NOT NULL, $17 IS NOT NULL, $17 IS NOT NULL, $20,
              coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
          FROM (SELECT now() + make_interval(hours => $11) AS own) w
          RETURNING id, state, own_decide_after IS NOT NULL AS held",
@@ -1798,7 +1815,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<bool> {
                  WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
              bought_at = NULL, actual_cents = NULL, buyer_id = NULL, ended_at = NULL,
              return_by = NULL, return_ask_on = NULL, return_due = false,
-             approval_ends = CASE WHEN approved_cents IS NOT NULL
+             used = NULL, used_at = NULL, approval_ends = CASE WHEN approved_cents IS NOT NULL
                  THEN greatest(approval_ends, now() + interval '1 day') END
          WHERE id = $1 AND ended_at > now() - make_interval(hours => $2)",
     )
