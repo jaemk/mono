@@ -252,7 +252,7 @@ const crossed = (page) =>
     );
   });
 
-for (const size of [[1280, 720], [390, 844], [360, 640], [667, 375]])
+for (const size of [[1280, 720], [390, 844], [390, 805], [390, 740], [360, 640], [667, 375]])
   test(`what the owners of the buoys ask for is in sight at ${size.join("x")}`, () =>
     visit(size, async (page) => {
       const words =

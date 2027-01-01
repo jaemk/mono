@@ -840,19 +840,21 @@ footer.folded #credit {
   translate: -50% 0;
 }
 
-/* On a laptop the title and the card do not both fit whole, nor on a small phone with the zoom
+/* On a laptop the title and the card do not both fit whole, nor on most phones with the zoom
    buttons between them. */
-@media (min-width: 40.01rem) and (max-height: 54rem), (max-width: 40rem) and (max-height: 46rem) {
+@media (min-width: 40.01rem) and (max-height: 54rem), (max-width: 40rem) and (max-height: 56rem) {
   body:has(#card:not([hidden])) :is(#sky, #hint, #news) {
     display: none;
   }
 }
 
-@media (max-width: 40rem) and (max-height: 46rem) {
+@media (max-width: 40rem) and (max-height: 56rem) {
   body:has(#card:not([hidden])) #elsewhere {
     display: none;
   }
+}
 
+@media (max-width: 40rem) and (max-height: 50rem) {
   /* Room for the zoom buttons between the title and a footer that has the credit. */
   body:has(#credit) :is(#sky, #north),
   body:has(#credit):has(#replay:not([hidden])) #hint,
@@ -899,7 +901,11 @@ footer.folded #credit {
 
   /* In the middle of what the title and the card leave free. */
   #zoom {
-    top: calc((var(--head, 10rem) + 100dvh - var(--foot, 9rem) - var(--card, 0px)) / 2);
+    top: calc((var(--margin) + var(--head, 10rem) + 100dvh - var(--foot, 9rem)) / 2);
+  }
+
+  body:has(#card:not([hidden])) #zoom {
+    top: calc((var(--margin) + var(--head, 10rem) + 100dvh - var(--foot, 9rem) - var(--gap) - var(--card, 0px)) / 2);
   }
 
   body:has(#card:not([hidden])) :is(#north, #open-about) {
