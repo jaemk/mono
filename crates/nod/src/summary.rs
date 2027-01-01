@@ -359,7 +359,7 @@ pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
         decided_by!("r"),
         ",
              'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
-             'parked_until', ",
+             'auto_approved', r.auto_approved, 'parked_until', ",
         parked_until!(),
         ", 'worth_rating', r.worth_rating) ORDER BY r.id DESC), '[]')
          FROM (SELECT * FROM requests q WHERE q.requester_id = $1
@@ -582,15 +582,16 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
             subscriptions(&mut conn, me, p.id).await?,
             buys(&mut conn, p.id, me).await?,
             // what can still be taken back (NOD-40), or given more time
-            // (NOD-52), with what more time was asked for first
+            // (NOD-52), with what more time was asked for first; not what was
+            // approved without them (NOD-96)
             list(
                 &mut conn,
                 me,
                 &format!(
-                    "(r.state IN ('approved', 'todo', 'parked')
+                    "((r.state IN ('approved', 'todo', 'parked') AND NOT r.auto_approved)
                      OR (r.state = 'bought' AND r.buyer_id IS NOT NULL
                          AND r.ended_at > now() - make_interval(hours => {UNBUY_HOURS}))
-                     OR (r.state IN ('refused', 'expired')
+                     OR (r.state IN ('refused', 'expired') AND NOT r.auto_approved
                          AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})
                          AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)))"
                 ),
@@ -801,15 +802,15 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
             .timestamp();
         let row: (i64, i64, i64, i64, i64, i64, i64) =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "WITH ended AS (SELECT q.state, q.unasked, q.every, {} AS at FROM requests q
-                 WHERE q.requester_id = $1 AND q.ended_at IS NOT NULL)
+                "WITH ended AS (SELECT q.state, q.unasked, q.auto_approved, q.every, {} AS at
+                 FROM requests q WHERE q.requester_id = $1 AND q.ended_at IS NOT NULL)
              SELECT
                  (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
                   WHERE member_id = $1 AND kind <> 'small' AND at >= $2 AND at < $3)::bigint,
                  (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
                   WHERE member_id = $1 AND kind = 'small' AND at >= $2 AND at < $3)::bigint,
                  (SELECT count(*) FROM ended WHERE state IN ('bought', 'returned', 'expired')
-                      AND NOT unasked AND at >= $2 AND at < $3),
+                      AND NOT unasked AND NOT auto_approved AND at >= $2 AND at < $3),
                  (SELECT count(*) FROM ended WHERE state = 'refused' AND at >= $2 AND at < $3),
                  (SELECT count(*) FROM ended WHERE state = 'withdrawn' AND at >= $2 AND at < $3),
                  (SELECT count(*) FROM ended WHERE state = 'expired' AND at >= $2 AND at < $3),

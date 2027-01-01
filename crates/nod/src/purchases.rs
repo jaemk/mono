@@ -9,8 +9,8 @@ use crate::money::{check_price, dollars};
 use crate::notify::{self, Note};
 use crate::requests::{
     buyer_only, check_link, day_text, event, full, lock, not_now, room_today, text, too_late,
-    too_small_for, with_note, Clean, Req, MAX_SMALL_A_DAY, MAX_TITLE_CHARS, MAX_WHY_CHARS,
-    SAME_ASK_MINUTES, UNBUY_HOURS,
+    with_note, Clean, Req, MAX_SMALL_A_DAY, MAX_TITLE_CHARS, MAX_WHY_CHARS, SAME_ASK_MINUTES,
+    UNBUY_HOURS,
 };
 use crate::rules;
 use crate::subs::{self, cost, Every};
@@ -158,13 +158,20 @@ pub async fn correct(db: &DbPool, me: &Me, id: i64, c: &Correction) -> Result<()
         .execute(&mut *tx)
         .await?;
     event(&mut tx, id, Some(me), "corrected", Value::Object(data)).await?;
-    if let Some(partner) = &me.partner {
-        let approved = r.approved_cents.filter(|_| r.requester_id == me.id());
-        if let Some(approved) = approved.filter(|_| cents != was) {
-            let rules = rules::load(&mut tx, me.id()).await?;
-            if !rules.within_slack(approved, cents) {
-                said.push(format!("You approved {}.", dollars(approved)));
-            }
+    let rules = rules::load(&mut tx, me.id()).await?;
+    let over = cents != was && r.requester_id == me.id() && r.costs_too_much(&rules, cents);
+    // what they weren't asked to approve they hear of if it cost more than that
+    // goes for, before or now
+    let too_much = over || r.costs_too_much(&rules, was);
+    let partner = me.partner.as_ref();
+    if let Some(partner) = r.told(me).or(partner.filter(|_| too_much)) {
+        if let Some(approved) = r.approved_cents.filter(|_| over) {
+            said.push(if r.auto_approved {
+                let most = dollars(rules.ask_over_cents);
+                format!("It wasn't asked for, as {most} or under needs no approval.")
+            } else {
+                format!("You approved {}.", dollars(approved))
+            });
         }
         let title = if cents != was {
             format!("{} corrected what {} cost", me.member.name, r.title)
@@ -297,7 +304,7 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
     }
     let ask_over = rules::load(&mut tx, me.id()).await?.ask_over_cents;
     if every.is_none() && price <= ask_over {
-        return Err(too_small_for(&d, ask_over));
+        return Err(small(&d, ask_over));
     }
     room_today(&mut tx, me).await?;
     let told = match d.hidden_until {
@@ -467,6 +474,24 @@ fn lately(me: &Me, raw: Option<&str>) -> Result<Option<Timestamp>> {
     let (now, tz) = (Timestamp::now(), me.time_zone());
     let first = day_of(now, &tz).checked_sub(LOG_DAYS.days())?;
     moment(raw, first, now, &tz).map(Some)
+}
+
+/// `400 small` for something bought without asking, at a price that didn't need
+/// it, so it's a small buy (NOD-20). Those can be seen, so a gift is one once
+/// it's given (NOD-94).
+fn small(d: &Clean, ask_over: i64) -> ApiError {
+    let given = match d.hidden_until {
+        Some(_) => " once you've given it, as your partner can see those",
+        None => "",
+    };
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "small",
+        format!(
+            "{} or under needs no request; log it as a small buy{given}",
+            dollars(ask_over)
+        ),
+    )
 }
 
 /// `400 over` for a small buy that has to be asked for.
