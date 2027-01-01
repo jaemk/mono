@@ -18,7 +18,7 @@ are from the outages of December 2026 and the days around them. Fly doesn't show
 
 | What | Wrong when | Minutes |
 |------|------------|---------|
-| a page of each host: kominick.com, needanod.com, detente.sh, strata.kominick.com | it answers anything but 200 | 3 |
+| a page of each host: kominick.com, needanod.com, detente.sh, strata.kominick.com, tidepools.earth | it answers anything but 200 | 3 |
 | the sites' databases (WATCH-1) | one doesn't answer, takes no writes, or is missing | 3 |
 | `kom-pg` (`spec/database.md`) | Fly calls it anything but ready | 5 |
 | its primary | there isn't exactly one | 10 |

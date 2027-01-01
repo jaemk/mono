@@ -16,6 +16,7 @@ export const PAGES = [
   "https://needanod.com/",
   "https://detente.sh/status",
   "https://strata.kominick.com/",
+  "https://tidepools.earth/",
 ];
 /** The sites that keep something. */
 export const SITES = ["komino", "nod", "paste", "spot", "threeway", "tidepool", "herring", "drift"];

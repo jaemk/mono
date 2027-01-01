@@ -12,7 +12,8 @@ is in [tidepool-checkpoints.md](tidepool-checkpoints.md).
 
 ### SIDE-1
 `/tidepool/` serves the page, compressed. The same path without the last slash redirects (308) there,
-as the page names its files relative to it.
+as the page names its files relative to it. Where the pools have a host of their own, they are there
+instead (SIDE-16).
 
 ### SIDE-2
 Removed: the server kept nothing of it until SIDE-3. (Threeway was here too, see
@@ -82,8 +83,8 @@ five minutes before what they are about.
 ### SIDE-9
 Each place has a pool of its own, with its own tide, sky, rock, animals, readings, and rules. Quonnie's
 is at `/tidepool/`, Monterey's at `/tidepool/monterey/`, Oahu's at `/tidepool/oahu/`, Bar Harbor's
-at `/tidepool/bar-harbor/`, and Porthleven's at `/tidepool/porthleven/`, and each page leads to the
-others. The times on a page are by the clock of
+at `/tidepool/bar-harbor/`, and Porthleven's at `/tidepool/porthleven/` (without `/tidepool` on their own
+host, SIDE-16), and each page leads to the others. The times on a page are by the clock of
 its place, with the name of its time zone when the visitor's clock shows another time. A change for one
 place leaves the pools of the others as they were. The table `places` has the key of each, and
 `readings`, `rules`, and `checkpoints` refer to it.
@@ -165,10 +166,11 @@ temperature of its water. The kinds of Monterey and Oahu have no such numbers, a
 gets cold enough.
 
 ### SIDE-12
-The page of every pool links one web app manifest (`/tidepool/manifest.webmanifest`: name `Tide pool`,
-start url and scope `/tidepool/`, standalone display) with 192px, 512px, and maskable 512px icons, so the
-pools can be installed to a home screen or desktop as one app. It opens at Quonnie's, which leads to the
-others. There is no service worker.
+The page of every pool links one web app manifest (`manifest.webmanifest`: name `Tide pool`, standalone
+display) with 192px, 512px, and maskable 512px icons, so the pools can be installed to a home screen or
+desktop as one app. Its start url, scope, and icons are relative to it, so it is right at `/tidepool/` and
+on a host of their own (SIDE-16). It opens at Quonnie's, which leads to the others. There is no service
+worker.
 
 ### SIDE-13
 The pool in Porthleven is in the wide shelf of slate northwest of the harbor, on the middle of a shore
@@ -196,7 +198,8 @@ The coastal monitoring programmes ask for these, and the site keeps to them:
 
 - The key is in `TIDEPOOL_CCO_KEY` and goes out in the header `X-API-Key`, never in a url, a log line, or an
   error. Without it nothing is asked, and the pool has no waves and no water temperature.
-- Each request has the `Referer` `https://kominick.com/`, the domain that the key is for.
+- Each request has the `Referer` `https://kominick.com/`, the domain that the key is for. The pools are at
+  another one since (SIDE-16), which needs a key of its own before it can be named here.
 - They measure every 30 minutes. A buoy is asked at most once in 30 minutes, however many visitors and
   servers there are and however often a reading is tried. The table `asked` has the time and the answer of
   the last request for each buoy, and a server asks only when it was the one to write the time there. The
@@ -305,3 +308,13 @@ How often each kind comes is a guess, but matters little: most kinds are at the 
 for. What is known to eat shannies are cod, otters, and birds. Here it is the gull. Not found: whether
 gobies are out by day or by night, and how many prawns a snakelocks catches. Tuning fork weed and kelp get
 longer than they are drawn, and would hide the pool.
+
+### SIDE-16
+With `TIDEPOOL_ORIGIN` the pools have a host of their own, where none of the other sites are. In production
+it is `https://tidepools.earth`: Quonnie Pond is at `/`, the others at `/monterey/`, `/oahu/`,
+`/bar-harbor/`, and `/porthleven/`, and the api at `/api/`. The host with `www.` in front redirects (308) to
+the same page without it. Without the setting the pools are only at `/tidepool/`.
+
+On the other hosts, `/tidepool` and all below it then redirect (308) to the same page there, with the query.
+Only `/tidepool/api/` still answers as before, for pages that were open during the move and for
+fireflies (`spec/fireflies.md`), which asks for the weather at Westerly.

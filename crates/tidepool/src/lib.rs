@@ -1,7 +1,8 @@
 //! Tide pools in Quonochontaug Pond, at `/tidepool/`, in Monterey, at `/tidepool/monterey/`, on
 //! Oahu, at `/tidepool/oahu/`, near Bar Harbor, at `/tidepool/bar-harbor/`, and in Porthleven, at
 //! `/tidepool/porthleven/`, what is measured around them hour by hour, and the states they go on
-//! from. See `spec/side-projects.md` and `spec/tidepool-checkpoints.md`.
+//! from. In production they are on a host of their own. See `spec/side-projects.md` and
+//! `spec/tidepool-checkpoints.md`.
 
 mod britain;
 pub mod checkpoints;
@@ -25,6 +26,8 @@ pub struct Resources {
 pub struct Config {
     /// Whether there is a database. Without it only the page's files are served.
     pub enabled: bool,
+    /// The origin of the pools' own host. Without it they are at `/tidepool/` only (SIDE-16).
+    pub origin: Option<String>,
     pub database_url: String,
     /// Where the National Weather Service, NOAA's tide gauges, its buoys, those of the University of
     /// Maine, and the gauges of the Geological Survey are; changed by tests.
@@ -46,6 +49,7 @@ impl Config {
     pub fn load() -> Self {
         Self {
             enabled: env_or("TIDEPOOL_ENABLED", "false") == "true",
+            origin: Some(env_or("TIDEPOOL_ORIGIN", "")).filter(|origin| !origin.is_empty()),
             database_url: env_or("TIDEPOOL_DATABASE_URL", "postgres://localhost/tidepool"),
             weather_url: env_or("TIDEPOOL_WEATHER_URL", "https://api.weather.gov"),
             gauge_url: env_or(
