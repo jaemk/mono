@@ -87,8 +87,22 @@ afterEach(async (t) => {
   contexts.length = 0;
 });
 
+/** Runs in the page before its scripts: notes what moves without anyone having pressed anything. */
+function watchMoves() {
+  window.moves = [];
+  const name = (node) => node?.id || node?.className || node?.nodeName;
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (!e.hadRecentInput) window.moves.push({ value: e.value, of: e.sources.map((s) => name(s.node)) });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
+}
+
+const DESKTOP = { width: 1280, height: 900 };
+const PHONE = { width: 390, height: 844 };
+
 /** A page in a browser of its own. */
-async function open(size = { width: 1280, height: 900 }) {
+async function open(size = DESKTOP, before = async () => {}) {
   const context = await browser.newContext({ viewport: size, timezoneId: "UTC" });
   contexts.push(context);
   context.setDefaultTimeout(20_000);
@@ -98,10 +112,18 @@ async function open(size = { width: 1280, height: 900 }) {
   page.on("console", (said) => {
     if (/Content.Security.Policy/i.test(said.text())) wrong.push(said.text());
   });
+  await before(page);
   await page.goto(url);
   await page.locator("#game").waitFor();
   return page;
 }
+
+/** Leaves the page for another tab, or comes back to it. */
+const look = (page, away) =>
+  page.evaluate((state) => {
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, away ? "hidden" : "visible");
 
 const shot = (page, name) => page.screenshot({ path: path.join(OUT, `${name}.png`) });
 const answer = async (page, n) => (await (await page.request.get(`${url}api/puzzles/${n}`)).json()).merged;
@@ -166,7 +188,7 @@ test("days follow the player who signs in", async () => {
   assert.match(await page.locator("#saved").innerText(), new RegExp(user.login));
   await page.keyboard.press("Escape");
 
-  const phone = await open({ width: 390, height: 844 });
+  const phone = await open(PHONE);
   assert.equal(await stands(phone, "26 December"), "open");
   await shot(phone, "phone signed out");
   await signIn(phone);
@@ -221,6 +243,58 @@ test("a sign in comes back to the day it left", async () => {
   await signIn(page);
   await page.locator("#which", { hasText: "Number 5" }).waitFor();
   assert.equal(page.url(), `${url}?n=5`);
+});
+
+test("a page left open overnight goes on to the new day", async () => {
+  const [idle, busy] = [await open(), await open()];
+  await busy.locator("#text").fill("// not done yet");
+  for (const page of [idle, busy]) {
+    await look(page, true);
+    await page.context().clock.setFixedTime(new Date("2026-12-27T07:00:00Z"));
+    assert.match(await page.locator("#which").innerText(), /^Number 13/);
+    await look(page, false);
+  }
+  await idle.locator("#which", { hasText: "Number 14, 27 December" }).waitFor();
+  assert.equal(await idle.locator("#later").isDisabled(), true);
+  assert.equal(idle.url(), url);
+  assert.doesNotMatch(await idle.locator("#brief").innerText(), /new puzzle/);
+
+  // What was begun stays, and the new day is after it.
+  await busy.locator("#brief", { hasText: "There's a new puzzle today, after this one." }).waitFor();
+  assert.match(await busy.locator("#which").innerText(), /^Number 13/);
+  assert.equal(await busy.locator("#text").inputValue(), "// not done yet");
+  assert.equal(busy.url(), `${url}?n=13`);
+  await busy.locator("#later").click();
+  await busy.locator("#which", { hasText: "Number 14" }).waitFor();
+  assert.equal(await stands(busy, "27 December"), "open");
+  assert.deepEqual(wrong, []);
+});
+
+test("a day that begins while the page is looked at can be turned to", async () => {
+  const page = await open(DESKTOP, (page) => page.context().clock.install({ time: "2026-12-26T23:59:30Z" }));
+  assert.equal(await page.locator("#later").isDisabled(), true);
+  await page.context().clock.fastForward(90_000);
+  await page.locator("#brief", { hasText: "There's a new puzzle today, after this one." }).waitFor();
+  assert.match(await page.locator("#which").innerText(), /^Number 13/);
+  await page.locator("#later").click();
+  await page.locator("#which", { hasText: "Number 14" }).waitFor();
+});
+
+test("nothing moves while the page loads", async () => {
+  for (const size of [DESKTOP, PHONE]) {
+    const page = await open(size, async (page) => {
+      await page.addInitScript(watchMoves);
+      await page.route("**/api/**", async (route) => {
+        await new Promise((later) => setTimeout(later, 300));
+        await route.continue();
+      });
+    });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(300);
+    const moves = await page.evaluate(() => window.moves);
+    assert.ok(moves.reduce((sum, m) => sum + m.value, 0) < 0.03, `at ${size.width}: ${JSON.stringify(moves)}`);
+    assert.equal(await page.locator("#sign-in").isVisible(), true);
+  }
 });
 
 test("days to come can't be opened", async () => {
