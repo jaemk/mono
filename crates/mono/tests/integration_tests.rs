@@ -1460,8 +1460,10 @@ async fn test_sites_of_files_serve() {
     pool.assert_json(&serde_json::json!({
         "base": null, "checkpoints": [], "rules": [], "readings": [],
     }));
-    // The stream has what was measured for the hours of a year, whatever other tests kept.
-    let hours = server.get("/herring/api/hours/2026").await;
+    // The stream has what was measured for the hours of a year, whatever other tests kept. Only a year
+    // that is over is cached.
+    let year = jiff::Timestamp::now().in_tz("UTC").unwrap().year();
+    let hours = server.get(&format!("/herring/api/hours/{year}")).await;
     hours.assert_status_ok();
     hours.assert_header(header::CACHE_CONTROL, "no-store");
     let hours = hours.json::<serde_json::Value>();
