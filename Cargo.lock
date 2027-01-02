@@ -2560,6 +2560,7 @@ dependencies = [
  "nod",
  "paste",
  "places",
+ "plume",
  "png",
  "rand 0.10.5",
  "reqwest",
@@ -2883,6 +2884,26 @@ name = "places"
 version = "0.1.0"
 dependencies = [
  "fst",
+]
+
+[[package]]
+name = "plume"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-extra",
+ "axum-test",
+ "common",
+ "jiff",
+ "jiff-sqlx",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tower-http",
+ "tracing",
 ]
 
 [[package]]

@@ -41,9 +41,26 @@ impl Mailer {
     /// Send plain text to one address, which [`valid_address`] gave. An error
     /// doesn't say who it was to, so it can be logged.
     pub async fn send(&self, to: &str, subject: &str, text: &str) -> crate::Result<()> {
-        let body = serde_json::json!({
+        self.send_with(to, subject, text, &[]).await
+    }
+
+    /// [`Mailer::send`] with headers of its own, such as `List-Unsubscribe`.
+    pub async fn send_with(
+        &self,
+        to: &str,
+        subject: &str,
+        text: &str,
+        headers: &[(&str, String)],
+    ) -> crate::Result<()> {
+        let mut body = serde_json::json!({
             "from": self.from, "to": [to], "subject": subject, "text": text,
         });
+        if !headers.is_empty() {
+            body["headers"] = headers
+                .iter()
+                .map(|(name, v)| (*name, v.as_str()))
+                .collect();
+        }
         let sent = self.client.post(&self.url).bearer_auth(&self.key);
         let sent = crate::trace::upstream("the email service", sent.json(&body).send());
         let status = sent.await?.status();
