@@ -9,7 +9,7 @@ import { device } from "../assets/static/pages/account.js";
 import { countries, place, STATES } from "../assets/static/places.js";
 import { match, safeNext } from "../assets/static/routes.js";
 import { fresh, zones } from "../assets/static/settings.js";
-import { count, find, overlaps, pieces, selected, trim } from "../assets/static/spans.js";
+import { count, find, overlaps, pieces, selected, trim, unbroken } from "../assets/static/spans.js";
 import * as words from "../assets/static/words.js";
 
 before(() => {
@@ -80,6 +80,16 @@ test("words that are typed in are found where nothing is corrected yet", () => {
   assert.equal(find(body, "le", [{ from: 0, to: 19 }]), null);
   assert.equal(find(body, "la", []), null);
   assert.equal(find(body, "  ", []), null);
+  // copied from the page, where the space before the mark doesn't break
+  assert.deepEqual(find("Tu viens ? Oui", "viens\u00a0?", []), { from: 3, to: 10 });
+  assert.deepEqual(find("Tu viens\u00a0? Oui", "viens ?", []), { from: 3, to: 10 });
+});
+
+test("a line doesn't end before a mark that has a space in French", () => {
+  assert.equal(unbroken("« Ici ? » Oui : non !").replaceAll("\u00a0", "~"), "«~Ici~?~» Oui~: non~!");
+  assert.equal(unbroken("Un, deux\n? a;b"), "Un, deux\n? a;b");
+  const body = "Tu viens ? \u{1F600} « Oui »";
+  assert.equal(count(unbroken(body)), count(body));
 });
 
 /** As much of a document as `selected` looks at: pieces of text, each with where it starts, or a correction. */

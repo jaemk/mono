@@ -200,7 +200,8 @@ test("a letter is written, kept as a draft, and sent", async () => {
   await look(ana, "compose");
   await press(ana, en("compose.send"));
   await ana.locator(".letter.mine").waitFor();
-  assert.equal(await ana.locator(".letter.mine .text").innerText(), FIRST);
+  // as it was written, but that no line ends before the question mark
+  assert.equal(await ana.locator(".letter.mine .text").innerText(), FIRST.replace(" ?", "\u00a0?"));
   assert.equal(await paper.inputValue(), "");
   assert.deepEqual(ana.errors, []);
 });
@@ -249,6 +250,7 @@ test("the letter arrives and is corrected", async () => {
   await press(ben, fr("correct.add"), dialog(ben));
   await dialog(ben).getByText(fr("error.correction_same")).waitFor();
   await dialog(ben).getByLabel(fr("correct.better")).fill("depuis deux ans");
+  assert.equal(await dialog(ben).getByText(fr("error.correction_same")).count(), 0);
   await dialog(ben).getByLabel(fr("correct.comment")).fill("Tu apprends encore, donc « depuis ».");
   await look(ben, "correct-dialog");
   await press(ben, fr("correct.add"), dialog(ben));

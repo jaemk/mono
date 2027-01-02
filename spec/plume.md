@@ -292,8 +292,9 @@ ask. An invitation link's token is not in the logs.
 
 ### PLUME-42
 The pages look like a French school exercise book. Letters are on ruled paper (the Seyes ruling), with
-the lines of text on its lines, written in violet ink, and corrections in red. The dark theme is a
-slate. Headings and signatures are in Playwrite France Moderne, a hand that is taught in French
+the lines of text on its lines, written in violet ink, and corrections in red. A line doesn't end at
+the space that French has before `?`, `!`, `:`, and `;` and inside its quotation marks. The dark theme
+is a slate. Headings and signatures are in Playwrite France Moderne, a hand that is taught in French
 schools, and all else in Andika, which was made for people learning to read. Both are under the SIL
 OFL and served by plume.
 

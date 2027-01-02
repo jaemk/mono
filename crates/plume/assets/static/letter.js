@@ -1,7 +1,7 @@
 // A letter on its ruled paper, with the corrections in it.
 
 import { h } from "./dom.js";
-import { count, pieces } from "./spans.js";
+import { count, pieces, unbroken } from "./spans.js";
 import { t } from "./words.js";
 
 /** A correction as it's shown: what was written struck out, and what it should be. */
@@ -12,8 +12,8 @@ function mark(text, correction, n) {
   return h(
     "span",
     { class: correction.pending ? "corrected unsent" : "corrected" },
-    same ? h("span", { class: "noted" }, text) : h("del", {}, text),
-    !same && replacement && h("ins", {}, replacement),
+    same ? h("span", { class: "noted" }, unbroken(text)) : h("del", {}, unbroken(text)),
+    !same && replacement && h("ins", {}, unbroken(replacement)),
     comment && h("sup", {}, h("span", { class: "unseen" }, `${t("letter.note")} `), String(n)),
   );
 }
@@ -29,10 +29,10 @@ export function sheet({ body, language, corrections = [] }) {
   for (const piece of pieces(body, corrections)) {
     if (piece.correction) {
       const { comment } = piece.correction;
-      if (comment) notes.push(h("li", {}, comment));
+      if (comment) notes.push(h("li", {}, unbroken(comment)));
       text.append(mark(piece.text, piece.correction, notes.length));
     } else {
-      text.append(h("span", { "data-from": at }, piece.text));
+      text.append(h("span", { "data-from": at }, unbroken(piece.text)));
     }
     at += count(piece.text);
   }

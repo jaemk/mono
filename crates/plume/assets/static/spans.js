@@ -34,10 +34,18 @@ export function trim(body, from, to) {
   return from < to ? { from, to } : null;
 }
 
+/**
+ * `text` as it's shown: French has a space before some marks, and inside its quotation marks, and a line
+ * never ends there. Each space stays one character, so spans are the same in both.
+ */
+export const unbroken = (text) => text.replace(/ (?=[»?!:;])|(?<=«) /gu, "\u00a0");
+
 /** Where `text` is first in `body` without touching one of `taken`, or null. */
 export function find(body, text, taken) {
-  const wanted = Array.from(text.trim());
-  const letters = Array.from(body);
+  // what is copied from a letter on the page has the spaces of `unbroken`
+  const plain = (c) => (c === "\u00a0" || c === "\u202f" ? " " : c);
+  const wanted = Array.from(text.trim(), plain);
+  const letters = Array.from(body, plain);
   if (!wanted.length) return null;
   for (let from = 0; from + wanted.length <= letters.length; from += 1) {
     const to = from + wanted.length;

@@ -79,6 +79,8 @@ export function form(parts, button, submit, { more, kind = "main" } = {}) {
     event.preventDefault();
     busy(whole, error, () => submit(event));
   });
+  // what was wrong may not be any more
+  whole.addEventListener("input", () => (error.textContent = ""));
   whole.send = send;
   return whole;
 }
