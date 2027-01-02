@@ -100,6 +100,18 @@ struct PasteRow {
     pub date_queued: Option<jiff::Timestamp>,
 }
 
+impl PasteRow {
+    /// When the paste expires: after its own ttl, or once it is as old as the
+    /// bucket keeps its text, whichever is sooner.
+    fn expires(&self, config: &Config) -> Timestamp {
+        let oldest = self
+            .date_created
+            .checked_add(SignedDuration::from_secs(config.max_paste_age_seconds))
+            .unwrap_or(Timestamp::MAX);
+        self.exp_date.map_or(oldest, |at| at.min(oldest))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Public structs
 // ---------------------------------------------------------------------------
@@ -173,12 +185,12 @@ impl NewPaste {
 
         Ok(Paste {
             id: row.id,
+            expires: row.expires(config),
             key: row.key,
             content: self.content,
             content_type: row.content_type,
             date_created: row.date_created,
             date_viewed: row.date_viewed,
-            exp_date: row.exp_date,
         })
     }
 }
@@ -191,7 +203,8 @@ pub struct Paste {
     pub content_type: String,
     pub date_created: Timestamp,
     pub date_viewed: Timestamp,
-    pub exp_date: Option<Timestamp>,
+    /// When it stops being readable.
+    pub expires: Timestamp,
 }
 
 /// Why a paste can't be read.
@@ -236,8 +249,9 @@ impl Paste {
         Ok(exists)
     }
 
-    /// Query the DB for expired / stale pastes and enqueue each one on
-    /// `deletion_tx` for the deletion worker to process.
+    /// Query the DB for pastes that are expired, or were created before
+    /// `max_cutoff`, and enqueue each one on `deletion_tx` for the deletion
+    /// worker to process.
     ///
     /// The DB rows are **not** deleted here; deletion happens transactionally
     /// in [`Paste::attempt_deletion`] after the corresponding S3 object is
@@ -271,7 +285,7 @@ impl Paste {
              WHERE id IN (
                  SELECT id FROM pastes
                  WHERE
-                     ((exp_date IS NOT NULL AND exp_date < $1) OR date_viewed < $2)
+                     ((exp_date IS NOT NULL AND exp_date < $1) OR date_created < $2)
                      AND (date_queued IS NULL OR date_queued < $3 - INTERVAL '1 hour')
              )
              RETURNING id, storage_uri, date_created",
@@ -387,18 +401,17 @@ impl Paste {
         .ok_or(ReadError::Missing)?;
 
         // Expiry check — route through attempt_deletion for transactional cleanup.
-        if let Some(exp_date) = row.exp_date {
-            if exp_date <= Timestamp::now() {
-                let req = DeletionRequest {
-                    id: row.id,
-                    storage_uri: row.storage_uri.clone(),
-                    date_created: row.date_created,
-                };
-                if let Err(e) = Paste::attempt_deletion(pool, s3, config, &req).await {
-                    warn!("Failed to clean up expired paste id={}: {e}", req.id);
-                }
-                return Err(ReadError::Missing);
+        let expires = row.expires(config);
+        if expires <= Timestamp::now() {
+            let req = DeletionRequest {
+                id: row.id,
+                storage_uri: row.storage_uri.clone(),
+                date_created: row.date_created,
+            };
+            if let Err(e) = Paste::attempt_deletion(pool, s3, config, &req).await {
+                warn!("Failed to clean up expired paste id={}: {e}", req.id);
             }
+            return Err(ReadError::Missing);
         }
 
         // Fetch blob from S3 and parse header. The bucket's own expiry can be
@@ -446,7 +459,7 @@ impl Paste {
             content_type: row.content_type,
             date_created: row.date_created,
             date_viewed: row.date_viewed,
-            exp_date: row.exp_date,
+            expires,
         })
     }
 }
