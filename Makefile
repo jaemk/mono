@@ -3,12 +3,13 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-split-brain test-herring test-drift test-places test-bin tidepool-wasm unplugged-wasm split-brain-wasm acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-split-brain test-herring test-drift test-plume test-places test-bin tidepool-wasm unplugged-wasm split-brain-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
 	db-setup-tidepool db-setup-tidepool-create db-setup-herring db-setup-herring-create \
 	db-setup-drift db-setup-drift-create db-migrate-drift \
+	db-setup-plume db-setup-plume-create db-migrate-plume \
 	db-migrate db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino \
 	db-migrate-nod db-migrate-threeway db-migrate-tidepool db-migrate-herring \
 	migrant db-shell f
@@ -18,7 +19,7 @@ fmt:
 
 # Everything, with no manual setup: test-db.sh brings its own postgres when
 # none is reachable, and test-js.sh finds node or runs it in docker.
-test: test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-split-brain test-herring test-drift test-places test-bin
+test: test-rust test-js test-tidepool test-bells test-fireflies test-unplugged test-split-brain test-herring test-drift test-plume test-places test-bin
 
 # TESTS is a part of them: make test-rust TESTS="cargo test -p nod"
 test-rust: crates/strata/web/node_modules/.package-lock.json
@@ -59,6 +60,11 @@ test-herring:
 # drift's steps, maps, and land, against what the server takes from the same files. Needs node on PATH.
 test-drift:
 	node --test 'crates/drift/tests/*.test.mjs'
+
+# The modules of plume's pages, and that its words are all there in both languages. Needs node on
+# PATH. The pages themselves are in bin/plume-e2e.sh.
+test-plume:
+	node --test 'crates/plume/tests/*.test.mjs'
 
 # The scripts in bin/ that have tests, and the watcher. Needs node on PATH.
 test-bin:
@@ -236,10 +242,20 @@ db-setup-drift-create:
 
 db-setup-drift: db-setup-drift-create db-migrate-drift
 
+db-migrate-plume: migrant
+	cd migrations/plume && \
+		migrant setup && \
+		migrant apply
+
+db-setup-plume-create:
+	DB_NAME=plume DB_USER=plume DB_PASS=plume DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
+
+db-setup-plume: db-setup-plume-create db-migrate-plume
+
 db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod db-setup-threeway \
-	db-setup-tidepool db-setup-herring db-setup-drift
+	db-setup-tidepool db-setup-herring db-setup-drift db-setup-plume
 db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-nod \
-	db-migrate-threeway db-migrate-tidepool db-migrate-herring db-migrate-drift
+	db-migrate-threeway db-migrate-tidepool db-migrate-herring db-migrate-drift db-migrate-plume
 
 db-shell:
 	fly mpg connect kyzl60x3ekl0pj9g

@@ -74,6 +74,8 @@ pub struct AppState {
     pub herring_state: Option<herring::State>,
     // None when the bottles have no database (DRIFT_ENABLED != true)
     pub drift_state: Option<drift::State>,
+    // None when plume is disabled (PLUME_ENABLED != true)
+    pub plume_state: Option<plume::State>,
 }
 
 impl AppState {
@@ -119,6 +121,11 @@ impl AppState {
         if let Some(state) = self.drift_state.clone() {
             sites.push(Site::new("drift", &state.db.clone(), false, move || {
                 drift::service::start(&state)
+            }));
+        }
+        if let Some(state) = self.plume_state.clone() {
+            sites.push(Site::new("plume", &state.db.clone(), false, move || {
+                plume::service::start(&state)
             }));
         }
         sites
@@ -265,6 +272,12 @@ pub fn app(state: AppState, waiting: &Waiting) -> Router {
                 "/nod/",
                 get(|| async { axum::response::Redirect::permanent("/nod") }),
             );
+    }
+    if let Some(plume) = state.plume_state.clone() {
+        let site = plume::service::router(plume);
+        router = router
+            .nest("/plume", waiting.gate("plume", site, soon()))
+            .route("/plume/", get(|| async { Redirect::permanent("/plume") }));
     }
     router
         .route("/", get(handlers::root_handler))
