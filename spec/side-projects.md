@@ -196,17 +196,19 @@ that is open to the swell of the Atlantic. What is measured there comes from oth
 ### SIDE-14
 The coastal monitoring programmes ask for these, and the site keeps to them:
 
-- The key is in `TIDEPOOL_CCO_KEY` and goes out in the header `X-API-Key`, never in a url, a log line, or an
-  error. Without it nothing is asked, and the pool has no waves and no water temperature.
-- Each request has the `Referer` `https://kominick.com/`, the domain that the key is for. The pools are at
-  another one since (SIDE-16), which needs a key of its own before it can be named here.
+- A key is for one domain, which the `Referer` of each request names. `TIDEPOOL_EARTH_CCO_KEY` is the one for
+  `https://tidepools.earth/`, where the pools are (SIDE-16), and `TIDEPOOL_CCO_KEY` the one from before for
+  `https://kominick.com/`. The first that is set is used. When they refuse it (401 or 403) the server logs an
+  error and asks with the other one, so that no hour is without waves while the keys change.
+- A key goes out in the header `X-API-Key`, never in a url, a log line, or an error. Without one nothing is
+  asked, and the pool has no waves and no water temperature.
 - They measure every 30 minutes. A buoy is asked at most once in 30 minutes, however many visitors and
   servers there are and however often a reading is tried. The table `asked` has the time and the answer of
   the last request for each buoy, and a server asks only when it was the one to write the time there. The
   others take the answer from the table. The buoy off Penzance is asked only when the other one is silent.
 - After a 503 nothing is asked for an hour, and after a 429 for as long as `Retry-After` says, at least a
-  minute. After a 401 or 403 nothing is asked for a day, and the server logs an error. That is in the table
-  too, in the row `cco` for all buoys together. Once there is another key, deleting that row ends the pause.
+  minute. After a 401 or 403 to the last key nothing is asked for a day. That is in the table too, in the row
+  `cco` for all buoys together. Once there is another key, deleting that row ends the pause.
 - No redirect is followed with the key.
 - Every page that shows their data has their own words, with a link to the licence at
   `https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/`: "Real time data displayed on
