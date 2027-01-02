@@ -1278,9 +1278,10 @@ pub struct Decision {
 }
 
 impl Decision {
-    /// Refuse a yes to a price or a version other than the one `r`, which is
-    /// locked, has now (NOD-17).
-    async fn check_seen(&self, conn: &mut PgConnection, r: &Req) -> Result<()> {
+    /// Refuse a yes of `me` to a price or a version other than the one `r`, which
+    /// is locked, has now (NOD-17). One through an agent, which shows them no page,
+    /// has to say the version of what they pay a part of (NOD-69).
+    async fn check_seen(&self, conn: &mut PgConnection, me: &Me, r: &Req) -> Result<()> {
         let every = Every::asked(self.every.as_deref())?;
         if self
             .price_cents
@@ -1290,6 +1291,12 @@ impl Decision {
                 "the price is {} now, look again",
                 per(r.price_cents, r.every)
             )));
+        }
+        if self.version.is_none() && me.agent.is_some() && r.own_share.is_some() {
+            return Err(ApiError::invalid(
+                "it's split between you, so give its version as well, as it was when the member \
+                 heard about it",
+            ));
         }
         if self.version.is_some() {
             let now: Option<i64> = sqlx::query_scalar(concat!(
@@ -1404,7 +1411,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             if !r.is(&["waiting", "todo"]) {
                 return Err(not_now(&r));
             }
-            d.check_seen(&mut tx, &r).await?;
+            d.check_seen(&mut tx, me, &r).await?;
             if r.is(&["todo"]) && !d.anyway {
                 return Err(changed("not all of it is done, look again"));
             }
@@ -1439,7 +1446,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             if !r.is(&["waiting", "todo"]) {
                 return Err(not_now(&r));
             }
-            d.check_seen(&mut tx, &r).await?;
+            d.check_seen(&mut tx, me, &r).await?;
             let check = d.check.unwrap_or(true);
             let Some(list) = todos::set(&mut tx, &r, &d.todos, check).await? else {
                 return Ok(());
