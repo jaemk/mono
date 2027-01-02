@@ -5994,7 +5994,7 @@
     }
     const wrong = el("span", { class: "bad", role: "status" });
     const marker = el("button", { type: "button", class: "mark" });
-    /** Marks the file viewed on GitHub, or not, closing one that is. */
+    /** Marks the file viewed on GitHub, or not, closing one that is and opening one that no longer is. */
     async function mark(to, here = false) {
       if (to && page.moved) throw new Error("New commits were pushed: reload to mark what they changed.");
       await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to, ...(to && { commit: page.tip || page.pull.headRefOid }) });
@@ -6008,7 +6008,10 @@
       stale.remove();
       marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
       if (tick) tick.setAttribute("aria-pressed", String(viewed));
-      if (!viewed) return;
+      if (!viewed) {
+        if (here && !open) (made ? set : grow)(true);
+        return;
+      }
       const was = element.getBoundingClientRect();
       set(false);
       // Its end is where it was read to, unless the page was moved on from it since.
@@ -7828,6 +7831,9 @@
       found.jobs.length > 0 && ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
       !goes() && found.run.state !== "ACTION_REQUIRED" && does("Re-run all jobs", { action: "rerun" }, "Started again.")));
 
+    /** What the buttons go by: one that starts while the reader is asked whether to cancel it goes on asking. */
+    const offers = () => JSON.stringify([found.canWrite, goes(), goes() || [found.run.state, found.jobs.length > 0]]);
+
     /** How the run stands, and how many of its jobs say so. */
     const standing = () => {
       const { run: { state: is }, jobs: all } = found;
@@ -7957,7 +7963,7 @@
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
-      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), el("div", { class: "pad" }, status),
+      live(page, buttons, offers), el("div", { class: "pad" }, status),
       jobs,
       live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
         broke(found.run.state) && [atOnce() ? " The workflow file may have a mistake. " : " It may have waited for an approval that did not come. ", outside(found.run.url, "Open on GitHub")])),

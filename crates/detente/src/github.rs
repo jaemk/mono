@@ -71,6 +71,8 @@ fn wrote<T>(done: Result<T, Error>) -> Result<T, Error> {
 
 /// What GitHub says when the app is not installed where it is asked about (DWEB-22).
 const NOT_INSTALLED: &str = "Resource not accessible by integration";
+/// What it says when the scopes of an OAuth app's token do not allow what was asked.
+pub const NOT_IN_SCOPE: &str = "has not been granted the required scopes";
 /// What it says of a comment on a line or a file while the user has a review not submitted
 /// (DWEB-100).
 const BEGUN_ALREADY: &str = "can only have one pending review";

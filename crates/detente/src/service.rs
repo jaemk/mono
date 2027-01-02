@@ -688,7 +688,8 @@ async fn login(
         .append_pair("code_challenge_method", "S256");
     if wide {
         // An OAuth app asks for what it may do; a GitHub App's permissions are its own.
-        url.query_pairs_mut().append_pair("scope", "repo read:user");
+        url.query_pairs_mut()
+            .append_pair("scope", "repo read:user notifications");
     }
     let signing_in = SigningIn {
         state: nonce,
@@ -1072,6 +1073,10 @@ async fn me(
     (signed_in.jar, Json(me)).into_response()
 }
 
+/// What is said when the sign in may not change what GitHub tells the user of (DWEB-48).
+const SUBSCRIBES: &str = "This sign in may not change your notifications. Sign out, then \
+                          sign in with OAuth again.";
+
 /// The replies the user saved on GitHub, the last changed first (DWEB-155): none where the sign in
 /// may not read them, as one from before `read:user` was asked for.
 async fn replies(
@@ -1423,6 +1428,7 @@ async fn pull_said(
         let total = pull["reviewThreads"]["totalCount"].take();
         pull["reviewThreads"] = json!({ "totalCount": total, "nodes": nodes });
         short_hunks(&mut pull);
+        off_lines(&mut pull);
         pull
     });
     answer(&state, jar, pull)
@@ -1517,6 +1523,18 @@ fn short_hunks(pull: &mut Value) {
             let lines: Vec<&str> = text.lines().collect();
             let last = lines[lines.len().saturating_sub(HUNK_LINES)..].join("\n");
             *hunk = last.into();
+        }
+    }
+}
+
+/// Takes the line off each thread on a whole file: GitHub says line 1 of those.
+fn off_lines(pull: &mut Value) {
+    let threads = pull
+        .pointer_mut("/reviewThreads/nodes")
+        .and_then(Value::as_array_mut);
+    for thread in threads.into_iter().flatten() {
+        if thread["subjectType"] == "FILE" {
+            (thread["line"], thread["startLine"]) = (Value::Null, Value::Null);
         }
     }
 }
@@ -3814,6 +3832,16 @@ async fn act(
             }
             let to = if on { "SUBSCRIBED" } else { "UNSUBSCRIBED" };
             let done = mutate(github::SUBSCRIBE, json!({ "id": id, "state": to })).await;
+            let done = done.map_err(|error| match error {
+                // Not for want of an installation: GitHub lets no app's token do this.
+                github::Error::NotInstalled if state.config.wider() => {
+                    github::Error::Held(SUBSCRIBES.into())
+                }
+                github::Error::Failed(said) if said.contains(github::NOT_IN_SCOPE) => {
+                    github::Error::Held(SUBSCRIBES.into())
+                }
+                error => error,
+            });
             done.map(|mut d| d["updateSubscription"]["subscribable"].take())
         }
         Act::Revert { id } => {
@@ -4115,6 +4143,16 @@ mod tests {
         assert_eq!(hunk(1), "@@ -1 +1 @@\n+x");
         assert!(hunk(2).is_null());
         short_hunks(&mut json!({ "title": "no threads" }));
+    }
+
+    #[test]
+    fn a_thread_on_a_whole_file_has_no_line() {
+        let on = |what: &str| json!({ "subjectType": what, "line": 1, "startLine": null });
+        let mut pull = json!({ "reviewThreads": { "nodes": [on("FILE"), on("LINE")] } });
+        off_lines(&mut pull);
+        let line = |n: usize| pull["reviewThreads"]["nodes"][n]["line"].clone();
+        assert_eq!((line(0), line(1)), (Value::Null, json!(1)));
+        off_lines(&mut json!({ "title": "no threads" }));
     }
 
     #[test]
