@@ -119,6 +119,11 @@ jobs:
         run: ./bin/threeway-e2e.sh
         env:
           CHROME: /usr/bin/google-chrome
+      - if: matrix.part == 'others'
+        run: ./bin/plume-e2e.sh
+        timeout-minutes: 10
+        env:
+          CHROME: /usr/bin/google-chrome
       # the weather page's script, against the server with stand-ins for its data
       - if: matrix.part == 'others'
         run: ./bin/outside-e2e.sh
@@ -364,6 +369,16 @@ jobs:
         with:
           node-version: 24
       - run: make test-drift
+
+  plume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-plume
 
   drift-e2e:
     runs-on: ubuntu-latest
