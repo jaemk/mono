@@ -9188,8 +9188,7 @@ async fn test_someone_else_joins_after_a_partner_left() {
     };
     let other = client(&state);
     create_household(&other, "ada", "Ada").await;
-    let said =
-        |own: bool, account: bool| json!({ "from": "James", "own": own, "account": account });
+    let said = |own: bool, account: bool| json!({ "from": "James", "own": own, "account": account, "replaces": account });
     assert_eq!(whose(&james).await, said(true, false));
     assert_eq!(whose(&other).await, said(false, true));
     let sam = client(&state);
@@ -9555,6 +9554,155 @@ async fn test_a_link_made_before_joining_another_household_ends() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
     whoami(&james).await;
+}
+
+#[tokio::test]
+async fn test_a_household_nobody_used_gives_way_to_the_one_joined() {
+    let state = get_state().await;
+    let (ira, lou) = (client(&state), client(&state));
+    create_household(&ira, "ira", "Ira").await;
+    let recovery = create_household(&lou, "lou", "Lou").await;
+    give_email(&state, "lou", "lou@mail.test").await;
+    let quiet = json!({ "from": "22:00", "to": "07:00", "tz": "UTC" });
+    post(&lou, "/api/hearing/quiet", quiet)
+        .await
+        .assert_status_ok();
+    let phone = client(&state);
+    let login = |who: &str| json!({ "username": who, "password": "password1" });
+    post(&phone, "/api/login", login("lou"))
+        .await
+        .assert_status_ok();
+    // each sent the other an invite
+    let (from_ira, from_lou) = (invite(&ira).await, invite(&lou).await);
+    let before: Value = lou.get("/api/account").await.json();
+
+    let info: Value = lou.get(&format!("/api/invite/{from_ira}")).await.json();
+    assert_eq!(
+        info,
+        json!({ "from": "Ira", "own": false, "account": true, "replaces": true })
+    );
+    let body = json!({ "token": from_ira, "name": "Lulu" });
+    let resp = post(&lou, "/api/join/as", body).await;
+    resp.assert_status_ok();
+    let added: Value = resp.json();
+    // the code they have and their partner's links are as for anyone who joins
+    assert_eq!(added.get("recovery_code"), None);
+    for device in [&lou, &phone] {
+        let who = whoami(device).await;
+        assert_eq!(who["member"]["id"], added["member"]);
+        assert_eq!(who["member"]["name"], "Lulu");
+        assert_eq!(who["member"]["username"], "lou");
+        assert_eq!(who["partner"]["name"], "Ira");
+        assert_eq!(who["households"].as_array().unwrap().len(), 1);
+    }
+    let all = "SELECT count(*) FROM households WHERE id > $1";
+    assert_eq!(count(&state, all, 0).await, 1);
+    assert_apart(&state).await;
+    let after: Value = lou.get("/api/account").await.json();
+    for kept in ["email", "resets"] {
+        assert_eq!(after[kept], before[kept], "{kept}");
+    }
+    assert_eq!(after["resets"], true);
+    assert_eq!(after["email"]["address"], "lou@mail.test");
+    let hearing: Value = lou.get("/api/hearing").await.json();
+    assert_eq!(hearing["quiet"]["from"], "22:00");
+    post(&ira, "/api/reset", json!({})).await.assert_status_ok();
+    // the one to it has ended
+    ira.get(&format!("/api/invite/{from_lou}"))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+
+    // and the account is what it was
+    for who in ["lou", "lou@mail.test"] {
+        post(&client(&state), "/api/login", login(who))
+            .await
+            .assert_status_ok();
+    }
+    recover_with(&state, "lou", &recovery, "password8")
+        .await
+        .assert_status_ok();
+    ask(&ira, "hat", 4_000).await;
+}
+
+#[tokio::test]
+async fn test_a_household_with_something_in_it_stays() {
+    let state = get_state().await;
+    let sam = client(&state);
+    create_household(&sam, "sam", "Sam").await;
+    let stays = async |server: &TestServer, why: &str| {
+        let token = invite(&sam).await;
+        let info: Value = server.get(&format!("/api/invite/{token}")).await.json();
+        assert_eq!(info["replaces"], false, "{why}");
+        let body = json!({ "token": token, "name": "Me" });
+        let resp = post(server, "/api/join/as", body).await;
+        resp.assert_status_ok();
+        let list = whoami(server).await["households"].clone();
+        assert!(list.as_array().unwrap().len() > 1, "{why}");
+        // make room for the next one
+        leave(server, "password1").await.assert_status_ok();
+    };
+    for (i, sql) in [
+        "INSERT INTO small_buys (member_id, title, price_cents, category) VALUES ($1, 'gum', 100, 'other')",
+        "INSERT INTO wants (member_id, title) VALUES ($1, 'hat')",
+        "INSERT INTO goals (member_id, title, price_cents) VALUES ($1, 'trip', 100)",
+        "INSERT INTO shared_goals (household_id, title, price_cents)
+         SELECT household_id, 'trip', 100 FROM members WHERE id = $1",
+        "INSERT INTO no_buys (member_id, set_by, first_on, last_on, begun)
+         VALUES ($1, $1, CURRENT_DATE, CURRENT_DATE, true)",
+        "UPDATE members SET categories = '{pans}' WHERE id = $1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let one = client(&state);
+        create_household(&one, &format!("one{i}"), "One").await;
+        exec(&state, sql, me(&one).await).await;
+        stays(&one, sql).await;
+    }
+    // as does one that an agent is connected to
+    let one = client(&state);
+    create_household(&one, "connected", "One").await;
+    Agent::of(&state, "Claude", &one).await;
+    stays(&one, "an agent").await;
+    // one that someone left
+    let (james, alex) = household(&state).await;
+    leave(&alex, "password2").await.assert_status_ok();
+    stays(&james, "a partner before").await;
+    // and one of several
+    let another = json!({ "name": "James", "tz": "UTC" });
+    post(&james, "/api/household/another", another)
+        .await
+        .assert_status_ok();
+    stays(&james, "another household").await;
+    assert_apart(&state).await;
+}
+
+#[tokio::test]
+async fn test_two_who_join_each_other_at_once_end_up_together() {
+    let state = get_state().await;
+    for i in 0..5 {
+        let (a, b) = (client(&state), client(&state));
+        create_household(&a, &format!("ada{i}"), "Ada").await;
+        create_household(&b, &format!("bea{i}"), "Bea").await;
+        let (to_a, to_b) = (invite(&a).await, invite(&b).await);
+        let join = |token: &str| json!({ "token": token, "name": "Me" });
+        let (x, y) = tokio::join!(
+            post(&a, "/api/join/as", join(&to_b)),
+            post(&b, "/api/join/as", join(&to_a))
+        );
+        let got = [x.status_code(), y.status_code()];
+        assert!(got.contains(&StatusCode::OK), "{got:?}");
+        for status in got {
+            assert!(
+                [StatusCode::OK, StatusCode::NOT_FOUND].contains(&status),
+                "{got:?}"
+            );
+        }
+        for server in [&a, &b] {
+            assert!(whoami(server).await["partner"].is_object());
+        }
+    }
+    assert_apart(&state).await;
 }
 
 #[tokio::test]
@@ -9959,11 +10107,11 @@ async fn test_a_household_added_and_never_used_is_deleted_and_the_account_is_not
     // the account began in a household that nobody joined
     let james = client(&state);
     create_household(&james, "james", "James").await;
-    let (_sam, second) = joins_sam(&state, &james, "Jim").await;
     let another = json!({ "name": "James", "tz": "UTC" });
     post(&james, "/api/household/another", another)
         .await
         .assert_status_ok();
+    let (_sam, second) = joins_sam(&state, &james, "Jim").await;
     let month = i64::from(nod::accounts::UNJOINED_DAYS) + 1;
     let age = async |sql: &str| exec(&state, sql, month).await;
     age("UPDATE households SET created = created - make_interval(days => $1::int)").await;

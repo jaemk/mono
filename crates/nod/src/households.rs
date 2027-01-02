@@ -90,7 +90,52 @@ pub async fn start(
     Ok(added)
 }
 
-/// Join the household behind an invite with the account of `me`.
+/// Whether `me` is in one household alone, that nobody else was ever in and
+/// nothing was recorded in, as when two people each sign up before one opens
+/// the other's invite. It gives way to the one they join.
+pub async fn unused(conn: &mut PgConnection, me: &Me) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT m.account_id IS NULL AND m.categories IS NULL
+             AND NOT EXISTS (SELECT 1 FROM members o WHERE o.id <> m.id
+                 AND (o.account_id = m.id OR o.household_id = m.household_id))
+             AND NOT EXISTS (SELECT 1 FROM requests WHERE household_id = m.household_id)
+             AND NOT EXISTS (SELECT 1 FROM shared_goals WHERE household_id = m.household_id)
+             AND NOT EXISTS (SELECT 1 FROM small_buys WHERE member_id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM wants WHERE member_id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM goals WHERE member_id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM no_buys WHERE member_id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM agents WHERE member_id = m.id)
+         FROM members m WHERE m.id = $1",
+    )
+    .bind(me.id())
+    .fetch_optional(&mut *conn)
+    .await?
+    .unwrap_or(false))
+}
+
+/// Lock the household of `me` if it is [`unused`]. One that someone is joining
+/// right now is locked already, and stays: waiting for it could be for someone
+/// who waits for this.
+async fn hold_unused(conn: &mut PgConnection, me: &Me) -> Result<bool> {
+    if !unused(conn, me).await? {
+        return Ok(false);
+    }
+    let held = sqlx::query("SELECT 1 FROM households WHERE id = $1 FOR UPDATE SKIP LOCKED")
+        .bind(me.household())
+        .fetch_optional(&mut *conn)
+        .await?;
+    if held.is_none() {
+        return Ok(false);
+    }
+    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR UPDATE")
+        .bind(me.id())
+        .execute(&mut *conn)
+        .await?;
+    unused(conn, me).await
+}
+
+/// Join the household behind an invite with the account of `me`, in place of
+/// their own if that is [`unused`].
 pub async fn join(db: &DbPool, me: &Me, session: &str, token: &str, name: &str) -> Result<Added> {
     let name = accounts::validate_name(name)?;
     let mut tx = db.begin().await?;
@@ -102,7 +147,11 @@ pub async fn join(db: &DbPool, me: &Me, session: &str, token: &str, name: &str) 
     {
         return Err(ApiError::conflict("you're in this household already"));
     }
-    let added = add(&mut tx, me, session, household, &name).await?;
+    let added = if hold_unused(&mut tx, me).await? {
+        replace(&mut tx, me, session, household, &name).await?
+    } else {
+        add(&mut tx, me, session, household, &name).await?
+    };
     accounts::joined(&mut tx, household, added.member, &name).await?;
     tx.commit().await?;
     Ok(added)
@@ -139,6 +188,30 @@ async fn add(
     Ok(Added {
         member,
         recovery_code,
+    })
+}
+
+/// Make the account of `me` a member of `household` instead of their own, which
+/// is held and goes. They are in one as before, so their partner's links and the
+/// recovery code they have are left as they are.
+async fn replace(
+    conn: &mut PgConnection,
+    me: &Me,
+    session: &str,
+    household: i64,
+    name: &str,
+) -> Result<Added> {
+    accounts::still_signed_in(conn, session).await?;
+    let member = accounts::insert_again(conn, household, me.account, name).await?;
+    move_account(conn, me.account, member).await?;
+    sqlx::query("DELETE FROM households WHERE id = $1")
+        .bind(me.household())
+        .execute(&mut *conn)
+        .await?;
+    tracing::info!("nod household nobody used gave way to another");
+    Ok(Added {
+        member,
+        recovery_code: None,
     })
 }
 

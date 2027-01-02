@@ -1309,10 +1309,11 @@
       return `Each household is separate, with its own requests, rules, and spending. ${partner} can't see that you're in another. You switch between them at the top of the page.`;
     }
 
-    /** The name I go by in one more household, and my password where that
-     *  takes it. */
-    function anotherFields(password) {
-      return [field("Your name there", input({ name: "name", maxlength: "40", autocomplete: "nickname", value: me.member.name, required: true }), "what your partner there sees"),
+    /** The name I go by in one more household, or the only one, and my password
+     *  where that takes it. */
+    function anotherFields(password, only) {
+      return [field(only ? "Your name" : "Your name there", input({ name: "name", maxlength: "40", autocomplete: "nickname", value: me.member.name, required: true }),
+        only ? "what your partner sees" : "what your partner there sees"),
         password ? field("Your password", input({ name: "password", type: "password", autocomplete: "current-password", required: true })) : null];
     }
 
@@ -1337,8 +1338,11 @@
       const turn = seq;
       const { password } = await api("GET", "/invite");
       if (turn !== seq) return undefined;
-      const form = el("form", { class: "form", id: "join-as-form" }, anotherFields(password), submitButton("join"));
-      const wrap = invited(info, el("p", {}, `You're signed in as ${here.member.name}, and join with that account. ${apartText(info.from)}`), form);
+      const form = el("form", { class: "form", id: "join-as-form" }, anotherFields(password, info.replaces), submitButton("join"));
+      const how = info.replaces
+        ? "You haven't used your own household, so this one takes its place. If you sent someone a link to it, that link stops working."
+        : apartText(info.from);
+      const wrap = invited(info, el("p", {}, `You're signed in as ${here.member.name}, and join with that account. ${how}`), form);
       let added;
       knock(wrap, form, async () => {
         added = await api("POST", "/join/as", { token, ...anotherValues(form) });
