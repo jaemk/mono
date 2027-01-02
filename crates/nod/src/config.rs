@@ -43,7 +43,7 @@ pub struct Config {
     pub resend_api_key: String,
     pub email_from: String,
 
-    /// Where Resend's api is; a stand-in for it in tests.
+    /// Where Resend's api is; a stand-in for it in tests and on a local copy.
     pub resend_url: String,
 
     /// Sweep in the background (NOD-37). Tests turn it off and sweep when
@@ -105,7 +105,7 @@ impl Config {
             agent_redirects: list("NOD_AGENT_REDIRECTS", DEFAULT_AGENT_REDIRECTS),
             resend_api_key: common::utils::env_or("NOD_RESEND_API_KEY", ""),
             email_from: common::utils::env_or("NOD_EMAIL_FROM", ""),
-            resend_url: common::email::RESEND_URL.to_string(),
+            resend_url: common::utils::env_or("NOD_RESEND_URL", common::email::RESEND_URL),
             sweep: true,
         }
     }

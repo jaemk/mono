@@ -23,18 +23,30 @@ pub const MAX_TRIES: i32 = 5;
 /// take only half of them from setting passwords.
 pub const MAX_A_DAY: i64 = 90;
 pub const MAX_CONFIRMS_A_DAY: i64 = 45;
+/// Of those to confirm an address, the most that go to accounts that add one, so
+/// that a few accounts can't keep everyone else from signing up.
+pub const MAX_ADDED_A_DAY: i64 = 15;
+/// Of all of them, the most that tell of a change to how someone signs in, and
+/// how many the other kinds leave for that.
+pub const MAX_NOTICES_A_DAY: i64 = 25;
+pub const KEPT_FOR_NOTICES: i64 = 10;
 /// Emails of one kind to one member in 24 hours.
 pub const MEMBER_A_DAY: i64 = 6;
+/// Emails of one kind to one address in 24 hours, whoever they are for: as many
+/// as two members who share it may have.
+pub const ADDRESS_A_DAY: i64 = 2 * MEMBER_A_DAY;
 /// How long after a code to set a password another is sent.
 const RESET_GAP_SECS: i32 = 60;
 /// Codes to set a password that one client address may ask for at once, and
 /// how fast it gets more after.
 pub const ASK_BURST: f64 = 5.0;
 pub const ASK_REFILL_SECS: f64 = 300.0;
-/// The same for codes to sign up, which are few enough for everyone that one
-/// client address may not have them all.
+/// The same for codes to confirm an address, which are few enough for everyone
+/// that one client address may not have them all.
 pub const SIGNUP_BURST: f64 = 5.0;
 pub const SIGNUP_REFILL_SECS: f64 = 7_200.0;
+/// How many times as many codes of either kind a whole IPv6 /48 may ask for.
+pub const WIDE: f64 = 2.0;
 /// Advisory-lock id that codes to sign up are counted under, as there is no
 /// member to lock: "nod_sgnp" as big-endian bytes.
 const SIGNUP_LOCK_ID: i64 = 0x6e6f645f73676e70_u64 as i64;
@@ -92,23 +104,21 @@ fn wrong_code() -> ApiError {
     ApiError::invalid("that code is wrong or has ended")
 }
 
-/// Who an email is counted for.
-#[derive(Clone, Copy)]
-enum To<'a> {
-    Member(i64),
-    /// Someone signing up, by the hash of their address.
-    Address(&'a str),
-}
-
-/// Count an email of `kind` to `to` before it is sent, false when that would
-/// be too many (NOD-83).
-async fn count(conn: &mut PgConnection, to: To<'_>, kind: Kind) -> Result<bool> {
-    let (member, address) = match to {
-        To::Member(member) => (member, None),
-        To::Address(hash) => (0, Some(hash)),
+/// Count an email of `kind` to `address` before it is sent, false when that would
+/// be too many (NOD-83). It is for `member`, or for someone signing up.
+async fn count(
+    conn: &mut PgConnection,
+    member: Option<i64>,
+    address: &str,
+    kind: Kind,
+) -> Result<bool> {
+    let (most, most_of_kind) = match kind {
+        Kind::Confirm => (MAX_A_DAY - KEPT_FOR_NOTICES, MAX_CONFIRMS_A_DAY),
+        Kind::Reset => (MAX_A_DAY - KEPT_FOR_NOTICES, MAX_A_DAY),
+        Kind::Notice => (MAX_A_DAY, MAX_NOTICES_A_DAY),
     };
-    let most_of_kind = match kind {
-        Kind::Confirm => MAX_CONFIRMS_A_DAY,
+    let most_to_members = match kind {
+        Kind::Confirm if member.is_some() => MAX_ADDED_A_DAY,
         _ => MAX_A_DAY,
     };
     let gap = if kind == Kind::Reset {
@@ -117,25 +127,31 @@ async fn count(conn: &mut PgConnection, to: To<'_>, kind: Kind) -> Result<bool> 
         0
     };
     let counted = sqlx::query(
+        // member 0 is everyone who signs up, each told apart by their address
         "INSERT INTO emails_sent (member_id, kind, address_hash)
-         SELECT $1, $2, $7 FROM (
+         SELECT $1, $2, $3 FROM (
              SELECT count(*) AS all_sent,
                  count(*) FILTER (WHERE kind = $2) AS of_kind,
+                 count(*) FILTER (WHERE kind = $2 AND member_id <> 0) AS to_members,
+                 count(*) FILTER (WHERE kind = $2 AND address_hash = $3) AS there,
                  count(*) FILTER (WHERE kind = $2 AND member_id = $1
-                     AND address_hash IS NOT DISTINCT FROM $7) AS theirs,
+                     AND ($1 <> 0 OR address_hash = $3)) AS theirs,
                  max(at) FILTER (WHERE kind = $2 AND member_id = $1
-                     AND address_hash IS NOT DISTINCT FROM $7) AS last
+                     AND ($1 <> 0 OR address_hash = $3)) AS last
              FROM emails_sent WHERE at > now() - make_interval(days => 1)) s
-         WHERE s.all_sent < $3 AND s.of_kind < $4 AND s.theirs < $5
-             AND (s.last IS NULL OR s.last <= now() - make_interval(secs => $6))",
+         WHERE s.all_sent < $4 AND s.of_kind < $5 AND s.to_members < $6
+             AND s.there < $7 AND s.theirs < $8
+             AND (s.last IS NULL OR s.last <= now() - make_interval(secs => $9))",
     )
-    .bind(member)
+    .bind(member.unwrap_or(0))
     .bind(kind.name())
-    .bind(MAX_A_DAY)
+    .bind(address_hash(address))
+    .bind(most)
     .bind(most_of_kind)
+    .bind(most_to_members)
+    .bind(ADDRESS_A_DAY)
     .bind(MEMBER_A_DAY)
     .bind(f64::from(gap))
-    .bind(address)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -151,7 +167,7 @@ async fn new_code(
     kind: Kind,
     address: &str,
 ) -> Result<Option<String>> {
-    if !count(conn, To::Member(member), kind).await? {
+    if !count(conn, Some(member), address, kind).await? {
         return Ok(None);
     }
     let code = common::auth::new_email_code().map_err(|_| ApiError::internal("email code"))?;
@@ -251,25 +267,31 @@ fn address_hash(address: &str) -> String {
     common::auth::token_hash(&address.to_lowercase())
 }
 
+/// Refuse to confirm another address for `client` once it asked for too many
+/// (NOD-83).
+fn check_client(state: &State, client: &Client) -> Result<()> {
+    let addr = (!client.addr.is_empty()).then_some(client.addr.as_str());
+    if state.signup_codes.allow(addr) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "slow_down",
+        "too many codes were asked for from where you are, try again later",
+    ))
+}
+
 /// Send a code to `address` that whoever signs up with it types in, in place
 /// of any sent there before (NOD-87).
 pub async fn ask_to_sign_up(state: &State, address: &str, client: &Client) -> Result<()> {
     let mailer = mailer(state)?;
-    let addr = (!client.addr.is_empty()).then_some(client.addr.as_str());
-    if !state.signup_codes.allow(addr) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "slow_down",
-            "too many codes were asked for from where you are, try again later",
-        ));
-    }
-    let hash = address_hash(address);
+    check_client(state, client)?;
     let mut tx = state.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(SIGNUP_LOCK_ID)
         .execute(&mut *tx)
         .await?;
-    if !count(&mut tx, To::Address(&hash), Kind::Confirm).await? {
+    if !count(&mut tx, None, address, Kind::Confirm).await? {
         tracing::warn!("nod sign up code left out: too many");
         return Err(too_many());
     }
@@ -280,7 +302,7 @@ pub async fn ask_to_sign_up(state: &State, address: &str, client: &Client) -> Re
          ON CONFLICT (address_hash) DO UPDATE SET code_hash = excluded.code_hash,
              tries = 0, expires = excluded.expires",
     )
-    .bind(&hash)
+    .bind(address_hash(address))
     .bind(common::auth::recovery_hash(&code))
     .bind(CODE_MINUTES)
     .execute(&mut *tx)
@@ -368,6 +390,7 @@ pub async fn ask(
     let mailer = mailer(state)?;
     let address = check_address(address)?;
     accounts::confirm_password(&state.db, me, Some(password), client).await?;
+    check_client(state, client)?;
     let mut tx = state.db.begin().await?;
     accounts::take_turn(&mut tx, me).await?;
     accounts::still_signed_in(&mut tx, session).await?;
@@ -580,7 +603,7 @@ async fn notice(state: &State, member: i64, address: &str, subject: &str, text: 
     let Some(mailer) = &state.mailer else { return };
     let counted = async {
         let mut conn = state.db.acquire().await?;
-        count(&mut conn, To::Member(member), Kind::Notice).await
+        count(&mut conn, Some(member), address, Kind::Notice).await
     };
     if !matches!(counted.await, Ok(true)) {
         return;
