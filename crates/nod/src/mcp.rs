@@ -536,7 +536,7 @@ const TOOLS: [Tool; 54] = [
                     "decision": one_of(&["yes", "up_to", "todo", "later", "no"], "The member's decision"),
                     "price": dollars_arg("For yes, up_to, and todo: the request's price as the member saw it, so that a price changed since isn't approved"),
                     "every": every_arg("For yes, up_to, and todo on a subscription: how often it's paid, as the member saw it"),
-                    "version": { "type": "integer", "description": "For yes, up_to, and todo: the request's version when the member heard about it, so that one edited since in any way isn't approved" },
+                    "version": { "type": "integer", "description": "For yes, up_to, and todo: the request's version when the member heard about it, so that one edited since in any way isn't approved. Needed for one that is split" },
                     "up_to": dollars_arg("For up_to: the most that is approved"),
                     "todos": { "type": "array", "items": { "type": "string" },
                                "description": format!("For todo: all that the partner has to do first, 1 to {MAX_TODOS} things in the member's words, each at most {MAX_TODO_CHARS} characters") },

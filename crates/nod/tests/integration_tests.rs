@@ -2895,13 +2895,8 @@ async fn test_asking_again_can_change_the_request() {
 async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
-    // the price is the one now, not the one the notification was written at
-    let hat = id(&ask(&james, "hat", 2_000).await);
-    act(&james, hat, "edit", draft("hat", 2_550))
-        .await
-        .assert_status_ok();
+    let hat = id(&ask(&james, "hat", 2_550).await);
     let n = notes(&alex).await;
-    assert_eq!(n[0]["body"], "$20");
     let version = view(&alex, hat).await["version"].clone();
     assert!(version.is_i64());
     assert_eq!(
@@ -2947,14 +2942,34 @@ async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
 async fn test_a_notification_says_yes_only_to_what_it_names() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
-    // something else by the time it's fetched, which it doesn't say
-    let socks = id(&ask(&james, "socks", 3_200).await);
-    act(&james, socks, "edit", draft("boots", 3_200))
-        .await
-        .assert_status_ok();
-    let n = notes(&alex).await;
-    assert_eq!(n[0]["title"], "James asked for socks");
-    assert!(n[0].get("decide").is_none(), "{}", n[0]);
+    // something else by the time it's fetched, which it doesn't say: what it is,
+    // what it costs, or that alex pays half
+    for change in [
+        draft("boots", 3_200),
+        draft("socks", 3_300),
+        with(draft("socks", 3_200), json!({ "own_share": 50 })),
+    ] {
+        let socks = id(&ask(&james, "socks", 3_200).await);
+        act(&james, socks, "edit", change).await.assert_status_ok();
+        let n = notes(&alex).await;
+        assert_eq!(n[0]["title"], "James asked for socks");
+        assert_eq!(n[0]["body"], "$32");
+        assert!(n[0].get("decide").is_none(), "{}", n[0]);
+        // one written after that says it as it is now
+        exec(
+            &state,
+            "UPDATE request_events SET at = at - interval '49 hours' WHERE request_id = $1",
+            socks,
+        )
+        .await;
+        act(&james, socks, "nudge", json!({}))
+            .await
+            .assert_status_ok();
+        let mut yes = notes(&alex).await[0]["decide"].clone();
+        yes["decision"] = json!("yes");
+        decide(&alex, socks, yes).await.assert_status_ok();
+    }
+    notes(&james).await;
 
     // or by the time its button is tapped
     let hat = id(&ask(&james, "hat", 2_000).await);
@@ -12468,8 +12483,21 @@ async fn test_an_agent_splits_what_is_for_both() {
     let edit = json!({ "id": r["id"], "own_share": 50 });
     let r = gemini.does("edit_request", edit).await;
     assert_eq!(r["split"]["you_pay"], 22.5);
-    let yes = json!({ "decision": "yes", "price": 45 });
-    claude.does("decide", with(one.clone(), yes)).await;
+    // the price is as it was, and what alex pays isn't
+    let yes = with(one.clone(), json!({ "decision": "yes", "price": 45 }));
+    assert_eq!(
+        claude.cant("decide", yes.clone()).await,
+        "it's split between you, so give its version as well, as it was when the member heard about it"
+    );
+    let now = claude.does("get_request", one.clone()).await["version"].clone();
+    let before = json!({ "version": now.as_i64().unwrap() - 1 });
+    assert_eq!(
+        claude.cant("decide", with(yes.clone(), before)).await,
+        "it was edited since, look again"
+    );
+    claude
+        .does("decide", with(yes, json!({ "version": now })))
+        .await;
     let r = gemini
         .does("mark_bought", with(one.clone(), json!({ "price": 40 })))
         .await;

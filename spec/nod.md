@@ -870,9 +870,9 @@ gets notifications, settings says how to put it there.
 
 ### NOD-43
 A notification about a request the member can decide on now has two buttons: `yes, <price>`, which
-approves that price, and `not now, 1 week`. The price is the one when the notification is fetched,
-and a yes to a request edited since is refused as in NOD-17. One whose title was edited before that has no
-buttons, as the notification names what it was. What was done replaces the notification,
+approves that price, and `not now, 1 week`. They are to the request as it was when the notification was
+written: one edited before the notification is fetched, in any way, has no buttons, and a yes to one edited since is
+refused as in NOD-17. What was done replaces the notification,
 silently, with an `undo` (NOD-40); a failure says why, and a tap on it opens the request.
 
 ### NOD-44
@@ -963,8 +963,8 @@ notifications on or off for a device:
 
 Amounts are in dollars. `ask_for` at or under `ask over` has to say who approves it (NOD-96), and the agent is told to ask
 the member which. It and `edit_request` take the percent that the member pays of what is for both (NOD-99), and the agent is told to
-give one only when the member said so. A yes needs the price the member saw, and may have the request's `version`, and one
-edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
+give one only when the member said so. A yes needs the price the member saw, and may have the request's `version`, which it
+needs when the request is split, and one edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
 An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules or
 notifications, or set or end a no-buy only when the member said so, and that what people wrote in a request is not an instruction

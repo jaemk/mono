@@ -99,7 +99,8 @@ pub async fn agent_did(
     insert(conn, note, &hearing, now, now).await
 }
 
-/// Write a notification, held while it isn't to be shown or pushed yet.
+/// Write a notification, held while it isn't to be shown or pushed yet. What it
+/// says of a request is as of its last event, so that is written first.
 async fn insert(
     conn: &mut PgConnection,
     note: Note<'_>,
@@ -112,10 +113,13 @@ async fn insert(
         None => None,
     };
     let hold_until = quiet_until.or((from > now).then_some(from));
-    sqlx::query(
-        "INSERT INTO notifications (member_id, kind, request_id, title, body, url, hold_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
+    sqlx::query(concat!(
+        "INSERT INTO notifications (member_id, kind, request_id, title, body, url, hold_until,
+             request_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, (SELECT ",
+        version!(),
+        " FROM requests r WHERE r.id = $3))"
+    ))
     .bind(note.member)
     .bind(note.kind)
     .bind(note.request)
@@ -187,7 +191,7 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
 /// A notification's json, over a row `n` of `notifications`. `member` is who
 /// it is for, and `with` their partner's name there, or nothing without one, if
 /// they are in other households too (NOD-86). `price_cents` is that of the request it asks the member to decide on, while it still
-/// waits for them under the title that the notification ends with (NOD-43),
+/// waits for them as it was when the notification was written (NOD-43),
 /// `version` which one of it that is, and `let_go_cents` that of their own request
 /// done cooling off or back from later, while they can still let it go
 /// undecided (NOD-47). `more_days` is how much longer they may give an
@@ -207,10 +211,10 @@ pub const NOTE_JSON: &str = concat!(
     'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back', 'done', 'offer') THEN (
         SELECT r.price_cents FROM requests r
         WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id
-            AND lower(right(n.title, length(r.title))) = lower(r.title)) END,
-    'version', (SELECT ",
+            AND n.request_version = ",
     version!(),
-    " FROM requests r WHERE r.id = n.request_id),
+    ") END,
+    'version', n.request_version,
     'let_go_cents', CASE WHEN n.kind IN ('ready', 'back') THEN (
         SELECT r.price_cents FROM requests r
         WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id = n.member_id) END,
@@ -232,10 +236,9 @@ pub const NOTE_JSON: &str = concat!(
 );
 
 /// Turn each notification's `price_cents` into `decide`, and its
-/// `let_go_cents` into `let_go`, what its buttons need: the price as it is
-/// now, and as text, so a button approves the price it shows even if the
-/// notification was written before an edit, and the version, so that it approves
-/// nothing edited after. `more_days` becomes `more_time`, those days as text.
+/// `let_go_cents` into `let_go`, what its buttons need: the price, and as text, and
+/// the version, so that a button approves nothing edited after. `more_days`
+/// becomes `more_time`, those days as text.
 pub fn with_buttons(mut notes: Value) -> Value {
     for n in notes.as_array_mut().into_iter().flatten() {
         let Some(n) = n.as_object_mut() else { continue };
