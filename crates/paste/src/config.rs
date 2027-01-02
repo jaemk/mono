@@ -16,6 +16,8 @@ pub struct Config {
     pub write_token: Option<String>,
 
     pub max_paste_bytes: usize,
+    // how long a paste is kept after it was saved; the bucket's lifecycle rule
+    // deletes its text after 30 days, so more than that has no use
     pub max_paste_age_seconds: i64,
 
     pub database_url: String,

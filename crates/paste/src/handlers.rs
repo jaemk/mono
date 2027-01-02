@@ -232,7 +232,7 @@ pub async fn view_paste(
             context.insert("paste_key", &paste.key);
             context.insert("content", &paste.content);
             context.insert("content_type", &paste.content_type);
-            context.insert("expires", &paste.exp_date.map(|t| t.to_string()));
+            context.insert("expires", &paste.expires.to_string());
             editor(&state, context)
         }
         Err(e @ (ReadError::KeyNeeded | ReadError::WrongKey)) => {

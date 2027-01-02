@@ -402,8 +402,132 @@ async fn test_view_paste_html() {
         !text.contains("data-open-on-load"),
         "reading needs no token"
     );
-    assert!(!text.contains("id=\"expires\""));
     setup(&state).await;
+}
+
+/// The seconds from now until the page of `key` says that its paste expires.
+async fn seconds_left(server: &TestServer, key: &str) -> i64 {
+    let text = server.get(&format!("/{key}")).await.text();
+    let (_, rest) = text
+        .split_once("id=\"expires\" datetime=\"")
+        .expect("the page says until when");
+    let at: jiff::Timestamp = rest.split_once('"').unwrap().0.parse().unwrap();
+    at.duration_since(jiff::Timestamp::now()).as_secs()
+}
+
+const DAY: i64 = 24 * 60 * 60;
+
+/// Make a paste as old as if it had been saved `seconds` ago.
+async fn age(state: &State, key: &str, seconds: i64) {
+    sqlx::query(
+        "UPDATE pastes SET date_created = date_created - $1 * INTERVAL '1 second' WHERE key = $2",
+    )
+    .bind(seconds)
+    .bind(key)
+    .execute(&state.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_a_paste_is_kept_30_days_at_most() {
+    if skip_if_no_s3() {
+        return;
+    }
+    let (server, state) = get_server().await;
+    setup(&state).await;
+    for (ttl, kept) in [
+        (None, 30 * DAY),
+        (Some(DAY), DAY),
+        (Some(30 * DAY), 30 * DAY),
+        (Some(31 * DAY), 30 * DAY),
+        (Some(u32::MAX.into()), 30 * DAY),
+    ] {
+        let mut request = create(&server);
+        if let Some(ttl) = ttl {
+            request = request.add_query_params([("ttl_seconds", ttl)]);
+        }
+        let created = request.text("kept a while").await;
+        created.assert_status_ok();
+        let body: serde_json::Value = created.json();
+        let left = seconds_left(&server, body["key"].as_str().unwrap()).await;
+        assert!((kept - 60..=kept).contains(&left), "{ttl:?}: {left}");
+    }
+    setup(&state).await;
+}
+
+#[tokio::test]
+async fn test_reading_a_paste_does_not_keep_it_longer() {
+    if skip_if_no_s3() {
+        return;
+    }
+    let (server, state) = get_server().await;
+    setup(&state).await;
+    let key = saved(&server, "read every day").await;
+    age(&state, &key, 30 * DAY - 60).await;
+    assert!((0..=60).contains(&seconds_left(&server, &key).await));
+    server.get(&format!("/raw/{key}")).await.assert_status_ok();
+
+    age(&state, &key, 60).await;
+    for path in ["", "raw/", "json/"] {
+        server
+            .get(&format!("/{path}{key}"))
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    // it is deleted with its text
+    assert!(!paste::models::Paste::exists(&state.db, &key).await.unwrap());
+    let text = paste::storage::get_object(&state.s3, &state.config.s3_bucket, &key).await;
+    assert!(text.unwrap().is_none());
+    setup(&state).await;
+}
+
+#[tokio::test]
+async fn test_the_sweep_goes_by_when_a_paste_was_saved() {
+    set_workspace_root();
+    let mut config = Config::load();
+    config.database_url = common::test_utils::own_database(&config.database_url);
+    // not started, as its own sweep would take them first
+    let state = service::init(config).await.unwrap();
+    setup(&state).await;
+    for (key, saved, read, ttl) in [
+        ("old-and-read", 31, 0, None),
+        ("old", 31, 31, None),
+        ("young", 29, 29, None),
+        ("young-and-over", 2, 0, Some(1)),
+        ("young-and-not-over", 2, 2, Some(3)),
+    ] {
+        sqlx::query(
+            "INSERT INTO pastes (key, storage_uri, content_type, date_created, date_viewed, exp_date)
+             SELECT $1, $1, 'text', saved, now() - $3 * INTERVAL '1 day', saved + $4 * INTERVAL '1 day'
+             FROM (SELECT now() - $2 * INTERVAL '1 day' AS saved) AS paste",
+        )
+        .bind(key)
+        .bind(saved)
+        .bind(read)
+        .bind(ttl)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+    let (queue, mut queued) = tokio::sync::mpsc::channel(10);
+    let now = jiff::Timestamp::now();
+    let cutoff = now - jiff::SignedDuration::from_secs(state.config.max_paste_age_seconds);
+    let count =
+        paste::models::Paste::queue_outdated_for_deletion(&state.db, &queue, cutoff, now).await;
+    assert_eq!(count.unwrap(), 3);
+    drop(queue);
+    let mut keys = Vec::new();
+    while let Some(request) = queued.recv().await {
+        keys.push(request.storage_uri);
+    }
+    keys.sort();
+    assert_eq!(keys, ["old", "old-and-read", "young-and-over"]);
+    // these have no text in the store to delete
+    sqlx::query("TRUNCATE pastes")
+        .execute(&state.db)
+        .await
+        .unwrap();
 }
 
 /// Save `content` and return its key.

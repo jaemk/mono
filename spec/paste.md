@@ -19,9 +19,11 @@ canceled or is refused, and then goes on. The page checks it with `GET /paste/to
 until it is left.
 
 ### PASTE-4
-A paste is deleted 30 days after it was last read (`MAX_PASTE_AGE_SECONDS`), or once its
-`ttl_seconds` are over: the page offers an hour, a day, and 7 days, and shows until when. An expired
-paste is refused from then on, and a sweep every 10 minutes deletes what is left of it.
+A paste is deleted 30 days after it was saved (`MAX_PASTE_AGE_SECONDS`), or once its `ttl_seconds` are
+over if that is sooner. Reading it doesn't keep it longer, as the bucket deletes its text after 30 days
+too and can't go by when it was read. The page offers an hour, a day, 7 days, and 30 days, and shows
+until when. An expired paste is refused from then on, and a sweep every 10 minutes deletes what is
+left of it.
 
 ### PASTE-5
 A paste can be saved with a key (`x-paste-encryption-key`), and is then only readable with it; the
