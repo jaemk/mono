@@ -169,6 +169,11 @@ reset links that they made, the reset link for them, and any code emailed to the
 has no way back in. What the old one was used for at the same moment, like signing in, making a link, or
 changing it to another, fails.
 
+An address that codes are emailed to (NOD-81) stays, so a page after it shows which one it is and asks if it is theirs, with
+a button that takes it off with the password they just set. It comes after a password set here, with a partner's
+link (NOD-38), or with a recovery code (NOD-75), not with an emailed code (NOD-82), which shows that the address is theirs, and not
+where there is no address.
+
 ### NOD-76
 A member can leave by deleting their account, from the account page, which says what goes and what stays and
 takes their password. A wrong one counts toward the lockout (NOD-8). It can't be undone. Someone in several
