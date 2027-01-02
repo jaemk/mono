@@ -2320,10 +2320,10 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   mark.click();
   await settle(window);
   assert.deepEqual([sent.at(-1).body.viewed, mark.textContent, next.textContent], [false, "Mark viewed", "Files 2"]);
+  assert.equal(a.querySelector(".diff").hidden, false, "what is no longer viewed opens again");
 
   // Scrolled on from the file by the time it is marked, the page is not taken back to it, and
   // what is read stays where it was.
-  a.querySelector("button").click();
   const count = scrolled.length;
   const by = [];
   window.scrollBy = (x, y) => by.push(y);
@@ -9022,6 +9022,25 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
     await settle(window);
     assert.deepEqual(sent.at(-1).body, body);
   }
+});
+
+test("a run that starts while it is asked whether to cancel it goes on asking", async () => {
+  const given = { "/api/repo/o/r/run/9": { run: aRun({ state: "QUEUED" }), jobs: [], gates: [], canWrite: true }, "/api/repo/o/r/run/9/act": { done: true } };
+  const ticks = [];
+  const { view, window, sent } = await page("/run/o/r/9", given, (w) => { w.setInterval = (f) => ticks.push(f); });
+  button(view, "Cancel run").click();
+  given["/api/repo/o/r/run/9"] = { run: aRun({ state: "IN_PROGRESS" }), jobs: JOBS, gates: [], canWrite: true };
+  await ticks.at(-1)();
+  assert.match(view.querySelector(".facts .chip").textContent, /failed|running/);
+  button(view.querySelector(".sure"), "Cancel run").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "cancel" });
+  // Once it ended there is nothing to cancel.
+  button(view, "Cancel run").click();
+  given["/api/repo/o/r/run/9"] = { run: aRun({ state: "SUCCESS" }), jobs: JOBS, gates: [], canWrite: true };
+  await ticks.at(-1)();
+  assert.equal(view.querySelector(".sure"), null);
+  assert.ok(button(view, "Re-run all jobs"));
 });
 
 test("a job's log stays where it is while the other jobs of its run go on", async () => {

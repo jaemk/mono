@@ -773,6 +773,13 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
         return Json(answer).into_response();
     }
+    if variables["id"] == "narrow" {
+        let said = "Your token has not been granted the required scopes to execute this query. \
+                    The 'updateSubscription' field requires one of the following scopes: \
+                    ['notifications']";
+        let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
+        return Json(answer).into_response();
+    }
     if variables["id"] == "gone" {
         let said = "Could not resolve to a node with the global id of 'gone'";
         let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
@@ -5294,7 +5301,7 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     let url = reqwest::Url::parse(&location(&response)).unwrap();
     let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(sent["client_id"], "Ov1.wide");
-    assert_eq!(sent["scope"], "repo read:user");
+    assert_eq!(sent["scope"], "repo read:user notifications");
     // There is nothing to install: it goes on to where it was going.
     let back = callback(&server, "good", &sent["state"]).await;
     assert_eq!(location(&back), "/pr/o/r/7");
@@ -5321,6 +5328,20 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     // DWEB-155: the replies saved on GitHub, but for an empty one.
     let saved = server.get("/api/replies").await;
     saved.assert_json(&json!([{ "title": "Thanks", "body": "Thank you!" }]));
+    // One from before `notifications` was asked for, and a GitHub App's, may not subscribe.
+    for id in ["narrow", "app"] {
+        let body = json!({ "action": "subscribe", "id": id, "on": true });
+        let said = write(&server, "/api/pull/o/r/7/act", body).await;
+        said.assert_status(StatusCode::CONFLICT);
+        let said: Value = said.json();
+        assert!(
+            said["error"]
+                .as_str()
+                .unwrap()
+                .contains("sign in with OAuth"),
+            "{said}"
+        );
+    }
     let out = server.post("/logout").add_header("origin", ORIGIN).await;
     out.assert_status(StatusCode::NO_CONTENT);
     assert_eq!(

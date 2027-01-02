@@ -455,7 +455,8 @@ a pull request is not asked for while the limit is used up.
 
 ### DWEB-48
 With `DETENTE_OAUTH_CLIENT_ID` and `DETENTE_OAUTH_CLIENT_SECRET` set, `/login?with=oauth`
-signs in through a GitHub OAuth app with the `repo` and `read:user` scopes (the second for DWEB-155), which acts wherever the user can
+signs in through a GitHub OAuth app with the `repo`, `read:user` (for DWEB-155), and `notifications` (to subscribe, DWEB-65)
+scopes, which acts wherever the user can
 without the GitHub App being installed. The session records which it holds: such a token is
 not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
 sign out. GitHub refuses it any query that asks for a team's name, which takes the `read:org` scope: a pull request is
@@ -609,7 +610,7 @@ comment, approve, and mark files viewed in a browser through the server.
 `/run/OWNER/NAME/ID` shows a GitHub Actions run: how it stands, its jobs (those that failed first, then those
 still to finish) with their steps and the end of each log (DWEB-120), and what it waits for. One who may approves or rejects each environment it waits
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
-access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
+access it can be cancelled (asked about first, which stays as the run goes from waiting to running), started again whole, by its failed jobs, or by one
 job, and approved to start when it waits for that. While it goes on it is read again every 10
 seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
 log being read stays where it was. What it says of that ("Cancelling.") is gone once the run stands otherwise. It says what started it and how long it, its
@@ -630,7 +631,8 @@ issues it is blocked by. The description takes reactions as a comment does. A
 comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is the
 line of who wrote it and why it is hidden, until it is asked for. A merged pull request can be reverted, which opens a pull
 request and links to it, and a branch that was deleted is restored at the last commit, which the site
-asks GitHub for: the page may have been read before it was pushed. Where the base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
+asks GitHub for: the page may have been read before it was pushed. Subscribing takes the OAuth sign in with the `notifications`
+scope: where the one held may not, the page says to sign in so again. Where the base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
 `/issue/OWNER/NAME/new`, linked from the repository's page and where GitHub's own path leads, opens
 an issue; what is written is kept until then.
 
@@ -697,7 +699,7 @@ reviewed it before its last commits the first says how many are new, and shows t
 
 ### DWEB-73
 A file has a circle at its head, which stays in reach while the file is scrolled, to mark it viewed and
-fold it, or take the mark back. What can be done to a comment opens from beside its author. In the
+fold it, or take the mark back and open it again. What can be done to a comment opens from beside its author. In the
 merge box a pull request with conflicts leads to where GitHub resolves them, and one who may assign
 users can assign themself with one button.
 
