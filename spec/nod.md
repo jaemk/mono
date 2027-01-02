@@ -135,7 +135,8 @@ members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
 shown again, and moves on by itself once the partner has joined. Opened by someone signed in, the
-link offers to join with the account they have (NOD-86), or to sign out and join as someone new; their own says that it is for their partner. A link that has ended says so and
+link offers to join with the account they have (NOD-86), or to sign out and join as someone new; their own says that it is for their partner.
+Someone who has an account and isn't signed in signs in from the join page, and is then offered the same. A link that has ended says so and
 leads to nod, and goes straight there for someone signed in, as whoever joined may keep using it.
 
 ### NOD-8
@@ -1201,6 +1202,11 @@ has an account already, the email with the code says so and where to sign in, an
 The code is like one to set a password (NOD-82): it works once, for 15 minutes, for 5 guesses, and a new one to
 the same address replaces it. Until then only hashes of the address and the code are stored. The address is then the
 account's (NOD-81), and nobody is told of it. Starting or joining with an account they have (NOD-86) takes none.
+
+A page that waits for a code, to sign up or to set a password (NOD-82), is still there when it is loaded again in the same
+tab, as a phone may do while they look for the email. The tab keeps what they typed, but for the password, which they type
+again. Once the code has ended the form comes back with what they typed, and going back from the page with the code or
+signing in clears it.
 
 ### NOD-83
 Emails are limited, so that nobody can use nod to flood an address or use up what it may send:
