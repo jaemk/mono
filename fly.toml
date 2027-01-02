@@ -8,7 +8,7 @@ primary_region = "iad"
   PORT = "3000"
   LOG_JSON = "true"
   # warnings and errors from everything, more from the crates that say what they do
-  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info,tidepool=info,herring=info,drift=info"
+  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info,tidepool=info,herring=info,drift=info,plume=info"
   UGH_START_DATE = "2021-10-07T00:00:00-04:00"
   UGH_TZ = "America/New_York"
   SPOT_HOST = "0.0.0.0"
@@ -38,6 +38,8 @@ primary_region = "iad"
   THREEWAY_URL = "https://kominick.com/threeway"
   # kominick.com/tidepool/ leads here
   TIDEPOOL_ORIGIN = "https://tidepools.earth"
+  # at /plume once bin/plume-setup.sh sets PLUME_ENABLED=true with its database
+  PLUME_REAL_HOSTNAME = "https://kominick.com"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
   AWS_ENDPOINT_URL_IAM = "https://iam.storage.dev"
   AWS_REGION = "auto"
@@ -110,6 +112,9 @@ primary_region = "iad"
 #  - TIDEPOOL_ENABLED, TIDEPOOL_DATABASE_URL (set by bin/tidepool-setup.sh)
 #  - HERRING_ENABLED, HERRING_DATABASE_URL (set by bin/herring-setup.sh)
 #  - DRIFT_ENABLED, DRIFT_DATABASE_URL (set by bin/drift-setup.sh)
+#  - PLUME_ENABLED, PLUME_DATABASE_URL (set by bin/plume-setup.sh), and for email
+#      PLUME_RESEND_API_KEY, PLUME_EMAIL_FROM, PLUME_OPERATOR_EMAIL (optional;
+#      bin/plume-setup.sh email)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

@@ -20,8 +20,8 @@ What is known about how the sites and their database fail, for whoever looks int
 - A release fails when a migration fails or a database turns the site down (its user, its password, or its
   name is wrong). Fly runs `mono migrate` first, in a machine that is gone afterwards, so nothing is replaced
   then. The log says `can't migrate:`, or `can't start:` for a machine, with the site and the reason. For
-  threeway, tidepool, herring, and drift that doesn't count: they stay as if their database was away, and the
-  log says `can't open:`.
+  threeway, tidepool, herring, drift, and plume that doesn't count: they stay as if their database was away,
+  and the log says `can't open:`.
 
 ## Earlier outages
 

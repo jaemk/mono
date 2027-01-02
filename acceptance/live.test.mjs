@@ -691,6 +691,34 @@ test("drift has its bottles at sea, and reads only", async (t) => {
   await expectStatus(await c.get("/drift/api/bottles/0"), 404, "no bottle 0");
 });
 
+test("plume has its pages, and shows nobody's letters", async (t) => {
+  const c = new Client();
+  const resp = await c.get("/plume");
+  if (resp.status === 404 && !HOSTS) {
+    await resp.text();
+    return t.skip("PLUME_ENABLED is not set");
+  }
+  assert.match(resp.headers.get("content-security-policy"), /default-src 'none'/);
+  const page = await expectStatus(resp, 200, "plume");
+  assert.ok(page.includes("<title>Plume</title>"));
+  for (const path of ["/plume/letters", "/plume/static/app.js", "/plume/static/plume.css"]) {
+    await expectStatus(await c.get(path), 200, path);
+  }
+  for (const locale of ["en", "fr"]) {
+    const words = await c.json("GET", `/plume/static/words/${locale}.json`);
+    assert.ok(words.sign_in, locale);
+  }
+  const me = await c.get("/plume/api/me");
+  assert.equal(me.headers.get("cache-control"), "private, no-store");
+  assert.equal(JSON.parse(await expectStatus(me, 200, "me")).member, null);
+  for (const path of ["threads", "threads/1", "groups", "members/1", "account", "export.json"]) {
+    const { code } = await c.json("GET", `/plume/api/${path}`, {}, 401);
+    assert.equal(code, "signed_out", path);
+  }
+  const dead = await c.json("GET", `/plume/api/join/${"0".repeat(64)}`, {}, 404);
+  assert.equal(dead.code, "dead_invitation");
+});
+
 test("tidepool has a reading for this hour, and rules for its animals", async (t) => {
   const c = atPools();
   const hour = Math.floor(Date.now() / 3_600_000) * 3600;

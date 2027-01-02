@@ -19,7 +19,7 @@ export const PAGES = [
   "https://tidepools.earth/",
 ];
 /** The sites that keep something. */
-export const SITES = ["komino", "nod", "paste", "spot", "threeway", "tidepool", "herring", "drift"];
+export const SITES = ["komino", "nod", "paste", "spot", "threeway", "tidepool", "herring", "drift", "plume"];
 /** A primary and a replica. */
 export const DB_MACHINES = 2;
 

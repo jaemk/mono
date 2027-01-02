@@ -22,11 +22,20 @@ async fn main() {
     }
 
     // fly.toml's release_command is `mono migrate`
-    let migrate_only = match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let migrate_only = match args.first().map(String::as_str) {
         None => false,
         Some("migrate") => true,
+        // what bin/plume-admin.sh runs (PLUME-34)
+        Some("plume") => match plume::admin::run(&plume::Config::load(), &args[1..]).await {
+            Ok(said) => return println!("{said}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         Some(other) => {
-            eprintln!("usage: mono [migrate], and not {other}");
+            eprintln!("usage: mono [migrate | plume ...], and not {other}");
             std::process::exit(2);
         }
     };
@@ -125,6 +134,17 @@ async fn main() {
         None
     };
 
+    let plume_config = plume::Config::load();
+    let plume_state = if plume_config.enabled {
+        plume::service::init(plume_config)
+            .await
+            .inspect_err(|e| tracing::error!("plume can't start: {e}"))
+            .ok()
+    } else {
+        tracing::info!("plume disabled (PLUME_ENABLED != true), skipping initialization");
+        None
+    };
+
     let state = AppState {
         spot_state,
         paste_state,
@@ -135,6 +155,7 @@ async fn main() {
         tidepool_state: tidepool_state.clone(),
         herring_state,
         drift_state,
+        plume_state,
     };
     let sites = state.sites();
     if migrate_only {

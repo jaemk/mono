@@ -44,8 +44,8 @@ the site when it works. Sites without a database don't notice.
 
 A database that answers but turns the site down (its user, password, or name is wrong), or a migration that
 fails, three times in a row, is no passing trouble. The program ends then, so a release that breaks a site
-fails and the old one stays. threeway, tidepool, herring, and drift are never needed: they stay shut, and are tried again
-every minute.
+fails and the old one stays. threeway, tidepool, herring, drift, and plume are never needed: they stay shut,
+and are tried again every minute.
 
 ## Backups
 

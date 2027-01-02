@@ -82,6 +82,10 @@ async fn get_app() -> Router {
         .await
         .expect("failed to initialize drift state");
 
+    let plume_state = plume::service::init(plume::Config::load())
+        .await
+        .expect("failed to initialize plume state");
+
     let state = AppState {
         spot_state,
         paste_state,
@@ -92,6 +96,7 @@ async fn get_app() -> Router {
         tidepool_state: Some(tidepool_state),
         herring_state: Some(herring_state),
         drift_state: Some(drift_state),
+        plume_state: Some(plume_state),
     };
     app(state, &Waiting::default())
 }
@@ -117,7 +122,7 @@ async fn test_every_site_with_a_database_says_whether_it_answers() {
         "sites": {
             "komino": true, "mapour": true, "nod": true, "paste": true,
             "spot": true, "threeway": true, "tidepool": true, "herring": true,
-            "drift": true,
+            "drift": true, "plume": true,
         }
     }));
 }
@@ -262,6 +267,8 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     drift.database_url = through_a_door(&drift.database_url, &open).await;
     drift.marine_url = "http://127.0.0.1:1".to_string();
     drift.flow_url = "http://127.0.0.1:1".to_string();
+    let mut plume = plume::Config::load();
+    plume.database_url = through_a_door(&plume.database_url, &open).await;
 
     let nod = nod::service::init(nod).await.unwrap();
     let state = AppState {
@@ -274,10 +281,11 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
         tidepool_state: Some(tidepool::service::init(tidepool).await.unwrap()),
         herring_state: Some(herring::service::init(herring).await.unwrap()),
         drift_state: Some(drift::service::init(drift).await.unwrap()),
+        plume_state: Some(plume::service::init(plume).await.unwrap()),
     };
     let sites = state.sites();
     let names: Vec<_> = sites.iter().map(|site| site.name).collect();
-    assert_eq!(names.len(), 9);
+    assert_eq!(names.len(), 10);
     let pools: Vec<_> = sites.iter().map(|s| (s.name, s.db.clone())).collect();
     let waiting = Waiting::on(&sites);
     let server = TestServer::new(mono::with_nod(app(state, &waiting), &nod, &waiting));
@@ -314,7 +322,7 @@ async fn test_it_starts_without_databases_and_opens_the_sites_once_they_answer()
     ] {
         server.get(path).await.assert_status_ok();
     }
-    let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/nod"];
+    let sites_pages = ["/spot", "/paste", "/mapour", "/komino", "/plume", "/nod"];
     let from_databases = [
         "/threeway/api/days",
         "/herring/api/hours/2026",
@@ -1643,6 +1651,7 @@ async fn test_mapour_disabled() {
         tidepool_state: None,
         herring_state: None,
         drift_state: None,
+        plume_state: None,
     };
     let server = TestServer::new(app(state, &Waiting::default()));
 
@@ -1656,6 +1665,10 @@ async fn test_mapour_disabled() {
         .assert_status(StatusCode::NOT_FOUND);
     server
         .get("/nod")
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    server
+        .get("/plume")
         .await
         .assert_status(StatusCode::NOT_FOUND);
     for path in NOD_WELL_KNOWN {
