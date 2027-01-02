@@ -168,6 +168,76 @@ test("what cannot be drawn says why, with the choice of another", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("the page says what it waits for while GitHub is slow", async () => {
+  await signIn();
+  await drawn("quarry");
+  let go;
+  const held = new Promise((ready) => (go = ready));
+  await page.route("**/api/repos", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload();
+  await page.getByRole("heading", { name: "Your repos" }).waitFor();
+  assert.ok(await page.getByText("Waiting for GitHub").isVisible());
+  await shot("waiting");
+  go();
+  await drawn("quarry");
+  assert.equal(await page.locator("#wait").isVisible(), false);
+  assert.deepEqual(wrong, []);
+});
+
+test("repos that don't load aren't taken for none", async () => {
+  await signIn();
+  await drawn("quarry");
+  await page.route("**/api/repos", (route) =>
+    route.fulfill({ status: 502, json: { error: "GitHub did not answer", kind: "failed" } }),
+  );
+  await page.goto(origin);
+  await drawn("cached");
+  assert.match(await page.locator("#account").innerText(), /Signed in as ann\. Your repos didn't load\./);
+  assert.doesNotMatch(await page.locator("#account").innerText(), /haven't shared/);
+  await shot("no-repos");
+  await page.unroute("**/api/repos");
+  await page.getByRole("link", { name: "Try again" }).click();
+  await drawn("quarry");
+
+  // None at all is another thing.
+  hub.repos = [];
+  await page.goto(origin);
+  await drawn("cached");
+  await page.getByText("You haven't shared any repos with strata yet.").waitFor();
+  assert.deepEqual(wrong, []);
+});
+
+test("with the keyboard a repo is opened by a button, as each key changes the choice", async () => {
+  await page.goto(origin);
+  await drawn("cached");
+  const choice = () => page.locator("#repo").inputValue();
+  const button = page.getByRole("button", { name: "Show", exact: true });
+  await page.locator("#repo").focus();
+  const first = await choice();
+  await page.keyboard.press("ArrowDown");
+  const second = await choice();
+  await page.keyboard.press("ArrowDown");
+  const third = await choice();
+  assert.equal(new Set([first, second, third]).size, 3);
+  await button.waitFor();
+  await page.screenshot({ path: path.join(OUT, "keyboard.png") });
+  assert.equal(page.url(), `${origin}/`);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await choice(), first);
+  assert.equal(await button.isVisible(), false, "the repo on the page needs no button");
+
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.waitForURL(`${origin}/?repo=${second}`);
+  await drawn(second);
+  assert.deepEqual(wrong, []);
+});
+
 test("signing out leaves nothing of a repo in the browser", async () => {
   await signIn();
   await drawn("quarry");
