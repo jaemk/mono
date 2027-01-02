@@ -240,6 +240,25 @@ test("an invite is joined with the account they have, and then shown", async (t)
   assert.equal(summary(page), "with Sam");
 });
 
+test("joining from a household nobody used takes its place, and says so first", async (t) => {
+  const mine = { ...JAMES, partner: null };
+  const s = server({ all: [mine], counts: [0] });
+  const page = await boot({ path: "/nod/join/tok", routes: { ...s.routes, "GET /nod/api/invite/tok": [200, { from: "Sam", own: false, account: true, replaces: true }],
+    "POST /nod/api/join/as": () => {
+      s.all = [JIM];
+      s.counts = [0];
+      s.on = 7;
+      return [200, { member: 7 }];
+    } } });
+  t.after(page.stop);
+  const text = page.text();
+  assert.match(text, /You're signed in as James, and join with that account\. You haven't used your own household, so this one takes its place\. If you sent someone a link to it, that link stops working\. Your name what your partner sees/);
+  assert.doesNotMatch(text, /Each household is separate/);
+  await page.submit("#join-as-form");
+  assert.match(page.text(), /Asked Sam/);
+  assert.equal(page.$("homes"), null);
+});
+
 test("joining takes the password when they signed in a while ago", async (t) => {
   const s = server({ all: [JAMES], counts: [0] });
   const page = await boot({ path: "/nod/join/tok", routes: { ...s.routes, ...INVITE, "GET /nod/api/invite": [200, { expires: null, password: true }],

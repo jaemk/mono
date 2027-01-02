@@ -785,7 +785,7 @@ fn dead_link(kind: &str) -> ApiError {
 
 /// What the join page shows: who sent the invite, and whether `me`, whoever
 /// is signed in where it was opened, is who made it (NOD-7) or can join with
-/// the account they have (NOD-86).
+/// the account they have (NOD-86), and if it replaces their own household then.
 pub async fn invite_info(db: &DbPool, token: &str, me: Option<&Me>) -> Result<Value> {
     let mut conn = db.acquire().await?;
     let link = live_link(&mut conn, "invite", token, false).await?;
@@ -795,7 +795,14 @@ pub async fn invite_info(db: &DbPool, token: &str, me: Option<&Me>) -> Result<Va
     };
     // a household makes invites only while there is one of them
     let own = mine.iter().any(|me| me.household() == link.household);
-    Ok(json!({ "from": link.from, "own": own, "account": me.is_some() && !own }))
+    let replaces = match me {
+        Some(me) if !own => households::unused(&mut conn, me).await?,
+        _ => false,
+    };
+    Ok(
+        json!({ "from": link.from, "own": own, "account": me.is_some() && !own,
+               "replaces": replaces }),
+    )
 }
 
 /// When the household's live invite link ends, or null without one (NOD-7).

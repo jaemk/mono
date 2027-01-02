@@ -101,6 +101,12 @@ They get into another one by:
 Either asks for the name to go by there, and takes their password, unless they signed in within the last 10
 minutes.
 
+Two people may each sign up before one opens the other's invite. So joining with an account whose only household was
+never used replaces that one, and the join page says so first. The account moves as it is, with its sessions, devices, and
+quiet hours, and the old household is deleted with any invite to it. Never used is that nobody else was ever in it and
+there is nothing in it: no requests, small buys, wants, goals, or no-buys, no categories of their own, and no agent. One that
+someone is joining at that moment stays.
+
 With more than one, the header says which is shown, by the partner's name, and opens a list of them, each with how
 many requests wait for a decision there. Switching is for that device, from then on, and a new sign in shows the
 one shown last. A tab stays in its household whatever another tab switches to: each request to the api names the
