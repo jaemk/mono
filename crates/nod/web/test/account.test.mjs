@@ -336,6 +336,7 @@ test("a code to set a new password is emailed where the server can", async (t) =
   assert.equal(page.doc.activeElement, f.elements.code);
   f.elements.code.value = "abcd-efgh";
   f.elements.password.value = "new horse battery";
+  page.route("GET /nod/api/account", ADDRESSED);
   page.route("POST /nod/api/recover", () => {
     page.route("GET /nod/api/me", [200, JAMES]);
     return [200, { ok: true }];
@@ -343,6 +344,7 @@ test("a code to set a new password is emailed where the server can", async (t) =
   await page.submit("#recover-form");
   assert.deepEqual(page.last("POST /nod/api/recover").body, { username: "me@mail.test", code: "abcd-efgh", password: "new horse battery" });
   assert.equal(page.toast(), "Password set.");
+  // the code shows that the address is theirs
   assert.match(page.text(), /Nothing open/);
 });
 
@@ -571,6 +573,82 @@ test("a reset link gives whoever had a recovery code a new one", async (t) => {
   assert.match(page.text(), /Nothing open/);
 });
 
+const ADDRESSED = [200, { ...JAMES, email: { address: "me@mail.test", pending: null, on: true } }];
+
+test("a password set with a partner's link asks if the address that codes go to is theirs", async (t) => {
+  const page = await boot({
+    path: "/nod/reset/tok",
+    me: null,
+    routes: {
+      "GET /nod/api/reset/tok": [200, { name: "James", username: "james", from: "Alex" }],
+      "GET /nod/api/account": ADDRESSED,
+      "POST /nod/api/reset/use": () => {
+        page.route("GET /nod/api/me", [200, JAMES]);
+        return [200, { ok: true }];
+      },
+    },
+  });
+  t.after(page.stop);
+  page.$("reset-form").elements.password.value = "new horse battery";
+  await page.submit("#reset-form");
+  assert.equal(page.toast(), "Password set.");
+  assert.match(page.text(), /^Is this address yours\? If you forget your password, nod sends a code to me@mail.test that sets a new one./);
+  assert.match(page.text(), /After that, you sign in with your username, james./);
+  await page.click("it's mine");
+  assert.equal(page.path(), "/nod");
+  assert.match(page.text(), /Nothing open/);
+  assert.equal(page.last("POST /nod/api/account/email/remove"), undefined);
+});
+
+test("an address that isn't theirs is taken off with the password they just set", async (t) => {
+  const page = await boot({ path: "/nod/recover", me: null, routes: {
+    "GET /nod/api/account": ADDRESSED,
+    "POST /nod/api/recover": () => {
+      page.route("GET /nod/api/me", [200, JAMES]);
+      return [200, { ok: true, recovery_code: CODE }];
+    },
+    "POST /nod/api/account/email/remove": "offline",
+  } });
+  t.after(page.stop);
+  const f = page.$("recover-form");
+  f.elements.username.value = "james";
+  f.elements.code.value = CODE;
+  f.elements.password.value = "new horse battery";
+  await page.submit("#recover-form");
+  // once the code that came with the password is saved
+  assert.equal(page.text("#recovery-code"), CODE);
+  await page.click("I saved it");
+  assert.match(page.text(), /^Is this address yours\?/);
+  await page.click("take it off");
+  assert.equal(page.toast(), "can't reach nod, check the connection");
+  assert.match(page.text(), /^Is this address yours\?/);
+  page.route("POST /nod/api/account/email/remove", [200, { ok: true }]);
+  await page.click("take it off");
+  assert.deepEqual(page.last("POST /nod/api/account/email/remove").body, { password: "new horse battery" });
+  assert.equal(page.toast(), "Address removed. You can add your own in account.");
+  assert.equal(page.path(), "/nod");
+  assert.match(page.text(), /Nothing open/);
+});
+
+test("a page left while the address is looked up is not drawn over", async (t) => {
+  let answer;
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/account/password": [200, { ok: true }],
+  } });
+  t.after(page.stop);
+  page.route("GET /nod/api/account", () => new Promise((ok) => {
+    answer = ok;
+  }));
+  const sent = page.submit("#password-form");
+  await flush();
+  page.app.go("/nod");
+  await flush();
+  answer(ADDRESSED);
+  await sent;
+  assert.match(page.text(), /Nothing open/);
+});
+
 test("a reset link that has ended says so", async (t) => {
   const page = await boot({ path: "/nod/reset/old", me: null, routes: { "GET /nod/api/reset/old": ENDED } });
   t.after(page.stop);
@@ -648,6 +726,16 @@ test("the account page changes the password", async (t) => {
   assert.match(page.text(), /The one you had doesn't work anymore./);
   await page.click("I saved it");
   assert.ok(page.$("password-form"));
+
+  // whoever knew the old password may have put an address of theirs there
+  page.route("GET /nod/api/account", [200, account({ email: { address: "me@mail.test", pending: null, on: true } })]);
+  page.$("password-form").elements.new.value = "newer one!";
+  await page.submit("#password-form");
+  await page.click("I saved it");
+  assert.match(page.text(), /^Is this address yours\?/);
+  await page.click("it's mine");
+  assert.equal(page.path(), "/nod/account");
+  assert.match(page.text("#email"), /You can sign in with me@mail.test/);
 });
 
 test("a recovery code is made on the account page, given the password", async (t) => {

@@ -1199,18 +1199,46 @@
       let made;
       knock(wrap, form, async () => {
         made = await api("POST", "/recover", values(form, ["username", "code", "password"]));
-      }, () => passwordSet(made, signedInAgain));
+        // a code that was emailed shows that the address is theirs
+      }, () => passwordSet(made, sent ? null : form.elements.password.value, signedInAgain));
       if (sent) ownPage();
       show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code? Your partner can make you a link that sets a new password."), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
       if (sent) code.focus();
     }
 
     /** Go on with `then` after a password was set, once the recovery code that
-     *  came with it, if one did, is saved. */
-    async function passwordSet(answer, then) {
-      if (answer.recovery_code) await codePage(answer.recovery_code, then, true);
-      else await then();
-      say("Password set.");
+     *  came with it, if one did, is saved. With the `password`, that is once
+     *  the address that codes go to is checked too. */
+    async function passwordSet(answer, password, then, said = "Password set.") {
+      const next = password ? () => addressPage(password, then) : then;
+      if (answer.recovery_code) await codePage(answer.recovery_code, next, true);
+      else await next();
+      say(said);
+    }
+
+    /** Ask whether the address that codes go to is theirs, before `then`:
+     *  whoever knew the password before the `password` they just set may have
+     *  put their own there (NOD-9). */
+    async function addressPage(password, then) {
+      const turn = seq;
+      const a = await api("GET", "/account").catch(() => null);
+      if (turn !== seq) return undefined;
+      const address = a && a.email && a.email.address;
+      if (!address) return then();
+      brand(true);
+      const mine = el("button", { class: "btn yes", type: "button" }, "it's mine");
+      mine.addEventListener("click", () => act(then, mine));
+      const off = el("button", { class: "btn no", type: "button" }, "take it off");
+      off.addEventListener("click", () => act(async () => {
+        await api("POST", "/account/email/remove", { password });
+        await then();
+        say("Address removed. You can add your own in account.");
+      }, off));
+      ownPage();
+      return show(door("Is this address yours?",
+        el("p", {}, "If you forget your password, nod sends a code to ", el("b", {}, address), " that sets a new one."),
+        el("p", {}, `If it isn't yours, take it off: someone who knew your old password may have added it. After that, you sign in with your username, ${a.member.username}.`),
+        el("div", { class: "form-actions" }, off, mine)));
     }
 
     /** A new recovery code, which is shown this once (NOD-75), with a button
@@ -1375,7 +1403,7 @@
       let made;
       knock(wrap, form, async () => {
         made = await api("POST", "/reset/use", { token, password: form.elements.password.value });
-      }, () => passwordSet(made, signedInAgain));
+      }, () => passwordSet(made, form.elements.password.value, signedInAgain));
       return show(wrap);
     }
 
@@ -4668,12 +4696,12 @@
       pw.addEventListener("submit", (e) => {
         e.preventDefault();
         act(async () => {
-          const v = await api("POST", "/account/password", values(pw, ["current", "new"]));
+          const given = values(pw, ["current", "new"]);
+          const v = await api("POST", "/account/password", given);
           // the new session has no push subscription until it's sent again
           pushSynced = false;
-          if (v.recovery_code) codePage(v.recovery_code, () => render(), true);
-          else await render();
-          say(`Password changed. Other devices are signed out${agents.length ? ", and agents disconnected" : ""}.`);
+          await passwordSet(v, given.new, () => render(),
+            `Password changed. Other devices are signed out${agents.length ? ", and agents disconnected" : ""}.`);
         }, pw.querySelector("[type=submit]"));
       });
       const devices = el("div", { class: "panel", id: "devices" }, a.devices.map((d) => {
