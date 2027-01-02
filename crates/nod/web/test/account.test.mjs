@@ -193,6 +193,138 @@ test("joining as someone new takes the code sent to an address", async (t) => {
   assert.match(page.text(), /Nothing open/);
 });
 
+// a phone may drop the page while they look for the email
+test("a sign up that waits for its code is still there when the page is loaded again", async (t) => {
+  const sent = (minutes) => ({
+    "GET /nod/api/recover": [200, { email: true, username: false }],
+    "POST /nod/api/household": [200, { ok: true, code_sent: true, minutes }],
+  });
+  const first = await boot({ path: "/nod/start", me: null, routes: sent(15) });
+  t.after(first.stop);
+  first.$("household-form").elements.email.value = "me@mail.test";
+  await startHousehold(first);
+  const { session } = first;
+  assert.doesNotMatch([...session.items.values()].join(), /correct horse/);
+
+  const page = await boot({ path: "/nod/start", me: null, session, routes: sent(15) });
+  t.after(page.stop);
+  assert.match(page.text(), /^Check your email. nod sent a code to me@mail.test. It works once, for 15 minutes./);
+  assert.match(page.text(), /Your password wasn't kept, so type it again./);
+  const f = page.$("sign-up-code-form");
+  // another is sent once the password is there, as the first was
+  await page.click("send another code");
+  assert.equal(page.callsTo("POST /nod/api/household").length, 0);
+  f.elements.password.value = "correct horse";
+  await page.click("send another code");
+  const { tz, ...body } = page.last("POST /nod/api/household").body;
+  assert.deepEqual(body, { name: "James", email: "me@mail.test", password: "correct horse" });
+  assert.ok(tz);
+  f.elements.code.value = "abcd-efgh";
+  page.route("POST /nod/api/household", () => {
+    page.route("GET /nod/api/me", [200, ALONE]);
+    return [200, { ok: true, recovery_code: CODE }];
+  });
+  await page.submit("#sign-up-code-form");
+  assert.deepEqual(page.last("POST /nod/api/household").body, { ...body, tz, code: "abcd-efgh" });
+  await page.click("I saved it");
+  assert.ok(page.$("invite-btn"));
+  // it isn't kept for who signs up here next
+  assert.doesNotMatch([...session.items.values()].join(), /mail.test/);
+});
+
+test("the form has what was typed once the code it waited for has ended, or to go back to", async (t) => {
+  const routes = {
+    "GET /nod/api/recover": [200, { email: true, username: false }],
+    "POST /nod/api/household": [200, { ok: true, code_sent: true, minutes: 0 }],
+  };
+  const first = await boot({ path: "/nod/start", me: null, routes });
+  t.after(first.stop);
+  first.$("household-form").elements.email.value = "me@mail.test";
+  await startHousehold(first);
+  const ended = await boot({ path: "/nod/start", me: null, session: first.session, routes });
+  t.after(ended.stop);
+  const typed = (page) => ["name", "email", "password"].map((n) => page.$("household-form").elements[n].value);
+  assert.deepEqual(typed(ended), ["James", "me@mail.test", ""]);
+
+  ended.route("POST /nod/api/household", [200, { ok: true, code_sent: true, minutes: 15 }]);
+  ended.$("household-form").elements.password.value = "correct horse";
+  await ended.submit("#household-form");
+  const page = await boot({ path: "/nod/start", me: null, session: first.session, routes });
+  t.after(page.stop);
+  await page.click("go back");
+  assert.deepEqual(typed(page), ["James", "me@mail.test", ""]);
+  // which starts over
+  const again = await boot({ path: "/nod/start", me: null, session: first.session, routes });
+  t.after(again.stop);
+  assert.deepEqual(typed(again), ["", "", ""]);
+});
+
+test("joining goes on after the page is loaded again, with the same invite", async (t) => {
+  const routes = {
+    "GET /nod/api/invite/tok": [200, { from: "Alex" }],
+    "GET /nod/api/invite/other": [200, { from: "Sam" }],
+    "GET /nod/api/recover": [200, { email: true, username: false }],
+    "POST /nod/api/join": [200, { ok: true, code_sent: true, minutes: 15 }],
+  };
+  const first = await boot({ path: "/nod/join/tok", me: null, routes });
+  t.after(first.stop);
+  for (const [k, v] of Object.entries({ name: "James", email: "me@mail.test", password: "correct horse" })) first.$("join-form").elements[k].value = v;
+  await first.submit("#join-form");
+  for (const path of ["/nod/join/other", "/nod/start"]) {
+    const page = await boot({ path, me: null, session: first.session, routes });
+    t.after(page.stop);
+    assert.equal(page.$("sign-up-code-form"), null, path);
+  }
+  const page = await boot({ path: "/nod/join/tok", me: null, session: first.session, routes });
+  t.after(page.stop);
+  const f = page.$("sign-up-code-form");
+  f.elements.password.value = "correct horse";
+  f.elements.code.value = "abcd-efgh";
+  page.route("POST /nod/api/join", () => {
+    page.route("GET /nod/api/me", [200, JAMES]);
+    return [200, { ok: true }];
+  });
+  await page.submit("#sign-up-code-form");
+  assert.deepEqual(page.last("POST /nod/api/join").body,
+    { token: "tok", name: "James", email: "me@mail.test", password: "correct horse", code: "abcd-efgh" });
+  assert.match(page.text(), /Nothing open/);
+});
+
+test("a code to set a password is still waited for when the page is loaded again", async (t) => {
+  const routes = {
+    "GET /nod/api/recover": [200, { email: true, username: false }],
+    "POST /nod/api/recover/email": [200, { ok: true, minutes: 15 }],
+  };
+  const first = await boot({ path: "/nod/recover", me: null, routes });
+  t.after(first.stop);
+  first.$("email-reset-form").elements.who.value = "me@mail.test";
+  await first.submit("#email-reset-form");
+  const page = await boot({ path: "/nod/recover", me: null, session: first.session, routes });
+  t.after(page.stop);
+  assert.match(page.text(), /^Check your email. If the account has an email address, a code is on its way there. It works once, for 15 minutes./);
+  assert.equal(page.$("recover-form").elements.username.value, "me@mail.test");
+  // another can be asked for, for someone else too
+  await page.click("ask for another code");
+  assert.equal(page.$("email-reset-form").elements.who.value, "me@mail.test");
+  const again = await boot({ path: "/nod/recover", me: null, session: first.session, routes });
+  t.after(again.stop);
+  assert.equal(again.$("email-reset-form").elements.who.value, "");
+});
+
+test("signing up works where the browser keeps nothing", async (t) => {
+  const broken = () => { throw new Error("denied"); };
+  const page = await boot({ path: "/nod/start", me: null, session: { getItem: broken, setItem: broken, removeItem: broken }, routes: {
+    "GET /nod/api/recover": [200, { email: true, username: false }],
+    "POST /nod/api/household": [200, { ok: true, code_sent: true, minutes: 15 }],
+  } });
+  t.after(page.stop);
+  page.$("household-form").elements.email.value = "me@mail.test";
+  await startHousehold(page);
+  assert.ok(page.$("sign-up-code-form"));
+  await page.click("go back");
+  assert.equal(page.$("household-form").elements.name.value, "James");
+});
+
 test("a server that doesn't say so still takes a username", async (t) => {
   const page = await boot({ path: "/nod/start", me: null, routes: {
     "GET /nod/api/recover": [200, { email: true }],

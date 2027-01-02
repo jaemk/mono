@@ -262,7 +262,35 @@ test("an invite opened where someone else is signed in can be joined as new", as
   await page.click("not James? sign out");
   assert.ok(page.$("join-form"));
   assert.equal(page.session.getItem("nod.member"), null);
-  assert.match(page.text(), /Have an account already\? Sign in, then open this link again to join with it\./);
+  assert.match(page.text(), /Have an account already\? Sign in to join with it\./);
+});
+
+test("someone with an account signs in from an invite, and goes on to join", async (t) => {
+  const s = server({ all: [JAMES], counts: [0] });
+  const page = await boot({ path: "/nod/join/tok", routes: { ...s.routes, ...INVITE,
+    "GET /nod/api/me": [401, { code: "unauthorized", message: "sign in first" }],
+    "POST /nod/api/login": [401, { code: "wrong_login", message: "wrong password" }] } });
+  t.after(page.stop);
+  await page.click("sign in");
+  assert.match(page.text(), /^Sign in to join Sam\. Email or username/);
+  await page.click("go back");
+  assert.ok(page.$("join-form"));
+  await page.click("sign in");
+  const f = page.$("signin-form");
+  f.elements.username.value = "james";
+  f.elements.password.value = "a guess";
+  await page.submit("#signin-form");
+  assert.equal(page.toast(), "wrong password");
+  await page.app.refresh();
+  assert.ok(page.$("signin-form"));
+  page.route("POST /nod/api/login", () => {
+    page.route("GET /nod/api/me", s.routes["GET /nod/api/me"]);
+    return [200, { ok: true }];
+  });
+  await page.submit("#signin-form");
+  assert.equal(page.path(), "/nod/join/tok");
+  assert.match(page.text(), /You're signed in as James, and join with that account\./);
+  assert.ok(page.$("join-as-form"));
 });
 
 test("an invite of one's own is still for the partner", async (t) => {
