@@ -922,7 +922,8 @@ one ending in `*` is the start of others; by default Claude's, ChatGPT's, and, o
 of an app that someone added to Gemini themselves, as any developer's project has one there), or http
 on the member's own computer, where the port may change. They are logged when an
 app registers, and the one it used is logged when a member connects it. An app that nod refuses is
-logged with the reason. Of the apps that nobody has connected, the 1,000 registered last are kept.
+logged with the reason. Of the apps that nobody has connected, the 1,000 registered last are kept, and up to 10,000
+that registered within the last hour, as someone may be signing in to connect one.
 
 `/nod/connect` asks the member, once signed in, whether to allow it. It shows the name the app gave,
 cut to 40 characters and in a box that sets it apart from nod's words, the host it sends them back
@@ -1108,8 +1109,8 @@ theirs.
 ### NOD-72
 No household can take nod away from the others.
 
-- One address may create 5 households at once and gets one more each half hour, per machine, and 200 are
-  created in 24 hours by everyone together. More is refused with 429 `slow_down`. A name that is taken or a
+- One address may create 5 households at once and gets one more each half hour, per machine, all of an IPv6 /48
+  together 8 times as many, and 200 are created in 24 hours by everyone together. More is refused with 429 `slow_down`. A name that is taken or a
   field that is wrong doesn't count.
 - A member, here someone's account whatever households it is in (NOD-86), may make 240 requests at once and gets one more each second, per machine, and their agents
   together as many again. Over a day it is 3,000 and one more each 20 seconds. More than that is refused
@@ -1179,7 +1180,8 @@ Email goes out through Resend, as `NOD_EMAIL_FROM`, with the key in `NOD_RESEND_
 off: the pages don't offer it, signing up doesn't take an address, and what sends a code answers 404 `email_off`. An address added before stays, and
 can be removed. An email to confirm an address has no name or other text that a member wrote, as whoever gets it may not be
 a member; one with a code to set a password, or word of an address taken off, says the username.
-Nothing else is sent: notifications stay with the device (NOD-26).
+Nothing else is sent: notifications stay with the device (NOD-26). `NOD_RESEND_URL` is the address of a stand-in for
+Resend, to try this on a local copy.
 
 ### NOD-82
 `/nod/recover` emails a code to someone who gives their username or email address, and then takes the code with a
@@ -1205,9 +1207,13 @@ account's (NOD-81), and nobody is told of it. Starting or joining with an accoun
 ### NOD-83
 Emails are limited, so that nobody can use nod to flood an address or use up what it may send:
 
-- In 24 hours nod sends at most 90 in all, under the 100 of Resend's free plan, at most 45 of them to confirm an
-  address, to sign up or for an account, and at most 6 of a kind to each member, or to each address that signs up: to confirm, to set a password, or to tell of a change.
+- In 24 hours nod sends at most 90 in all, under the 100 of Resend's free plan. At most 45 of them confirm an
+  address, and at most 15 of those are for an account that adds one, so the rest are for signing up. At most 25 tell of a
+  change, and the other kinds leave 10 for that.
+- In 24 hours it sends at most 6 of a kind (to confirm, to set a password, or to tell of a change) to each member, or
+  to each address that signs up, and at most 12 of a kind to one address, whoever they are for.
 - A code to set a password is sent at most once a minute to each member. Asking again sooner is answered the same and sends
   nothing.
-- One network address may ask for 5 codes to set a password at once and gets one more each 5 minutes, and for 5 to sign up
-  and one more each 2 hours, per machine. More is refused with 429 `slow_down`.
+- One network address may ask for 5 codes to set a password at once and gets one more each 5 minutes, and for 5 to confirm
+  an address, to sign up or for an account, and one more each 2 hours, per machine. All of an IPv6 /48 together may ask for
+  twice as many. More is refused with 429 `slow_down`.

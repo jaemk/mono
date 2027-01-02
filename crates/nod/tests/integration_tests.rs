@@ -1039,6 +1039,94 @@ async fn test_emails_are_limited() {
 }
 
 #[tokio::test]
+async fn test_a_few_accounts_cant_use_up_the_emails() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, alex) = household(&state).await;
+    let slow = |resp: TestResponse| {
+        resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(code(&resp), "slow_down");
+    };
+    let fill = async |kind: &str, n: i64| {
+        sqlx::query(
+            "INSERT INTO emails_sent (member_id, kind) SELECT 7, $1 FROM generate_series(1, $2)",
+        )
+        .bind(kind)
+        .bind(n)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    };
+
+    // accounts that add an address from one place have as many as those who sign
+    // up there
+    let add_from = async |server: &TestServer, addr: &str, password: &str| {
+        server
+            .post("/api/account/email")
+            .add_header("fly-client-ip", addr)
+            .json(&json!({ "address": "a@mail.test", "password": password }))
+            .await
+    };
+    let burst = nod::email::SIGNUP_BURST as usize;
+    for _ in 0..burst {
+        add_from(&james, "1.2.3.4", "password1")
+            .await
+            .assert_status_ok();
+    }
+    slow(add_from(&alex, "1.2.3.4", "password2").await);
+
+    // and a part of those that confirm an address, which leaves the rest to sign up
+    fill("confirm", nod::email::MAX_ADDED_A_DAY - burst as i64).await;
+    slow(ask_email(&alex, "b@mail.test", "password2").await);
+    let sam = with(
+        new_household("sam", "Sam"),
+        json!({ "email": "s@mail.test" }),
+    );
+    start(&state, sam).await.assert_status_ok();
+    mail.still(burst + 1).await;
+
+    // one address gets only so many, whoever they are for
+    give_email(&state, "alex", "b@mail.test").await;
+    forgot(&state, "alex").await.assert_status_ok();
+    mail.nth(burst + 2).await;
+    minute_later(&state).await;
+    exec(
+        &state,
+        "INSERT INTO emails_sent (member_id, kind, address_hash)
+         SELECT 7, kind, address_hash FROM emails_sent, generate_series(1, $1)
+         WHERE kind = 'reset'",
+        nod::email::ADDRESS_A_DAY - 1,
+    )
+    .await;
+    forgot(&state, "alex").await.assert_status_ok();
+    mail.still(burst + 2).await;
+    give_email(&state, "alex", "c@mail.test").await;
+    forgot(&state, "alex").await.assert_status_ok();
+    mail.nth(burst + 3).await;
+
+    // codes leave some to tell of a change, of which there are so many too
+    minute_later(&state).await;
+    let most = nod::email::MAX_A_DAY - nod::email::KEPT_FOR_NOTICES;
+    let all = "SELECT count(*) FROM emails_sent WHERE id > $1";
+    fill("reset", most - count(&state, all, 0).await).await;
+    forgot(&state, "alex").await.assert_status_ok();
+    mail.still(burst + 3).await;
+    let change = async |old: &str, new: &str| {
+        let body = json!({ "current": old, "new": new });
+        post(&alex, "/api/account/password", body)
+            .await
+            .assert_status_ok();
+    };
+    change("password2", "password3").await;
+    let told = mail.nth(burst + 4).await;
+    assert_eq!(told["subject"], "Your nod password was changed");
+    run_sql(&state, "DELETE FROM emails_sent").await;
+    fill("notice", nod::email::MAX_NOTICES_A_DAY).await;
+    change("password3", "password4").await;
+    mail.still(burst + 4).await;
+}
+
+#[tokio::test]
 async fn test_an_email_that_isnt_sent_leaves_no_code() {
     let mail = MailService::start().await;
     let state = mail.nod().await;
@@ -1434,6 +1522,17 @@ async fn test_codes_to_sign_up_are_limited() {
     }
     slow(ask_from("1.2.3.4", "n@mail.test").await);
     ask_from("5.6.7.8", "n@mail.test").await.assert_status_ok();
+    // which someone with a whole IPv6 /48 does from all of it
+    let wide = (nod::email::SIGNUP_BURST * nod::email::WIDE) as usize;
+    for i in 0..wide {
+        ask_from(&format!("2001:db8:1:{i:x}::1"), &format!("w{i}@mail.test"))
+            .await
+            .assert_status_ok();
+    }
+    slow(ask_from("2001:db8:1:ffff::1", "p@mail.test").await);
+    ask_from("2001:db8:2:1::1", "p@mail.test")
+        .await
+        .assert_status_ok();
 
     // and to everyone, along with those who add one to an account
     exec(
@@ -10946,6 +11045,32 @@ async fn test_apps_nobody_connects_make_room_for_new_ones() {
         .await
         .assert_status_ok();
     newest.connect(&james).await;
+}
+
+#[tokio::test]
+async fn test_an_app_being_connected_isnt_pushed_out_by_new_ones() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let others = |n: i64| {
+        exec(
+            &state,
+            "INSERT INTO agent_clients (id, name, redirects)
+             SELECT gen_random_uuid()::text, 'x', '[]' FROM generate_series(1, $1)",
+            n,
+        )
+    };
+    // registered, while whoever has it signs in
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    others(1_200).await;
+    App::new(&state, "Newer", CLAUDE, "none").await;
+    let code = claude.allowed(&james).await;
+    // and allowed, whatever registers until it has its tokens
+    others(10_000).await;
+    App::new(&state, "Newest", CLAUDE, "none").await;
+    let left =
+        "SELECT count(*) FROM agent_clients WHERE used > now() - make_interval(days => $1::int)";
+    assert_eq!(count(&state, left, 1).await, 10_001);
+    tokens(&claude.trade(&code).await);
 }
 
 #[tokio::test]

@@ -43,6 +43,10 @@ const REGISTERED_DAYS: i32 = 90;
 /// How many of those there may be. Anyone can register one, so this is what
 /// keeps them from filling the database.
 const MAX_UNCONNECTED: i64 = 1_000;
+/// How long one of those is kept though there are more, up to so many, as someone
+/// may be signing in to connect it.
+const CONNECTING_MINUTES: i32 = 60;
+const MAX_CONNECTING: i64 = 10_000;
 /// An app's last use is written at most this often.
 const LAST_USED_SECS: f64 = 3_600.0;
 const MAX_REDIRECTS: usize = 10;
@@ -241,12 +245,19 @@ pub async fn register(
     .execute(&state.db)
     .await?;
     sqlx::query(
+        // one with a code is about to be connected
         "DELETE FROM agent_clients WHERE id IN (
-             SELECT c.id FROM agent_clients c
-             WHERE NOT EXISTS (SELECT 1 FROM agents a WHERE a.client_id = c.id)
-             ORDER BY c.used DESC OFFSET $1)",
+             SELECT id FROM (
+                 SELECT c.id, c.used, row_number() OVER (ORDER BY c.used DESC) AS nth
+                 FROM agent_clients c
+                 WHERE NOT EXISTS (SELECT 1 FROM agents a WHERE a.client_id = c.id)
+                     AND NOT EXISTS (SELECT 1 FROM agent_codes k
+                         WHERE k.client_id = c.id AND k.expires > now())) u
+             WHERE nth > $2 OR (nth > $1 AND used <= now() - make_interval(mins => $3)))",
     )
     .bind(MAX_UNCONNECTED)
+    .bind(MAX_CONNECTING)
+    .bind(CONNECTING_MINUTES)
     .execute(&state.db)
     .await?;
     info!(

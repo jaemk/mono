@@ -3,6 +3,7 @@
 //! checks, and the client details a session records.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -164,6 +165,7 @@ pub fn recovery_hash(code: &str) -> String {
 pub struct Limiter {
     burst: f64,
     refill_secs: f64,
+    wide: f64,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
 }
 
@@ -178,7 +180,17 @@ impl Limiter {
         Limiter {
             burst,
             refill_secs,
+            wide: WIDE,
             buckets: Mutex::default(),
+        }
+    }
+
+    /// Let a whole IPv6 /48 have only `times` what a /64 in it may, where
+    /// there is little for everyone.
+    pub fn with_wide(self, times: f64) -> Self {
+        Limiter {
+            wide: times,
+            ..self
         }
     }
 
@@ -207,13 +219,14 @@ impl Limiter {
 
     /// [`Limiter::take`] for a request from `addr`, false when it is
     /// refused. An IPv6 one draws from its /48 too, which gets [`WIDE`] times
-    /// as many. A request without an address (not through the proxy) is left
-    /// to the hashing slots.
+    /// as many, or as [`Limiter::with_wide`] says. `addr` may be the
+    /// [`limit_key`] of it. A request without an address (not through the proxy)
+    /// is left to the hashing slots.
     pub fn allow(&self, addr: Option<&str>) -> bool {
         let Some(addr) = addr else { return true };
         let now = Instant::now();
         self.take(&limit_key(addr), now)
-            && wide_key(addr).is_none_or(|key| self.spend(&key, 1.0 / WIDE, now))
+            && wide_key(addr).is_none_or(|key| self.spend(&key, 1.0 / self.wide, now))
     }
 
     #[cfg(test)]
@@ -222,26 +235,33 @@ impl Limiter {
     }
 }
 
+/// An address, or the /64 that [`limit_key`] made of one.
+fn parse_addr(addr: &str) -> Option<IpAddr> {
+    let addr = addr.trim();
+    addr.strip_suffix("/64").unwrap_or(addr).parse().ok()
+}
+
 /// The bucket a client address draws from. An IPv6 client usually holds a
 /// whole /64, so the /64 shares one bucket.
 pub fn limit_key(addr: &str) -> String {
-    use std::net::IpAddr;
-    match addr.trim().parse::<IpAddr>() {
-        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+    match parse_addr(addr) {
+        Some(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
             Some(v4) => v4.to_string(),
             None => {
                 let s = v6.segments();
                 format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
             }
         },
-        Ok(IpAddr::V4(v4)) => v4.to_string(),
-        Err(_) => addr.trim().to_string(),
+        Some(IpAddr::V4(v4)) => v4.to_string(),
+        None => addr.trim().to_string(),
     }
 }
 
 /// The bucket of the /48 an IPv6 address is in, none for any other.
 fn wide_key(addr: &str) -> Option<String> {
-    let v6: std::net::Ipv6Addr = addr.trim().parse().ok()?;
+    let IpAddr::V6(v6) = parse_addr(addr)? else {
+        return None;
+    };
     if v6.to_ipv4_mapped().is_some() {
         return None;
     }
@@ -346,6 +366,24 @@ mod tests {
         }
         assert_eq!(wide_key("::ffff:1.2.3.4"), None);
         assert_eq!(wide_key("not an address"), None);
+    }
+
+    #[test]
+    fn a_client_draws_from_its_slash_48_as_its_address_does() {
+        let client = |i: usize| Client::new(Some(&format!("2001:db8:1:{i:x}::1")), None).addr;
+        assert_eq!(limit_key(&client(1)), client(1));
+        assert_eq!(wide_key(&client(1)), wide_key("2001:db8:1:1::1"));
+        let limiter = Limiter::new(2.0, 3_600.0);
+        for i in 0..(2.0 * WIDE) as usize {
+            assert!(limiter.allow(Some(&client(i))), "{i}");
+        }
+        assert!(!limiter.allow(Some(&client(0xffff))));
+        // or only so many, where that is said
+        let limiter = Limiter::new(2.0, 3_600.0).with_wide(1.5);
+        for i in 0..3 {
+            assert!(limiter.allow(Some(&client(i))), "{i}");
+        }
+        assert!(!limiter.allow(Some(&client(4))));
     }
 
     #[test]
