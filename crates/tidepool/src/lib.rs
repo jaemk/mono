@@ -41,8 +41,35 @@ pub struct Config {
     pub metar_url: String,
     pub agency_url: String,
     pub cco_url: String,
-    /// What the last of them know us by. Without it they are not asked. It is never logged.
-    pub cco_key: Option<String>,
+    /// What the last of them know us by: the first is used, and the next when they refuse it. Without
+    /// any they are not asked.
+    pub cco_keys: Vec<CcoKey>,
+}
+
+/// A key of the coastal monitoring programmes. It is never logged.
+#[derive(Clone)]
+pub struct CcoKey {
+    pub key: String,
+    /// The site of ours that it is for. They refuse it from another one.
+    pub site: &'static str,
+}
+
+/// The secrets with their keys, and the site that each is for.
+const CCO_KEYS: [(&str, &str); 2] = [
+    ("TIDEPOOL_EARTH_CCO_KEY", "https://tidepools.earth/"),
+    ("TIDEPOOL_CCO_KEY", "https://kominick.com/"),
+];
+
+/// Those of them that are set.
+fn cco_keys(secret: impl Fn(&str) -> String) -> Vec<CcoKey> {
+    CCO_KEYS
+        .into_iter()
+        .map(|(name, site)| CcoKey {
+            key: secret(name).trim().to_string(),
+            site,
+        })
+        .filter(|own| !own.key.is_empty())
+        .collect()
 }
 
 impl Config {
@@ -77,8 +104,33 @@ impl Config {
                 "https://environment.data.gov.uk/flood-monitoring",
             ),
             cco_url: env_or("TIDEPOOL_CCO_URL", "https://coastalmonitoring.org"),
-            cco_key: Some(env_or("TIDEPOOL_CCO_KEY", "").trim().to_string())
-                .filter(|key| !key.is_empty()),
+            cco_keys: cco_keys(|name| env_or(name, "")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SIDE-14
+    #[test]
+    fn each_key_is_for_its_own_site_and_the_one_for_the_pools_is_first() {
+        let found = |set: &[(&str, &str)]| -> Vec<(String, &str)> {
+            let secret = |name: &str| {
+                let value = set.iter().find(|(known, _)| *known == name);
+                value.map_or(String::new(), |(_, value)| value.to_string())
+            };
+            let keys = cco_keys(secret).into_iter();
+            keys.map(|own| (own.key, own.site)).collect()
+        };
+        let old = ("TIDEPOOL_CCO_KEY", "old");
+        let new = ("TIDEPOOL_EARTH_CCO_KEY", " new\n");
+        let for_old = ("old".to_string(), "https://kominick.com/");
+        let for_new = ("new".to_string(), "https://tidepools.earth/");
+        assert_eq!(found(&[old]), std::slice::from_ref(&for_old));
+        assert_eq!(found(&[new]), std::slice::from_ref(&for_new));
+        assert_eq!(found(&[old, new]), [for_new, for_old]);
+        assert_eq!(found(&[("TIDEPOOL_CCO_KEY", " ")]), []);
     }
 }

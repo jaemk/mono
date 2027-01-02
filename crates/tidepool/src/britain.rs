@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     sources::{covered, is_fresh, Waves, Weather},
-    Resources,
+    CcoKey, Resources,
 };
 
 // ---------------------------------------------------------------------------
@@ -205,8 +205,6 @@ const WAIT: (u64, u64) = (60, 24 * 3600);
 const PATIENCE: i32 = 20;
 /// The row of `asked` that stands for all of their buoys.
 const ALL: &str = "cco";
-/// The domain that the key is for.
-const SITE: &str = "https://kominick.com/";
 
 #[derive(Deserialize)]
 struct Buoys {
@@ -279,9 +277,13 @@ fn pause_after(status: StatusCode, wait: Option<&HeaderValue>) -> Option<Duratio
             let seconds = seconds.unwrap_or(WAIT.0).clamp(WAIT.0, WAIT.1);
             Some(Duration::from_secs(seconds))
         }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Some(REFUSED),
-        _ => None,
+        _ => is_refusal(status).then_some(REFUSED),
     }
+}
+
+/// Whether they don't know the key, or not from the site that was named.
+fn is_refusal(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
 }
 
 /// What asking them takes.
@@ -305,11 +307,13 @@ impl Resources {
     /// The last record of a buoy of the coastal monitoring programmes. It is asked for when no server
     /// has done so for half an hour, and otherwise it is the one that the last answer had.
     pub(crate) async fn record(&self, station: &str) -> Option<Record> {
-        let key = self.config.cco_key.as_deref()?;
+        if self.config.cco_keys.is_empty() {
+            return None;
+        }
         let _one = self.coastal.one.lock().await;
         let found = async {
             if self.may_ask(station).await? {
-                let answer = self.ask(station, key).await;
+                let answer = self.ask(station).await;
                 self.answered(station, &answer).await?;
             }
             self.answer(station).await
@@ -338,47 +342,55 @@ impl Resources {
         Ok(done.rows_affected() == 1)
     }
 
-    async fn ask(&self, station: &str, key: &str) -> Option<Record> {
-        // The key goes nowhere but into this header, and not into a log line from there.
-        let mut secret = HeaderValue::from_str(key).ok().or_else(|| {
-            tracing::error!("tidepool: TIDEPOOL_CCO_KEY can't be sent in a header");
-            None
-        })?;
-        secret.set_sensitive(true);
+    /// Asks with the first key, and with the next one when they refuse it.
+    async fn ask(&self, station: &str) -> Option<Record> {
         let url = format!(
             "{}/observations/waves/latest.geojson?sensor={station}",
             self.config.cco_url
         );
-        let request = self.coastal.http.get(&url);
-        let request = request.header("X-API-Key", secret).header(REFERER, SITE);
-        let answer = async {
-            let response = request.send().await?;
-            let pause = pause_after(response.status(), response.headers().get(RETRY_AFTER));
-            if let Some(pause) = pause {
-                self.pause(response.status(), pause).await;
+        let mut keys = self.config.cco_keys.iter().peekable();
+        while let Some(CcoKey { key, site }) = keys.next() {
+            // The key goes nowhere but into this header, and not into a log line from there.
+            let Ok(mut secret) = HeaderValue::from_str(key) else {
+                tracing::error!("tidepool: the key for {site} can't be sent in a header");
+                continue;
+            };
+            secret.set_sensitive(true);
+            let request = self.coastal.http.get(&url);
+            let request = request.header("X-API-Key", secret).header(REFERER, *site);
+            let is_last = keys.peek().is_none();
+            let answer = async {
+                let response = request.send().await?;
+                let status = response.status();
+                if is_refusal(status) {
+                    tracing::error!(
+                        "tidepool: the coastal monitoring programmes refused the key for {site}: {status}"
+                    );
+                    if !is_last {
+                        return Ok(None);
+                    }
+                }
+                if let Some(pause) = pause_after(status, response.headers().get(RETRY_AFTER)) {
+                    self.pause(status, pause).await;
+                }
+                response.error_for_status()?.json::<Buoys>().await.map(Some)
+            };
+            let answer = trace::upstream(&trace::host(&url), answer)
+                .await
+                .inspect_err(|e: &reqwest::Error| tracing::warn!("tidepool: {e}"))
+                .ok()?;
+            if let Some(buoys) = answer {
+                let mut records = buoys.features.into_iter().map(|buoy| buoy.properties);
+                return records.find(|record| record.id == station);
             }
-            response.error_for_status()?.json::<Buoys>().await
-        };
-        trace::upstream(&trace::host(&url), answer)
-            .await
-            .inspect_err(|e| tracing::warn!("tidepool: {e}"))
-            .ok()?
-            .features
-            .into_iter()
-            .map(|buoy| buoy.properties)
-            .find(|record| record.id == station)
+        }
+        None
     }
 
     /// Asks for no buoy for some time.
     async fn pause(&self, status: StatusCode, pause: Duration) {
         let minutes = pause.as_secs() / 60;
-        if pause == REFUSED {
-            tracing::error!(
-                "tidepool: the coastal monitoring programmes refused the key: {status}"
-            );
-        } else {
-            tracing::warn!("tidepool: no buoy is asked for {minutes} minutes: {status}");
-        }
+        tracing::warn!("tidepool: no buoy is asked for {minutes} minutes: {status}");
         let done = sqlx::query(
             "INSERT INTO asked (what, asked_at, again)
              VALUES ($1, now(), now() + make_interval(secs => $2))

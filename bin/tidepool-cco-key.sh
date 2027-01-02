@@ -3,17 +3,18 @@
 # Monitoring Programmes (https://coastalmonitoring.org/ccoresources/api/):
 #   bash bin/tidepool-cco-key.sh [FILE]
 #
-# Asks for the key without showing it, tries it with one request, and stages it as kom-mono's secret
-# TIDEPOOL_CCO_KEY, which the next deploy uses. Restarts nothing. The key is not printed, saved here,
-# or passed as an argument. With FILE, the answer to the request is kept there: the latest waves at
-# every station, without the key.
+# Asks for the key for tidepools.earth without showing it, tries it with one request, and stages it as
+# kom-mono's secret TIDEPOOL_EARTH_CCO_KEY, which the next deploy uses. Restarts nothing. The key is
+# not printed, saved here, or passed as an argument. With FILE, the answer to the request is kept
+# there: the latest waves at every station, without the key.
 
 set -euo pipefail
 
 APP=kom-mono
 API="${CCO_API:-https://coastalmonitoring.org}"
 # the key is for this domain, and a server has to say so itself
-SITE=https://kominick.com/
+SITE=https://tidepools.earth/
+SECRET=TIDEPOOL_EARTH_CCO_KEY
 
 for tool in fly jq curl; do
     command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
@@ -45,6 +46,6 @@ if [ -n "${1:-}" ]; then
     echo "==> their latest waves are in $1"
 fi
 
-printf 'TIDEPOOL_CCO_KEY=%s\n' "$KEY" | fly secrets import --stage -a "$APP"
+printf '%s=%s\n' "$SECRET" "$KEY" | fly secrets import --stage -a "$APP"
 unset KEY
-echo "==> the next deploy of $APP has it as TIDEPOOL_CCO_KEY"
+echo "==> the next deploy of $APP has it as $SECRET"

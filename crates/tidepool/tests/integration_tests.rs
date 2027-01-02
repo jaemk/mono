@@ -21,7 +21,7 @@ use tidepool::{
     readings::Reading,
     service,
     sources::{Site, BAR_HARBOR, MONTEREY, PORTHLEVEN, QUONNIE, SITES},
-    Config,
+    CcoKey, Config,
 };
 use tidepool_sim::{
     chapter::Chapter,
@@ -43,6 +43,9 @@ struct Sources {
     /// of an answer.
     coastal: Vec<String>,
     refusal: Option<(u16, &'static str)>,
+    /// The keys that they were asked with, and those that they don't know.
+    keys: Vec<String>,
+    unknown: Vec<&'static str>,
 }
 
 type Shared = Arc<Mutex<Sources>>;
@@ -179,18 +182,39 @@ async fn newlyn(State(sources): State<Shared>, Path(gauge): Path<String>) -> Res
     Json(json!({ "items": [{ "dateTime": at, "value": 9.0 }] })).into_response()
 }
 
-/// The buoys off Cornwall. They take the key in a header alone, and only for our domain.
+/// The keys for the buoys off Cornwall, and the site that each is for.
+const KEYS: [(&str, &str); 2] = [
+    ("new-key", "https://tidepools.earth/"),
+    ("old-key", "https://kominick.com/"),
+];
+
+/// The first `count` of them.
+fn cco_keys(count: usize) -> Vec<CcoKey> {
+    let keys = KEYS.into_iter().take(count);
+    keys.map(|(key, site)| CcoKey {
+        key: key.to_string(),
+        site,
+    })
+    .collect()
+}
+
+/// The buoys off Cornwall. They take a key in a header alone, and only for its own domain.
 async fn coastal(
     State(sources): State<Shared>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    assert_eq!(headers["x-api-key"], "test-key");
-    assert_eq!(headers["referer"], "https://kominick.com/");
+    let key = headers["x-api-key"].to_str().unwrap();
+    let referer = headers["referer"].to_str().unwrap();
+    assert!(KEYS.contains(&(key, referer)), "{key} from {referer}");
     assert_eq!(query.len(), 1, "nothing but the buoy: {query:?}");
     let buoy = query["sensor"].clone();
     let mut sources = sources.lock().unwrap();
     sources.coastal.push(buoy.clone());
+    sources.keys.push(key.to_string());
+    if sources.unknown.contains(&key) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     if let Some((status, wait)) = sources.refusal {
         let status = StatusCode::from_u16(status).unwrap();
         return (status, [("retry-after", wait)]).into_response();
@@ -246,7 +270,7 @@ async fn site() -> (TestServer, tidepool::State, Shared) {
         metar_url: format!("{there}/metar"),
         agency_url: format!("{there}/agency"),
         cco_url: format!("{there}/cco"),
-        cco_key: Some("test-key".to_string()),
+        cco_keys: cco_keys(1),
         ..config
     };
     let state = service::init(config).await.expect("the test database");
@@ -526,12 +550,69 @@ async fn the_last_answer_of_a_buoy_stays() {
 async fn no_buoy_off_cornwall_is_asked_without_a_key() {
     let (_, state, sources) = site().await;
     let config = Config {
-        cco_key: None,
+        cco_keys: Vec::new(),
         ..state.config.clone()
     };
     let without = service::init(config).await.unwrap();
     assert!(without.waves(&PORTHLEVEN, Timestamp::now()).await.is_none());
     assert!(sources.lock().unwrap().coastal.is_empty());
+}
+
+/// Every half hour has its waves while the keys change (SIDE-14).
+#[tokio::test]
+async fn the_other_key_is_used_when_the_first_is_refused() {
+    let (_, state, sources) = site().await;
+    let config = Config {
+        cco_keys: cco_keys(2),
+        ..state.config.clone()
+    };
+    let both = service::init(config).await.unwrap();
+    let now = Timestamp::now();
+    for (unknown, refusal, asked, is_found, is_paused) in [
+        (vec![], None, vec!["new-key"], true, false),
+        (
+            vec!["new-key"],
+            None,
+            vec!["new-key", "old-key"],
+            true,
+            false,
+        ),
+        (
+            vec!["new-key", "old-key"],
+            None,
+            vec!["new-key", "old-key"],
+            false,
+            true,
+        ),
+        // That is no refusal of the key, and the other one would only be asking again.
+        (vec![], Some((429, "120")), vec!["new-key"], false, true),
+        (vec![], Some((500, "")), vec!["new-key"], false, false),
+    ] {
+        sqlx::query("DELETE FROM asked")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let what = format!("{unknown:?} {refusal:?}");
+        *sources.lock().unwrap() = Sources {
+            unknown,
+            refusal,
+            ..Sources::default()
+        };
+        let waves = both.waves(&PORTHLEVEN, now).await;
+        // The answer is for the nearest, so the other buoy is not asked when it has one or a pause.
+        let keys = sources.lock().unwrap().keys.clone();
+        assert_eq!(keys[..asked.len()], asked, "{what}");
+        assert_eq!(waves.is_some(), is_found, "{what}");
+        let paused: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT FROM asked WHERE what = 'cco')")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(paused, is_paused, "{what}");
+        if is_found || is_paused {
+            assert_eq!(keys.len(), asked.len(), "{what}");
+        }
+    }
 }
 
 /// It does so only until the other one answers again.

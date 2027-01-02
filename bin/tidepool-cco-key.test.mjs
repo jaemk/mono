@@ -74,8 +74,8 @@ async function run(typed, ...args) {
 test("a key that works is staged, with one request that names our domain", async () => {
   const { code, said, calls } = await run(`  ${KEY} \n`);
   assert.equal(code, 0, said);
-  assert.deepEqual(asked, [["/observations/waves/latest.geojson", KEY, "https://kominick.com/"]]);
-  assert.deepEqual(calls.slice(1), ["fly secrets import --stage -a kom-mono", `TIDEPOOL_CCO_KEY=${KEY}`]);
+  assert.deepEqual(asked, [["/observations/waves/latest.geojson", KEY, "https://tidepools.earth/"]]);
+  assert.deepEqual(calls.slice(1), ["fly secrets import --stage -a kom-mono", `TIDEPOOL_EARTH_CCO_KEY=${KEY}`]);
   assert.match(said, /the key works: 1 stations/);
 });
 
